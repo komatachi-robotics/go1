@@ -133,7 +133,7 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | `go1-cam`: all five cameras, with Unitree's point cloud still at 10.6 Hz | Tested on the robot |
 | `go1d` + `go1ctl`: state decode (including joints), token, limits, guards | Tested on the robot |
 | `go1-relay`: state passes through; CRC rewrite checked by unit test | Tested without motion |
-| `go1d`: stand, move, lie down | **Not tested yet** |
+| `go1d`: stand, walk 0.2 m/s for 2 s (odometry 0.49 m), turn 0.4 rad/s for 2 s (odometry 30°, commanded 46°), lie down | Tested on the floor |
 | `go1d` simulation mode with `go1ctl`: stand, move, turn, camera, lie down, guards | Tested (no robot) |
 | `LowCmd` encoder: equal to free-dog-sdk bytes, limits | Unit tests |
 | `go1-agent` against the model and the robot | **Not tested yet** |
