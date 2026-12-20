@@ -1,0 +1,58 @@
+# Go1 notes
+
+Facts from one Go1 Pro (hardware 1-10-18, firmware 0.1.9 / 0.1.39). Other units can differ.
+
+## Network
+
+| Address | Device | System |
+|---|---|---|
+| `192.168.123.161` | Raspberry Pi | Debian 10, ROS Melodic. Runs the walking controller `Legged_sport`, the hotspot (`192.168.12.1`), MQTT. |
+| `192.168.123.13` | Jetson Nano, head | Ubuntu 18.04, L4T R32.5. Face and chin cameras. |
+| `192.168.123.14` | Jetson Nano, body | Left and right cameras. |
+| `192.168.123.15` | Jetson Nano, body | Belly camera. The least loaded one; good place for your own software. |
+| `192.168.123.10` | Motion controller (MCU) | Low-level UDP port 8007. |
+
+- The robot uses fixed addresses and no DHCP on the Ethernet port. Give your computer `192.168.123.x/24`.
+- If the robot is cabled to a LAN, its computers still answer on IPv6 link-local: `ping6 -I <iface> ff02::1` finds them without any address change.
+- High-level control: UDP `192.168.123.161:8082`. Packet formats are those of `unitree_legged_sdk` v3.8 (HighCmd 129 bytes, HighState 1087 bytes).
+
+## Protocol traps
+
+- **Air/Pro need the "encrypted" CRC** for commands. State comes back with either CRC, so a wrong CRC looks like a working link with a robot that does not move.
+- **One client at a time.** `Legged_sport` ties port 8082 to the first client that sends, until that client is silent for a moment. A forgotten background client blocks every other program. Symptom: no reply at all.
+- **MotorState is 38 bytes** in HighState. `free-dog-sdk` reads it with a 32-byte step, so its joint angles and temperatures are wrong. `go1d` uses the correct layout.
+- The odometry position in HighState is in a frame that follows the IMU yaw. After the robot is turned by hand, do not compare it with a yaw from another source.
+
+## High-level modes
+
+0 idle, 1 force stand, 2 velocity walk, 5 stand down, 6 stand up, 7 damping (motors off), 8 recovery, 9 backflip, 10 jump yaw, 11 straight hand, 12 dance 1, 13 dance 2.
+
+## Cameras
+
+- Each camera is a UVC stereo fisheye pair: MJPEG, 1856x800, both eyes side by side.
+- Unitree's `point_cloud_node` (obstacle detection) holds every camera. A camera allows one reader.
+- Plain GStreamer gives frames when the camera is free:
+  `gst-launch-1.0 v4l2src device=/dev/video1 ! image/jpeg,width=1856,height=800 ! ...`
+- The source of `point_cloud_node` is on the Nanos (`~/Unitree/autostart/camerarosnode/cameraRosNode/src`). The plan is to make it also save frames, so that obstacle detection and image access work together.
+- Unitree's autostart files are written again at every boot. A change inside `~/Unitree/autostart` can be lost at reboot.
+
+## Power
+
+Measured on the battery monitor, robot lying with motors off:
+
+| Condition | Current |
+|---|---|
+| All Unitree camera and audio processes running | 2.7 A |
+| Those processes stopped on the three Nanos | 1.95 A |
+
+Standing still draws 5 to 6 A.
+
+## Onboard ROS 2
+
+The onboard systems are too old for a native ROS 2 Humble. Docker works on the Nanos (Docker 19.03): run the image with `--network host --security-opt seccomp=unconfined`. The Nanos have no internet, so load the image with `docker save | ssh ... docker load`.
+
+## Raspberry Pi Wi-Fi
+
+- `wlan1` is the hotspot. `wlan0` (the Pi's own radio) is free for client mode.
+- Unitree's `configNetwork.sh` turns `wlan0` off at every boot. `pi/go1-wifi.sh` turns it on again after that script.
+- The Pi's radio did not hold a connection to a WPA2/WPA3 mixed 5 GHz network. A plain WPA2 2.4 GHz network works.

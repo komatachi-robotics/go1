@@ -1,0 +1,12 @@
+[Unit]
+Description=Go1 LAN uplink (macvlan + DHCP on eth0)
+After=network.target dhcpcd.service
+Before=tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/go1-uplink.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

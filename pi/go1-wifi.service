@@ -1,0 +1,12 @@
+[Unit]
+Description=Go1 Wi-Fi client on wlan0 (after Unitree network setup)
+After=network.target dhcpcd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/go1-wifi.sh
+RemainAfterExit=yes
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

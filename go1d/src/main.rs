@@ -1,0 +1,243 @@
+//! go1d: control daemon for the Unitree Go1.
+//!
+//! One thread speaks the Unitree high-level UDP protocol at a fixed rate.
+//! One thread serves a small HTTP API. All motion is bounded: speed limits,
+//! a maximum duration, and an automatic stop when a move ends.
+//! The daemon is passive at start: it reads state and moves nothing until asked.
+
+mod proto;
+
+use proto::{HighCmd, HighState, Mode};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{TcpStream, UdpSocket};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const MAX_VX: f32 = 0.5;
+const MAX_VY: f32 = 0.25;
+const MAX_YAW: f32 = 0.8;
+const MAX_DURATION: f32 = 4.0;
+const LOOP_HZ: u64 = 200;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Goal {
+    Passive,                    // send IDLE: read state only
+    Stand,                      // stand up and hold
+    Move { cmd: HighCmd, until: Instant },
+    LieDown { since: Instant }, // stand down, then motors off (damping)
+}
+
+struct Shared {
+    goal: Goal,
+    state: Option<HighState>,
+    last_rx: Option<Instant>,
+}
+
+fn env(name: &str, default: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| default.to_string())
+}
+
+fn control_loop(shared: Arc<Mutex<Shared>>, robot: String) {
+    let sock = UdpSocket::bind("0.0.0.0:0").expect("bind UDP");
+    sock.set_nonblocking(true).expect("nonblocking");
+    let period = Duration::from_micros(1_000_000 / LOOP_HZ);
+    let mut buf = [0u8; 2048];
+    let mut next = Instant::now();
+    loop {
+        let cmd = {
+            let mut s = shared.lock().unwrap();
+            let now = Instant::now();
+            if let Goal::Move { until, .. } = s.goal {
+                if now >= until {
+                    s.goal = Goal::Stand;
+                }
+            }
+            match s.goal {
+                Goal::Passive => HighCmd::IDLE,
+                // Zero-velocity walk mode: the robot stands still and is ready to walk.
+                Goal::Stand if s.state.as_ref().map_or(false, |st| st.mode == Mode::VelWalk as u8 || st.mode == Mode::StandUp as u8 || st.mode == Mode::ForceStand as u8) =>
+                    HighCmd { mode: Mode::VelWalk, gait: 1, vx: 0.0, vy: 0.0, yaw_speed: 0.0 },
+                Goal::Stand => HighCmd { mode: Mode::StandUp, gait: 1, vx: 0.0, vy: 0.0, yaw_speed: 0.0 },
+                Goal::Move { cmd, .. } => cmd,
+                Goal::LieDown { since } if now.duration_since(since) < Duration::from_secs(3) =>
+                    HighCmd { mode: Mode::StandDown, gait: 0, vx: 0.0, vy: 0.0, yaw_speed: 0.0 },
+                Goal::LieDown { .. } => HighCmd { mode: Mode::Damping, gait: 0, vx: 0.0, vy: 0.0, yaw_speed: 0.0 },
+            }
+        };
+        let _ = sock.send_to(&cmd.encode(), &robot);
+        while let Ok((n, _)) = sock.recv_from(&mut buf) {
+            if let Some(st) = HighState::decode(&buf[..n]) {
+                let mut s = shared.lock().unwrap();
+                s.state = Some(st);
+                s.last_rx = Some(Instant::now());
+            }
+        }
+        next += period;
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else {
+            next = now;
+        }
+    }
+}
+
+fn r3(v: f32) -> f64 {
+    ((v as f64) * 1000.0).round() / 1000.0
+}
+
+fn state_json(s: &Shared) -> Value {
+    let goal = match s.goal {
+        Goal::Passive => "passive",
+        Goal::Stand => "stand",
+        Goal::Move { .. } => "move",
+        Goal::LieDown { .. } => "lie_down",
+    };
+    let connected = s.last_rx.map_or(false, |t| t.elapsed() < Duration::from_secs(1));
+    let mut v = json!({ "connected": connected, "goal": goal });
+    if let Some(st) = &s.state {
+        v["mode"] = json!(st.mode);
+        v["battery"] = json!({ "percent": st.soc, "current_mA": st.current_ma, "cycles": st.cycles,
+            "volts": r3(st.cell_mv.iter().map(|&c| c as f32).sum::<f32>() / 1000.0) });
+        v["pose"] = json!({ "x": r3(st.position[0]), "y": r3(st.position[1]), "height": r3(st.body_height),
+            "roll_deg": r3(st.rpy[0].to_degrees()), "pitch_deg": r3(st.rpy[1].to_degrees()), "yaw_deg": r3(st.rpy[2].to_degrees()) });
+        v["velocity"] = json!({ "vx": r3(st.velocity[0]), "vy": r3(st.velocity[1]), "yaw_rate": r3(st.yaw_speed) });
+        v["imu"] = json!({ "gyro": st.gyro.iter().map(|&x| r3(x)).collect::<Vec<_>>(), "accel": st.accel.iter().map(|&x| r3(x)).collect::<Vec<_>>() });
+        v["gait"] = json!(st.gait);
+        v["range_obstacle_m"] = json!(st.range_obstacle.iter().map(|&x| r3(x)).collect::<Vec<_>>());
+        v["foot_force"] = json!(st.foot_force);
+        v["joints"] = json!(st.motors.iter().map(|m| json!({ "q": r3(m.q), "dq": r3(m.dq), "tau": r3(m.tau), "temp_c": m.temperature })).collect::<Vec<_>>());
+    }
+    v
+}
+
+/// Minimal HTTP/1.0 GET for the camera agents on the robot's internal network.
+fn http_get(url: &str) -> Result<Vec<u8>, String> {
+    let rest = url.strip_prefix("http://").ok_or("only http:// is supported")?;
+    let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
+    let addr = host.parse::<std::net::SocketAddr>().map_err(|e| e.to_string())?;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    write!(s, "GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n").map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let split = buf.windows(4).position(|w| w == b"\r\n\r\n").ok_or("bad response")?;
+    if !buf.starts_with(b"HTTP/1.0 200") && !buf.starts_with(b"HTTP/1.1 200") {
+        return Err("camera agent returned an error".into());
+    }
+    Ok(buf[split + 4..].to_vec())
+}
+
+fn num(body: &Value, key: &str, default: f32) -> Result<f32, String> {
+    match body.get(key) {
+        None => Ok(default),
+        Some(v) => v.as_f64().map(|x| x as f32).filter(|x| x.is_finite()).ok_or(format!("{key} must be a number")),
+    }
+}
+
+fn respond(req: tiny_http::Request, code: u16, body: Value) {
+    let header = tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap();
+    let _ = req.respond(tiny_http::Response::from_string(body.to_string()).with_status_code(code).with_header(header));
+}
+
+fn main() {
+    let robot = env("GO1_ROBOT", "192.168.123.161:8082");
+    let listen = env("GO1_LISTEN", "0.0.0.0:8000");
+    let token = env("GO1_API_TOKEN", "");
+    // GO1_CAMERAS="face=http://192.168.123.13:8780/face.jpg,left=http://..."
+    let cameras: Vec<(String, String)> = env("GO1_CAMERAS", "")
+        .split(',')
+        .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+        .collect();
+
+    let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, last_rx: None }));
+    {
+        let shared = shared.clone();
+        std::thread::spawn(move || control_loop(shared, robot));
+    }
+    let server = tiny_http::Server::http(&listen).expect("bind HTTP");
+    eprintln!("go1d listening on {listen}");
+    let limits = json!({ "vx": MAX_VX, "vy": MAX_VY, "yaw": MAX_YAW, "duration": MAX_DURATION });
+
+    for mut req in server.incoming_requests() {
+        if !token.is_empty() {
+            let ok = req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {token}"));
+            if !ok {
+                respond(req, 401, json!({ "error": "missing or wrong bearer token" }));
+                continue;
+            }
+        }
+        let url = req.url().to_string();
+        let post = *req.method() == tiny_http::Method::Post;
+        let mut raw = String::new();
+        let _ = req.as_reader().take(4096).read_to_string(&mut raw);
+        let body: Value = serde_json::from_str(&raw).unwrap_or(json!({}));
+
+        match (post, url.as_str()) {
+            (false, "/") => respond(req, 200, json!({
+                "endpoints": ["GET /state", "GET /camera/{name}.jpg", "POST /move", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
+                "cameras": cameras.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), "limits": limits })),
+            (false, "/state") => {
+                let v = state_json(&shared.lock().unwrap());
+                respond(req, 200, v)
+            }
+            (false, u) if u.starts_with("/camera/") && u.ends_with(".jpg") => {
+                let name = &u[8..u.len() - 4];
+                match cameras.iter().find(|c| c.0 == name) {
+                    None => respond(req, 404, json!({ "error": "unknown camera" })),
+                    Some((_, cam_url)) => match http_get(cam_url) {
+                        Ok(jpg) => {
+                            let h = tiny_http::Header::from_bytes("Content-Type", "image/jpeg").unwrap();
+                            let _ = req.respond(tiny_http::Response::from_data(jpg).with_header(h));
+                        }
+                        Err(e) => respond(req, 502, json!({ "error": format!("camera not available: {e}") })),
+                    },
+                }
+            }
+            (true, "/stand") | (true, "/stop") => {
+                let mut s = shared.lock().unwrap();
+                // /stop never makes a lying robot stand up.
+                if url == "/stand" || matches!(s.goal, Goal::Move { .. }) {
+                    s.goal = Goal::Stand;
+                }
+                drop(s);
+                respond(req, 200, json!({ "ok": true }))
+            }
+            (true, "/lie_down") => {
+                shared.lock().unwrap().goal = Goal::LieDown { since: Instant::now() };
+                respond(req, 200, json!({ "ok": true }))
+            }
+            (true, "/passive") => {
+                shared.lock().unwrap().goal = Goal::Passive;
+                respond(req, 200, json!({ "ok": true }))
+            }
+            (true, "/move") => {
+                let parsed = (|| -> Result<(f32, f32, f32, f32), String> {
+                    Ok((num(&body, "vx", 0.0)?, num(&body, "vy", 0.0)?, num(&body, "yaw", 0.0)?, num(&body, "duration", 1.0)?))
+                })();
+                let (vx, vy, yaw, d) = match parsed {
+                    Ok(p) => p,
+                    Err(e) => { respond(req, 400, json!({ "error": e })); continue; }
+                };
+                if vx.abs() > MAX_VX || vy.abs() > MAX_VY || yaw.abs() > MAX_YAW || !(d > 0.0 && d <= MAX_DURATION) {
+                    respond(req, 400, json!({ "error": "over limit", "limits": limits }));
+                    continue;
+                }
+                let mut s = shared.lock().unwrap();
+                if !matches!(s.goal, Goal::Stand | Goal::Move { .. }) {
+                    drop(s);
+                    respond(req, 409, json!({ "error": "robot is not standing; POST /stand first" }));
+                    continue;
+                }
+                s.goal = Goal::Move {
+                    cmd: HighCmd { mode: Mode::VelWalk, gait: 1, vx, vy, yaw_speed: yaw },
+                    until: Instant::now() + Duration::from_secs_f32(d),
+                };
+                drop(s);
+                respond(req, 202, json!({ "ok": true, "moving_for_s": d }))
+            }
+            _ => respond(req, 404, json!({ "error": "not found" })),
+        }
+    }
+}
