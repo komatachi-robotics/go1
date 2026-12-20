@@ -80,3 +80,13 @@ The joint sensors appear to know the angle only within one motor turn (gear 6.33
 | Nano .15 | belly depth `point_cloud_node` | 155% |
 
 Unitree's depth nodes use about 5.5 of the 12 Nano cores. `robot/go1-trim.sh` (a boot service) stops `programming.py` and `wsaudio`. Stopping both cut the battery current by only 16 mA; the gain is free CPU, mostly on the Pi, which the motor loop shares.
+
+## Security: what listens, and Unitree's remote tunnel (2026-12-20)
+
+- `~/Unitree/autostart/tunnel/run.sh` installs a CloudSail remote-access client (`/usr/local/zhexi/cloudsail`)
+  when a 4G modem (`ppp0`) reaches unitree.com. This robot has no modem, so it never installed.
+  We removed `tunnel` (and `programming`) from `~/Unitree/autostart/.startlist.sh`; the original is `.startlist.sh.orig`.
+- No tunnel processes and no outside connections on the three Nanos.
+- On the Pi everything listens on all interfaces without authentication: motion UDP 8082 (Legged_sport),
+  ROS master 11311, MQTT 1883/9801, nginx 80/8080, an update-package upload server 9800, SSH with the factory password.
+  The robot's own hotspot (wlan1) and any Wi-Fi it joins reach all of these. A firewall is the fix (pending owner decision).

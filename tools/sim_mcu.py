@@ -1,0 +1,108 @@
+"""Simulated Go1 motor board for testing the real stack (go1-core + go1-policy) in MuJoCo.
+
+Speaks the low-level UDP protocol: answers every 614-byte LowCmd with an 820-byte LowState, like the
+board at 192.168.123.10:8007. Physics runs in real time at 500 Hz. The robot starts lying on its belly.
+Model: MuJoCo Menagerie unitree_go1 (position actuators replaced by torque motors).
+
+  python3 -I tools/sim_mcu.py <menagerie>/unitree_go1/scene.xml [seconds]
+  then: GO1_MCU=127.0.0.1:8007 GO1_CORE_LISTEN=127.0.0.1:8010 GO1_CORE_RT=0 go1-core
+        GO1_CORE=127.0.0.1:8010 go1-policy run ...
+Env: SIM_DAMPING (joint damping, default 0.1 N.m.s/rad), SIM_LOG (csv path), SIM_PORT (8007).
+"""
+import sys, os, socket, struct, time, math
+import numpy as np
+import mujoco
+
+xml = sys.argv[1]
+duration = float(sys.argv[2]) if len(sys.argv) > 2 else 120.0
+m = mujoco.MjModel.from_xml_path(xml)
+d = mujoco.MjData(m)
+TAU_MAX = np.array([23.7, 23.7, 35.55] * 4)
+for i in range(m.nu):  # position servo -> pure torque motor: force = ctrl
+    m.actuator_gainprm[i, :] = 0; m.actuator_gainprm[i, 0] = 1
+    m.actuator_biasprm[i, :] = 0
+    m.actuator_ctrlrange[i] = [-TAU_MAX[i], TAU_MAX[i]]
+m.dof_damping[6:] = float(os.environ.get("SIM_DAMPING", "0.1"))
+
+LYING = np.array([0.0, 1.15, -2.72] * 4)
+d.qpos[:3] = [0, 0, 0.12]; d.qpos[3:7] = [1, 0, 0, 0]; d.qpos[7:] = LYING
+for _ in range(500):  # settle 1 s, motors off
+    mujoco.mj_step(m, d)
+
+def crc32_words(b):
+    c = 0xFFFFFFFF
+    for (w,) in struct.iter_unpack("<I", b):
+        for i in range(32):
+            x = (c >> 31) & 1; c = (c << 1) & 0xFFFFFFFF
+            if x ^ ((w >> (31 - i)) & 1): c ^= 0x04C11DB7
+    return c
+
+cmd_q = np.zeros(12); cmd_dq = np.zeros(12); cmd_tau = np.zeros(12); cmd_kp = np.zeros(12); cmd_kd = np.zeros(12)
+servo = np.zeros(12, bool)
+
+def parse_cmd(b):
+    if len(b) < 614 or b[0] != 0xFE or b[1] != 0xEF or b[2] != 0xFF: return False
+    for i in range(12):
+        o = 22 + i * 27
+        servo[i] = b[o] == 0x0A
+        cmd_q[i], cmd_dq[i] = struct.unpack_from("<ff", b, o + 1)
+        tau, kp, kd = struct.unpack_from("<hHH", b, o + 9)
+        cmd_tau[i], cmd_kp[i], cmd_kd[i] = tau / 256.0, kp / 32.0, kd / 16.0
+    return True
+
+tick = 0
+def state():
+    b = bytearray(820); b[0] = 0xFE; b[1] = 0xEF; b[2] = 0xFF
+    w, x, y, z = d.qpos[3:7]
+    struct.pack_into("<4f", b, 22, w, x, y, z)
+    struct.pack_into("<3f", b, 38, *d.qvel[3:6])  # free joint angular velocity is in the body frame
+    R = np.empty(9); mujoco.mju_quat2Mat(R, d.qpos[3:7]); g = R.reshape(3, 3).T @ np.array([0, 0, 9.81])
+    struct.pack_into("<3f", b, 50, *g)
+    roll = math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)); pitch = math.asin(max(-1, min(1, 2 * (w * y - z * x))))
+    yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    struct.pack_into("<3f", b, 62, roll, pitch, yaw)
+    for i in range(12):
+        o = 75 + i * 32
+        b[o] = 0x0A
+        struct.pack_into("<ff", b, o + 1, d.qpos[7 + i], d.qvel[6 + i])
+        struct.pack_into("<h", b, o + 11, int(max(-32767, min(32767, round(d.ctrl[i] * 256)))))
+        b[o + 23] = 35
+    b[718] = 90
+    struct.pack_into("<I", b, 755, tick)
+    return bytes(b)
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.bind(("127.0.0.1", int(os.environ.get("SIM_PORT", "8007"))))
+sock.settimeout(0.002)
+log = open(os.environ["SIM_LOG"], "w") if os.environ.get("SIM_LOG") else None
+if log: log.write("t,x,y,z,roll,pitch,yaw,vx\n")
+print(f"sim motor board on udp {sock.getsockname()}, robot lying, {duration:.0f} s", flush=True)
+t0 = time.monotonic(); sim_t = 0.0; last_print = -1; fallen = False; n_cmd = 0; last_cmd = -1.0
+while sim_t < duration:
+    try:
+        b, peer = sock.recvfrom(2048)
+        if parse_cmd(b):
+            n_cmd += 1; last_cmd = sim_t
+            reply = True
+        else:
+            reply = False
+    except socket.timeout:
+        reply = False; peer = None
+    # catch physics up with the wall clock
+    while sim_t < time.monotonic() - t0:
+        q, dq = d.qpos[7:], d.qvel[6:]
+        tau = np.where(servo, cmd_kp * (cmd_q - q) + cmd_kd * (cmd_dq - dq) + cmd_tau, 0.0)
+        if sim_t - last_cmd > 0.05: tau[:] = 0.0  # the board stops driving when commands stop
+        d.ctrl[:] = np.clip(tau, -TAU_MAX, TAU_MAX)
+        mujoco.mj_step(m, d); sim_t += m.opt.timestep; tick += 2
+    if reply: sock.sendto(state(), peer)
+    w, x, y, z = d.qpos[3:7]
+    tilt = math.acos(max(-1, min(1, 1 - 2 * (x * x + y * y))))
+    if log and int(sim_t * 50) != int((sim_t - m.opt.timestep) * 50):
+        log.write("%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n" % (sim_t, *d.qpos[:3], *[math.atan2(2*(w*x+y*z),1-2*(x*x+y*y)), math.asin(max(-1,min(1,2*(w*y-z*x)))), math.atan2(2*(w*z+x*y),1-2*(y*y+z*z))], d.qvel[0]))
+    if tilt > 1.2 and not fallen:
+        fallen = True; print(f"t={sim_t:.2f} FELL: tilt {tilt:.2f} rad", flush=True)
+    if int(sim_t) != last_print:
+        last_print = int(sim_t)
+        print(f"t={sim_t:5.1f} x={d.qpos[0]:+.2f} y={d.qpos[1]:+.2f} z={d.qpos[2]:.3f} tilt={tilt:.2f} vx={d.qvel[0]:+.2f} cmds={n_cmd}", flush=True)
+print("FELL" if fallen else "did not fall", f"final x={d.qpos[0]:+.2f} y={d.qpos[1]:+.2f} z={d.qpos[2]:.3f}", flush=True)
