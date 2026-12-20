@@ -5,16 +5,16 @@
 //!
 //! Sequence: stand up from the measured pose (3 s), hold (1 s), policy (secs), policy at zero speed (1 s),
 //! back to the start pose (3 s). Any fault, stale state or tilt over 0.8 rad stops sending, and go1-core brakes.
-//! Env: GO1_CORE (default 192.168.123.161:8010), GO1_POLICY (default models/wtw.bin).
+//! Env: GO1_CORE (default 192.168.123.161:8010), GO1_POLICY (default models/wtw.bin),
+//!      GO1_HEADING_HOLD (default 1: hold the commanded heading with the IMU; 0 = off).
 
-use go1_policy::{gravity, load, Command, Controller, Gait, Sensors, DEFAULT_Q, KD, KP};
+use go1_policy::{gravity, load, yaw, MAX_YAW, Command, Controller, Gait, HeadingHold, Sensors, DEFAULT_Q, DT, KD, KP};
 use go1_proto::core::{CoreState, JointTarget, Targets, SUBSCRIBE_MAGIC};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
 const MAX_VX: f32 = 2.0;
 const MAX_VY: f32 = 0.6;
-const MAX_YAW: f32 = 2.0;
 const MAX_SECS: f32 = 20.0;
 
 fn controller() -> Controller {
@@ -89,6 +89,8 @@ fn run(args: &[String]) {
     let t0 = Instant::now();
     let mut tick = 0u32;
     let mut stop = None;
+    let mut hold = HeadingHold::default();
+    let hold_on = std::env::var("GO1_HEADING_HOLD").map(|v| v != "0").unwrap_or(true);
     loop {
         let deadline = t0 + Duration::from_millis(20 * tick as u64);
         if let Some(d) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(d); }
@@ -111,8 +113,10 @@ fn run(args: &[String]) {
         } else if t < t_walk {
             (DEFAULT_Q, KP, KD)
         } else if t < t_end {
-            if t < t_walk + 0.03 { ctl.reset(); }
-            ctl.cmd = if t < t_settle { cmd } else { Command { gait: Gait::Trot, ..Command::default() } };
+            if t < t_walk + 0.03 { ctl.reset(); hold.reset(); }
+            let mut c = if t < t_settle { cmd } else { Command { gait: Gait::Trot, ..Command::default() } };
+            if hold_on { c.yaw = hold.yaw_command(c.yaw, yaw(last.quat), DT); }
+            ctl.cmd = c;
             let q = ctl.step(&Sensors { quat: last.quat, q: last.q, dq: last.dq });
             q_end = last.q;
             (q, KP, KD)

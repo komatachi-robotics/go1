@@ -8,6 +8,8 @@ pub const OBS: usize = 70;
 pub const HIST: usize = 30;
 pub const HIST_LEN: usize = OBS * HIST;
 pub const DT: f32 = 0.02;
+/// Trained yaw-rate range is +-1 rad/s; at 1.5 the policy turns the wrong way (measured in simulation).
+pub const MAX_YAW: f32 = 1.0;
 pub const KP: f32 = 20.0;
 pub const KD: f32 = 0.5;
 const ACTION_SCALE: f32 = 0.25;
@@ -240,6 +242,39 @@ pub fn gravity(quat: [f32; 4]) -> [f32; 3] {
     [-2.0 * (x * z - w * y), -2.0 * (y * z + w * x), -(1.0 - 2.0 * (x * x + y * y))]
 }
 
+/// Heading from the IMU quaternion (w, x, y, z), radians. Gyro-integrated on the board: slow drift.
+pub fn yaw(quat: [f32; 4]) -> f32 {
+    let [w, x, y, z] = quat;
+    (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z))
+}
+
+/// Keeps the commanded heading: the target turns at the commanded yaw rate, and the yaw command
+/// gets a correction proportional to the heading error. The policy has no heading input of its own.
+pub struct HeadingHold {
+    target: Option<f32>,
+    pub gain: f32,
+    pub max_yaw: f32,
+}
+
+impl Default for HeadingHold {
+    fn default() -> Self { HeadingHold { target: None, gain: 1.5, max_yaw: MAX_YAW } }
+}
+
+impl HeadingHold {
+    pub fn reset(&mut self) { self.target = None; }
+
+    /// Returns the yaw-rate command to give the policy.
+    pub fn yaw_command(&mut self, wanted_rate: f32, heading: f32, dt: f32) -> f32 {
+        let t = self.target.get_or_insert(heading);
+        *t += wanted_rate * dt;
+        let mut err = *t - heading;
+        err = (err + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        // Do not let the target run away when the body cannot follow (e.g. stuck): keep it within 0.5 rad.
+        if err.abs() > 0.5 { *t = heading + 0.5 * err.signum(); err = 0.5 * err.signum(); }
+        (wanted_rate + self.gain * err).clamp(-self.max_yaw, self.max_yaw)
+    }
+}
+
 pub struct Controller {
     adapt: Mlp,
     body: Mlp,
@@ -333,6 +368,24 @@ mod tests {
     fn controller() -> Controller {
         let (a, b) = load(include_bytes!("../../../models/wtw.bin")).unwrap();
         Controller::new(a, b)
+    }
+
+    #[test]
+    fn heading_hold_corrects_drift_and_wraps() {
+        let mut h = HeadingHold::default();
+        assert_eq!(h.yaw_command(0.0, 0.0, DT), 0.0);
+        // body turned left 0.1 rad: command turns right
+        assert!((h.yaw_command(0.0, 0.1, DT) + 0.15).abs() < 1e-6);
+        // across the +-pi seam
+        let mut h = HeadingHold::default();
+        h.yaw_command(0.0, 3.1, DT);
+        let c = h.yaw_command(0.0, -3.1, DT); // turned +0.083 rad through the seam
+        assert!(c < 0.0 && c > -0.2, "{c}");
+        // stuck body: the error is capped, so the command stays bounded
+        let mut h = HeadingHold::default();
+        for _ in 0..500 { h.yaw_command(1.0, 0.0, DT); }
+        assert!((h.yaw_command(1.0, 0.0, DT) - MAX_YAW).abs() < 1e-6);
+        assert!((yaw([0.7071068, 0.0, 0.0, 0.7071068]) - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
     }
 
     #[test]
