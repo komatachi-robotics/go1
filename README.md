@@ -21,7 +21,7 @@ The Go1 is a discontinued robot with old onboard computers and a closed controll
 | `crates/go1-relay` | UDP relay that lets clients of the official SDK (the ROS 2 driver) control an Air/Pro robot. |
 | `ros2/` | ROS 2 Humble image with the community driver `snt-arg/unitree_ros` behind `go1-relay`. For Nav2, SLAM and other ROS work. |
 | `robot/` | The first HTTP API (Python on ROS 2), kept until `go1d` motion is tested. |
-| `pi/` | Network setup for the robot's Raspberry Pi: internet uplink through the Ethernet port, and Wi-Fi client mode. |
+| `pi/` | `sport_off.sh` stops Unitree's controller before joint-level control (a reboot restores it). Network setup for the robot's Raspberry Pi: internet uplink through the Ethernet port, and Wi-Fi client mode. |
 | `tools/` | Protocol acceptance test in Python (uses `free-dog-sdk`). |
 | `docs/robot-notes.md` | What we learned about the robot: network map, protocol, cameras, traps. |
 
@@ -141,7 +141,8 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | `go1-core` on the Pi: real-time timing, one-joint swings from a 50 Hz client on the Mac, brake 100 ms after the last target | Tested on the robot (on a stand) |
 | `go1-core` safety layer: limits, soft start, timeouts, latched faults | Unit tests |
 | `go1-terrain` height map | Unit tests with synthetic points |
-| Low-level control of all 12 joints, a locomotion policy | **Not tested yet** |
+| `go1-core`, all 12 joints on a stand: to a stand pose in 3 s, hold 3 s, back, brake. Pose within 0.22 rad (calves sag under their own weight at Kp 30), highest torque 7.8 N.m, no fault, worst wake-up 42 us | Tested on the robot |
+| A locomotion policy | **Not tested yet** |
 
 ## Safety
 
