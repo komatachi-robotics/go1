@@ -1,0 +1,12 @@
+[Unit]
+Description=go1-trim: stop unused Unitree programs after boot (see robot/go1-trim.sh)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+# The process list is set per computer in /etc/default/go1-trim: GO1_TRIM="name,name,..."
+EnvironmentFile=/etc/default/go1-trim
+ExecStart=/usr/local/sbin/go1-trim.sh "${GO1_TRIM}"
+
+[Install]
+WantedBy=multi-user.target

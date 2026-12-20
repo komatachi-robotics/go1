@@ -64,3 +64,19 @@ Unitree's camera nodes copy each frame into System V shared memory: key `9000 + 
 ## Power on only when the robot lies on its belly with the legs folded
 
 The joint sensors appear to know the angle only within one motor turn (gear 6.33, so 0.99 rad at the joint). If the legs are in a wrong position at power-on, a joint can report an angle that is wrong by 0.99 rad, with no error. We saw this: both front hips reported about 0.5 rad outward while the chin camera showed the feet together in the middle, and one motor turn explains the difference. A normal stand pose then drives the legs into each other. Before joint-level control, compare the reported pose with the cameras (`go1-low probe`, `go1-cam`).
+
+## CPU use of Unitree's software (10 s sample, Go1 Pro, 2026-12-20)
+
+100% = one core. Pi has 2 cores, each Nano 4.
+
+| Computer | Process | CPU |
+|---|---|---|
+| Pi | `programming.py` (phone-app block programming, loops with no pause) | 88% |
+| Pi | obstacle, LCM and navigation nodes | about 30% |
+| Nano .13 | front depth `point_cloud_node` | 120% |
+| Nano .13 | `wsaudio` (phone-app audio over websocket, port 8765) | 119% |
+| Nano .13 | chin camera `example_point`, 2 x `mqttControlNode` | 31%, 38% |
+| Nano .14 | 2 x depth `point_cloud_node` | 134%, 142% |
+| Nano .15 | belly depth `point_cloud_node` | 155% |
+
+Unitree's depth nodes use about 5.5 of the 12 Nano cores. `robot/go1-trim.sh` (a boot service) stops `programming.py` and `wsaudio`. Stopping both cut the battery current by only 16 mA; the gain is free CPU, mostly on the Pi, which the motor loop shares.

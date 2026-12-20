@@ -20,7 +20,7 @@ The Go1 is a discontinued robot with old onboard computers and a closed controll
 | `crates/go1-cam` | All five cameras as JPEG over HTTP, read from Unitree's shared memory, so obstacle detection keeps running. |
 | `crates/go1-relay` | UDP relay that lets clients of the official SDK (the ROS 2 driver) control an Air/Pro robot. |
 | `ros2/` | ROS 2 Humble image with the community driver `snt-arg/unitree_ros` behind `go1-relay`. For Nav2, SLAM and other ROS work. |
-| `robot/` | The first HTTP API (Python on ROS 2), kept until `go1d` motion is tested. |
+| `robot/` | `go1-trim`: boot service that stops unused Unitree programs. The first HTTP API (Python on ROS 2), kept until `go1d` motion is tested. |
 | `pi/` | `sport_off.sh` stops Unitree's controller before joint-level control (a reboot restores it). Network setup for the robot's Raspberry Pi: internet uplink through the Ethernet port, and Wi-Fi client mode. |
 | `tools/` | Protocol acceptance test in Python (uses `free-dog-sdk`). |
 | `docs/robot-notes.md` | What we learned about the robot: network map, protocol, cameras, traps. |
