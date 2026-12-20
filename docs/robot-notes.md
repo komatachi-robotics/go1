@@ -60,3 +60,7 @@ The onboard systems are too old for a native ROS 2 Humble. Docker works on the N
 ## Camera frames without stopping obstacle detection
 
 Unitree's camera nodes copy each frame into System V shared memory: key `9000 + camera number` (1 face, 2 chin, 3 left, 4 right, 5 belly), 556,804 bytes: a 4-byte status word (0 or 2), then 464 x 400 BGR of **one** eye, 20-25 new frames per second. Any process can attach read-only. `go1-cam` does this. Stereo needs the camera device itself, which has one reader. Unitree computes no depth on the chin camera.
+
+## Power on only when the robot lies on its belly with the legs folded
+
+The joint sensors appear to know the angle only within one motor turn (gear 6.33, so 0.99 rad at the joint). If the legs are in a wrong position at power-on, a joint can report an angle that is wrong by 0.99 rad, with no error. We saw this: both front hips reported about 0.5 rad outward while the chin camera showed the feet together in the middle, and one motor turn explains the difference. A normal stand pose then drives the legs into each other. Before joint-level control, compare the reported pose with the cameras (`go1-low probe`, `go1-cam`).
