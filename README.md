@@ -58,6 +58,25 @@ Settings are environment variables: `GO1_ROBOT` (default `192.168.123.161:8082`)
 
 **The robot serves one client at a time.** While one program talks to port 8082, all others get no answer. Run one daemon and let everything else use its API.
 
+## go1-agent: see and drive
+
+`go1-agent` is the slow "thinking" layer. Each step it reads the state and one camera image from `go1d`, a vision-language model (Claude, through the official Rust SDK) selects one bounded action (`move`, `stand`, `lie_down`, `finish`), `go1d` does it, and the agent looks again. One action per look. `go1d` keeps the speed and time limits; the agent adds a step limit and sends `/stop` when its loop ends.
+
+```sh
+ant auth login            # or set ANTHROPIC_API_KEY
+GO1_API=192.168.123.15:8000 GO1_API_TOKEN=... go1-agent "walk to the red rug and stop in front of it"
+```
+
+To try it with no robot, start the daemon in simulation (state follows the commands, the camera returns one fixed JPEG):
+
+```sh
+GO1_SIM=1 GO1_SIM_IMAGE=some.jpg GO1_LISTEN=127.0.0.1:8017 go1d
+```
+
+## Low-level joint protocol
+
+`go1_proto::low` has the joint-level command (`LowCmd`: angle, velocity, torque, Kp, Kd for 12 joints, UDP `192.168.123.10:8007`) and the state decoder. This is the base for learned locomotion policies (jumps, steps, rough ground). The encoder clamps torque and gains and replaces non-finite numbers with zero. Unitree's own controller must be out of the loop when you use it.
+
 ## What is tested
 
 On a Go1 Pro, firmware 0.1.9 / 0.1.39:
@@ -70,7 +89,10 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | `go1d` + `go1ctl`: state decode (including joints), token, limits, guards | Tested on the robot |
 | `go1-relay`: state passes through; CRC rewrite checked by unit test | Tested without motion |
 | `go1d`: stand, move, lie down | **Not tested yet** |
-| Low-level joint control | Not started |
+| `go1d` simulation mode with `go1ctl`: stand, move, turn, camera, lie down, guards | Tested (no robot) |
+| `LowCmd` encoder: equal to free-dog-sdk bytes, limits | Unit tests |
+| `go1-agent` against the model and the robot | **Not tested yet** |
+| `LowState` offsets, low-level control on a robot | **Not tested yet** |
 
 ## Safety
 

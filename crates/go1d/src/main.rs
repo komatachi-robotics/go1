@@ -81,6 +81,44 @@ fn control_loop(shared: Arc<Mutex<Shared>>, robot: String) {
     }
 }
 
+/// Simulation: no robot. The state follows the commands with simple kinematics.
+/// For tests of the API and of clients such as go1-agent.
+fn sim_loop(shared: Arc<Mutex<Shared>>) {
+    let dt = 1.0 / LOOP_HZ as f32;
+    let mut st = HighState { soc: 100, mode: Mode::Damping as u8, body_height: 0.05, motors: vec![Default::default(); 12], ..Default::default() };
+    loop {
+        {
+            let mut s = shared.lock().unwrap();
+            let now = Instant::now();
+            if let Goal::Move { until, .. } = s.goal {
+                if now >= until {
+                    s.goal = Goal::Stand;
+                }
+            }
+            let (mode, vx, vy, yaw) = match s.goal {
+                Goal::Passive => (st.mode, 0.0, 0.0, 0.0),
+                Goal::Stand => (Mode::VelWalk as u8, 0.0, 0.0, 0.0),
+                Goal::Move { cmd, .. } => (Mode::VelWalk as u8, cmd.vx, cmd.vy, cmd.yaw_speed),
+                Goal::LieDown { since } if now.duration_since(since) < Duration::from_secs(3) => (Mode::StandDown as u8, 0.0, 0.0, 0.0),
+                Goal::LieDown { .. } => (Mode::Damping as u8, 0.0, 0.0, 0.0),
+            };
+            st.mode = mode;
+            let target_h = if mode == Mode::VelWalk as u8 { 0.28 } else { 0.05 };
+            st.body_height += (target_h - st.body_height) * (2.0 * dt);
+            let (sin, cos) = st.rpy[2].sin_cos();
+            st.position[0] += (vx * cos - vy * sin) * dt;
+            st.position[1] += (vx * sin + vy * cos) * dt;
+            st.rpy[2] += yaw * dt;
+            st.velocity = [vx, vy, 0.0];
+            st.yaw_speed = yaw;
+            st.range_obstacle = [2.0; 4];
+            s.state = Some(st.clone());
+            s.last_rx = Some(now);
+        }
+        std::thread::sleep(Duration::from_micros(1_000_000 / LOOP_HZ));
+    }
+}
+
 fn r3(v: f32) -> f64 {
     ((v as f64) * 1000.0).round() / 1000.0
 }
@@ -93,7 +131,7 @@ fn state_json(s: &Shared) -> Value {
         Goal::LieDown { .. } => "lie_down",
     };
     let connected = s.last_rx.map_or(false, |t| t.elapsed() < Duration::from_secs(1));
-    let mut v = json!({ "connected": connected, "goal": goal });
+    let mut v = json!({ "connected": connected, "goal": goal, "standing": matches!(s.goal, Goal::Stand | Goal::Move { .. }) });
     if let Some(st) = &s.state {
         v["mode"] = json!(st.mode);
         v["battery"] = json!({ "percent": st.soc, "current_mA": st.current_ma, "cycles": st.cycles,
@@ -150,9 +188,16 @@ fn main() {
         .collect();
 
     let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, last_rx: None }));
+    let sim = env("GO1_SIM", "") == "1";
+    let sim_image = env("GO1_SIM_IMAGE", "");
     {
         let shared = shared.clone();
-        std::thread::spawn(move || control_loop(shared, robot));
+        if sim {
+            eprintln!("go1d: SIMULATION, no robot is commanded");
+            std::thread::spawn(move || sim_loop(shared));
+        } else {
+            std::thread::spawn(move || control_loop(shared, robot));
+        }
     }
     let server = tiny_http::Server::http(&listen).expect("bind HTTP");
     eprintln!("go1d listening on {listen}");
@@ -182,6 +227,16 @@ fn main() {
             }
             (false, u) if u.starts_with("/camera/") && u.ends_with(".jpg") => {
                 let name = &u[8..u.len() - 4];
+                if sim {
+                    match std::fs::read(&sim_image) {
+                        Ok(jpg) => {
+                            let h = tiny_http::Header::from_bytes("Content-Type", "image/jpeg").unwrap();
+                            let _ = req.respond(tiny_http::Response::from_data(jpg).with_header(h));
+                        }
+                        Err(_) => respond(req, 502, json!({ "error": "set GO1_SIM_IMAGE to a JPEG file" })),
+                    }
+                    continue;
+                }
                 match cameras.iter().find(|c| c.0 == name) {
                     None => respond(req, 404, json!({ "error": "unknown camera" })),
                     Some((_, cam_url)) => match http_get(cam_url) {
