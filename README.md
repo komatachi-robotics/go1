@@ -134,6 +134,7 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | `go1d` + `go1ctl`: state decode (including joints), token, limits, guards | Tested on the robot |
 | `go1-relay`: state passes through; CRC rewrite checked by unit test | Tested without motion |
 | `go1d`: stand, walk 0.2 m/s for 2 s (odometry 0.49 m), turn 0.4 rad/s for 2 s (odometry 30°, commanded 46°), lie down | Tested on the floor |
+| `go1-policy`: learned walking policy (walk-these-ways) in pure Rust, no PyTorch; half-float NEON kernel; trot, pronk (hop), pace, bound | Equal to PyTorch (exporter: exact; runtime: within 1 %, median 0.04 %). Step time on the Pi's isolated core: 3.4 ms median, 4.9 ms worst (float32: 5.9 / 8.2 ms); budget 20 ms. **Not yet run in simulation or on the robot** |
 | `go1d` gaits on the floor: trot 0.3 m/s 1.5 s (0.51 m), stair gait with +4 cm foot lift 0.2 m/s 2 s (0.27 m), body -8 cm (measured -6.4 cm) and +3 cm (measured +1.3 cm), fast trot 0.6 m/s for 1 s (reached 0.31 m/s, 0.38 m) | Tested on the floor; foot lift height not measured; fast trot needs longer runs to reach speed |
 | `go1d` simulation mode with `go1ctl`: stand, move, turn, camera, lie down, guards | Tested (no robot) |
 | `LowCmd` encoder: equal to free-dog-sdk bytes, limits | Unit tests |

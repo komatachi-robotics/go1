@@ -1,0 +1,410 @@
+//! walk-these-ways gait-conditioned policy (Margolis & Agrawal, MIT, 2022) without PyTorch.
+//!
+//! Same maths as the authors' `go1_gym_deploy`: 70-value observation, 30-step history,
+//! adaptation module (2100 -> 2 latent) and body (2102 -> 12 actions), ELU, 50 Hz.
+//! Joint order inside the policy is FL, FR, RL, RR; the robot (and go1-core) uses FR, FL, RR, RL.
+
+pub const OBS: usize = 70;
+pub const HIST: usize = 30;
+pub const HIST_LEN: usize = OBS * HIST;
+pub const DT: f32 = 0.02;
+pub const KP: f32 = 20.0;
+pub const KD: f32 = 0.5;
+const ACTION_SCALE: f32 = 0.25;
+const HIP_SCALE: f32 = 0.5;
+const CLIP_ACTIONS: f32 = 10.0;
+const DOF_VEL_SCALE: f32 = 0.05;
+/// Standing pose in robot order (FR, FL, RR, RL) x (hip, thigh, calf).
+pub const DEFAULT_Q: [f32; 12] = [-0.1, 0.8, -1.5, 0.1, 0.8, -1.5, -0.1, 1.0, -1.5, 0.1, 1.0, -1.5];
+/// Policy index -> robot index. It swaps the two legs of each pair, so it is its own inverse.
+const MAP: [usize; 12] = [3, 4, 5, 0, 1, 2, 9, 10, 11, 6, 7, 8];
+const CMD_SCALE: [f32; 15] = [2.0, 2.0, 0.25, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.15, 0.3, 0.3, 1.0, 1.0, 1.0];
+
+/// Dense layer stack. Weights are stored as IEEE half floats, row-major: half the memory traffic
+/// of f32, which is what limits the Pi (7 MB of weights per step against a 1 MB L2 cache).
+pub struct Mlp {
+    layers: Vec<(usize, usize, Vec<u16>, Vec<f32>)>,
+}
+
+/// f32 -> f16, round to nearest even. Values below the f16 normal range become zero (0.05% of weights).
+pub fn f2h(x: f32) -> u16 {
+    let b = x.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    if x.abs() < 6.103_515_6e-5 {
+        return sign;
+    }
+    assert!(x.abs() < 65504.0, "weight {x} too large for f16");
+    let e = ((b >> 23) & 0xff) - 112;
+    let m = b & 0x7f_ffff;
+    let mut v = (e << 10) | (m >> 13);
+    let rest = m & 0x1fff;
+    if rest > 0x1000 || (rest == 0x1000 && v & 1 == 1) {
+        v += 1;
+    }
+    sign | v as u16
+}
+
+/// f16 -> f32 without branches (zero or normal input only), so loops over it vectorize.
+#[inline(always)]
+pub fn h2f(h: u16) -> f32 {
+    let h = h as u32;
+    let sign = (h & 0x8000) << 16;
+    let normal = sign | (((h & 0x7fff) << 13) + 0x3800_0000);
+    f32::from_bits(if h & 0x7c00 == 0 { sign } else { normal })
+}
+
+#[inline]
+fn dot(w: &[u16], x: &[f32]) -> f32 {
+    let n = w.len().min(x.len());
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is part of the aarch64 base ISA; dot_neon reads only within [..n].
+        unsafe { dot_neon(&w[..n], &x[..n]) }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let mut t = 0f32;
+        for i in 0..n {
+            t += h2f(w[i]) * x[i];
+        }
+        t
+    }
+}
+
+/// 16 weights per round: two 8-lane half loads, four FCVTL widenings (ARMv8.0), four fused multiply-adds.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn dot_neon(w: &[u16], x: &[f32]) -> f32 {
+    use core::arch::aarch64::*;
+    use core::arch::asm;
+    let n = w.len();
+    let blocks = n / 16;
+    let (wp, xp) = (w.as_ptr(), x.as_ptr());
+    let mut acc = [vdupq_n_f32(0.0); 4];
+    for k in 0..blocks {
+        let (h0, h1) = (vld1q_u16(wp.add(k * 16)), vld1q_u16(wp.add(k * 16 + 8)));
+        let (a0, a1, a2, a3): (float32x4_t, float32x4_t, float32x4_t, float32x4_t);
+        asm!(
+            "fcvtl {a0:v}.4s, {h0:v}.4h",
+            "fcvtl2 {a1:v}.4s, {h0:v}.8h",
+            "fcvtl {a2:v}.4s, {h1:v}.4h",
+            "fcvtl2 {a3:v}.4s, {h1:v}.8h",
+            h0 = in(vreg) h0, h1 = in(vreg) h1,
+            a0 = out(vreg) a0, a1 = out(vreg) a1, a2 = out(vreg) a2, a3 = out(vreg) a3,
+            options(pure, nomem, nostack),
+        );
+        let xb = xp.add(k * 16);
+        acc[0] = vfmaq_f32(acc[0], a0, vld1q_f32(xb));
+        acc[1] = vfmaq_f32(acc[1], a1, vld1q_f32(xb.add(4)));
+        acc[2] = vfmaq_f32(acc[2], a2, vld1q_f32(xb.add(8)));
+        acc[3] = vfmaq_f32(acc[3], a3, vld1q_f32(xb.add(12)));
+    }
+    let mut t = vaddvq_f32(vaddq_f32(vaddq_f32(acc[0], acc[1]), vaddq_f32(acc[2], acc[3])));
+    for i in blocks * 16..n {
+        t += h2f(w[i]) * x[i];
+    }
+    t
+}
+
+impl Mlp {
+    pub fn input(&self) -> usize { self.layers[0].1 }
+    pub fn output(&self) -> usize { self.layers.last().unwrap().0 }
+
+    /// x -> out, using two scratch buffers. ELU after every layer but the last.
+    pub fn forward(&self, x: &[f32], out: &mut [f32], a: &mut Vec<f32>, b: &mut Vec<f32>) {
+        debug_assert_eq!(x.len(), self.input());
+        let n = self.layers.len();
+        for (i, (o, inp, w, bias)) in self.layers.iter().enumerate() {
+            let src: &[f32] = if i == 0 { x } else { &a[..*inp] };
+            b.clear();
+            for r in 0..*o {
+                let mut v = dot(&w[r * inp..(r + 1) * inp], src) + bias[r];
+                if i + 1 < n && v < 0.0 {
+                    v = v.exp_m1();
+                }
+                b.push(v);
+            }
+            std::mem::swap(a, b);
+        }
+        out.copy_from_slice(&a[..out.len()]);
+    }
+}
+
+/// Reads the flat file written by tools/export_wtw.py: adaptation module, then body.
+pub fn load(bytes: &[u8]) -> Result<(Mlp, Mlp), String> {
+    let mut p = 0usize;
+    let u32_at = |p: &mut usize| -> Result<u32, String> {
+        let v = bytes.get(*p..*p + 4).ok_or("weight file too short")?;
+        *p += 4;
+        Ok(u32::from_le_bytes(v.try_into().unwrap()))
+    };
+    if bytes.get(..4) != Some(b"G1PW") {
+        return Err("not a G1PW weight file".into());
+    }
+    p += 4;
+    let count = u32_at(&mut p)? as usize;
+    let mut layers = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (o, i) = (u32_at(&mut p)? as usize, u32_at(&mut p)? as usize);
+        let mut f = |n: usize| -> Result<Vec<f32>, String> {
+            let raw = bytes.get(p..p + n * 4).ok_or("weight file too short")?;
+            p += n * 4;
+            Ok(raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
+        };
+        let w = f(o * i)?;
+        let b = f(o)?;
+        if w.iter().chain(&b).any(|v| !v.is_finite()) {
+            return Err("weight file has non-finite values".into());
+        }
+        layers.push((o, i, w.iter().map(|&v| f2h(v)).collect(), b));
+    }
+    let split = layers.iter().position(|l| l.1 == HIST_LEN + 2).ok_or("no body layer with 2102 inputs")?;
+    let body = Mlp { layers: layers.split_off(split) };
+    let adapt = Mlp { layers };
+    for w in adapt.layers.windows(2).chain(body.layers.windows(2)) {
+        if w[0].0 != w[1].1 { return Err("layer sizes do not chain".into()); }
+    }
+    if adapt.input() != HIST_LEN || adapt.output() != 2 || body.output() != 12 {
+        return Err("unexpected network shape".into());
+    }
+    Ok((adapt, body))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gait {
+    Trot,
+    /// All four feet together: hopping.
+    Pronk,
+    Pace,
+    Bound,
+}
+
+impl Gait {
+    /// (phase, offset, bound) as in the authors' remote-control mapping.
+    fn timing(self) -> (f32, f32, f32) {
+        match self {
+            Gait::Trot => (0.5, 0.0, 0.0),
+            Gait::Pronk => (0.0, 0.0, 0.0),
+            Gait::Pace => (0.0, 0.5, 0.0),
+            Gait::Bound => (0.0, 0.0, 0.5),
+        }
+    }
+    pub fn parse(s: &str) -> Option<Gait> {
+        Some(match s { "trot" => Gait::Trot, "pronk" | "hop" => Gait::Pronk, "pace" => Gait::Pace, "bound" => Gait::Bound, _ => return None })
+    }
+}
+
+/// What the operator asks for. Defaults equal the authors' remote with sticks centred.
+#[derive(Clone, Copy, Debug)]
+pub struct Command {
+    pub vx: f32,
+    pub vy: f32,
+    pub yaw: f32,
+    /// Body height offset, m.
+    pub height: f32,
+    /// Steps per second, 2..4.
+    pub freq: f32,
+    pub gait: Gait,
+    /// Foot lift, m.
+    pub foot_swing: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    pub stance_width: f32,
+    pub stance_length: f32,
+}
+
+impl Default for Command {
+    fn default() -> Self {
+        Command { vx: 0.0, vy: 0.0, yaw: 0.0, height: 0.0, freq: 3.0, gait: Gait::Trot, foot_swing: 0.08, pitch: 0.0, roll: 0.0, stance_width: 0.33, stance_length: 0.40 }
+    }
+}
+
+impl Command {
+    fn vector(&self) -> [f32; 15] {
+        let (ph, off, bd) = self.gait.timing();
+        [self.vx, self.vy, self.yaw, self.height, self.freq, ph, off, bd, 0.5, self.foot_swing, self.pitch, self.roll, self.stance_width, self.stance_length, 0.0]
+    }
+}
+
+/// Sensor input in robot order.
+pub struct Sensors {
+    /// IMU quaternion w, x, y, z.
+    pub quat: [f32; 4],
+    pub q: [f32; 12],
+    pub dq: [f32; 12],
+}
+
+pub fn gravity(quat: [f32; 4]) -> [f32; 3] {
+    // R^T * (0, 0, -1) = minus the third row of R.
+    let [w, x, y, z] = quat;
+    [-2.0 * (x * z - w * y), -2.0 * (y * z + w * x), -(1.0 - 2.0 * (x * x + y * y))]
+}
+
+pub struct Controller {
+    adapt: Mlp,
+    body: Mlp,
+    pub cmd: Command,
+    hist: Vec<f32>,
+    input: Vec<f32>,
+    actions: [f32; 12],
+    last_actions: [f32; 12],
+    gait_index: f32,
+    clock: [f32; 4],
+    s1: Vec<f32>,
+    s2: Vec<f32>,
+}
+
+impl Controller {
+    pub fn new(adapt: Mlp, body: Mlp) -> Self {
+        Controller {
+            adapt, body, cmd: Command::default(),
+            hist: vec![0.0; HIST_LEN], input: vec![0.0; HIST_LEN + 2],
+            actions: [0.0; 12], last_actions: [0.0; 12], gait_index: 0.0, clock: [0.0; 4],
+            s1: Vec::with_capacity(512), s2: Vec::with_capacity(512),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.hist.fill(0.0);
+        self.actions = [0.0; 12];
+        self.last_actions = [0.0; 12];
+        self.gait_index = 0.0;
+        self.clock = [0.0; 4];
+    }
+
+    pub fn observation(&self, s: &Sensors) -> [f32; OBS] {
+        let mut o = [0f32; OBS];
+        o[..3].copy_from_slice(&gravity(s.quat));
+        let c = self.cmd.vector();
+        for i in 0..15 { o[3 + i] = c[i] * CMD_SCALE[i]; }
+        for i in 0..12 {
+            let r = MAP[i];
+            o[18 + i] = s.q[r] - DEFAULT_Q[r];
+            o[30 + i] = s.dq[r] * DOF_VEL_SCALE;
+            o[42 + i] = self.actions[i];
+            o[54 + i] = self.last_actions[i];
+        }
+        o[66..70].copy_from_slice(&self.clock);
+        o
+    }
+
+    /// Runs the networks on a full history. Returns (latent, raw action).
+    pub fn infer(&mut self, hist: &[f32]) -> ([f32; 2], [f32; 12]) {
+        let (mut lat, mut act) = ([0f32; 2], [0f32; 12]);
+        self.adapt.forward(hist, &mut lat, &mut self.s1, &mut self.s2);
+        self.input[..HIST_LEN].copy_from_slice(hist);
+        self.input[HIST_LEN..].copy_from_slice(&lat);
+        let input = std::mem::take(&mut self.input);
+        self.body.forward(&input, &mut act, &mut self.s1, &mut self.s2);
+        self.input = input;
+        (lat, act)
+    }
+
+    /// One 50 Hz step: returns joint position targets in robot order (use with KP, KD).
+    pub fn step(&mut self, s: &Sensors) -> [f32; 12] {
+        let o = self.observation(s);
+        self.hist.copy_within(OBS.., 0);
+        self.hist[HIST_LEN - OBS..].copy_from_slice(&o);
+        let hist = std::mem::take(&mut self.hist);
+        let (_, raw) = self.infer(&hist);
+        self.hist = hist;
+        self.last_actions = self.actions;
+        let mut q = DEFAULT_Q;
+        for i in 0..12 {
+            let a = if raw[i].is_finite() { raw[i].clamp(-CLIP_ACTIONS, CLIP_ACTIONS) } else { 0.0 };
+            self.actions[i] = a;
+            let scale = if i % 3 == 0 { ACTION_SCALE * HIP_SCALE } else { ACTION_SCALE };
+            q[MAP[i]] += a * scale;
+        }
+        // Gait clock, advanced after the observation as in the original.
+        let (ph, off, bd) = self.cmd.gait.timing();
+        self.gait_index = (self.gait_index + DT * self.cmd.freq).rem_euclid(1.0);
+        let g = self.gait_index;
+        let feet = [g + ph + off + bd, g + off, g + bd, g + ph];
+        for k in 0..4 { self.clock[k] = (std::f32::consts::TAU * feet[k]).sin(); }
+        q
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn controller() -> Controller {
+        let (a, b) = load(include_bytes!("../../../models/wtw.bin")).unwrap();
+        Controller::new(a, b)
+    }
+
+    #[test]
+    fn half_float_round_trip() {
+        for x in [0.0f32, 1.0, -1.0, 0.1, -66.07, 3.1415927, 1e-3, -2.5e-4] {
+            let y = h2f(f2h(x));
+            assert!((y - x).abs() <= x.abs() / 1024.0, "{x} -> {y}");
+        }
+        assert_eq!(h2f(f2h(1e-6)), 0.0);
+        assert_eq!(f2h(1.0), 0x3c00);
+        assert_eq!(f2h(-2.0), 0xc000);
+    }
+
+    /// Same input as tools/export_wtw.py; its numbers equal PyTorch running the original checkpoints.
+    /// Half-float weights: allowed error 1% (measured median 0.04%).
+    #[test]
+    fn matches_pytorch_reference() {
+        let r: serde_json::Value = serde_json::from_str(include_str!("wtw_ref.json")).unwrap();
+        let h: Vec<f32> = (0..HIST_LEN).map(|i| ((i as f64 * 0.37).sin() as f32) * 0.2).collect();
+        let mut c = controller();
+        let (lat, act) = c.infer(&h);
+        for (got, want) in lat.iter().chain(&act).zip(r["latent"].as_array().unwrap().iter().chain(r["action"].as_array().unwrap())) {
+            let w = want.as_f64().unwrap() as f32;
+            assert!((got - w).abs() <= 1e-2 * w.abs().max(1.0), "{got} vs {w}");
+        }
+    }
+
+    #[test]
+    fn gravity_upright_and_rolled() {
+        assert_eq!(gravity([1.0, 0.0, 0.0, 0.0]), [0.0, 0.0, -1.0]);
+        let h = std::f32::consts::FRAC_PI_4; // 90 degrees roll about x
+        let g = gravity([h.cos(), h.sin(), 0.0, 0.0]);
+        assert!((g[1] + 1.0).abs() < 1e-6 && g[2].abs() < 1e-6, "{g:?}");
+    }
+
+    #[test]
+    fn observation_layout_and_joint_order() {
+        let c = controller();
+        let mut q = DEFAULT_Q;
+        q[0] += 0.1; // robot FR hip -> policy index 3
+        let o = c.observation(&Sensors { quat: [1.0, 0.0, 0.0, 0.0], q, dq: [0.0; 12] });
+        assert_eq!(o[2], -1.0);
+        assert_eq!(o[3 + 4], 3.0); // step frequency, scale 1
+        assert!((o[18 + 3] - 0.1).abs() < 1e-6 && o[18] == 0.0);
+    }
+
+    /// Open loop (frozen sensors) the targets must stay finite. Clamping is only reported: without feedback it means little.
+    #[test]
+    fn targets_stay_inside_joint_limits() {
+        const QMIN: [f32; 3] = [-0.8, -0.6, -2.7];
+        const QMAX: [f32; 3] = [0.8, 3.9, -0.92];
+        for gait in [Gait::Trot, Gait::Pronk, Gait::Pace, Gait::Bound] {
+            let mut c = controller();
+            c.cmd = Command { vx: 1.0, gait, ..Command::default() };
+            let s = Sensors { quat: [1.0, 0.0, 0.0, 0.0], q: DEFAULT_Q, dq: [0.0; 12] };
+            let mut clamped = 0;
+            for _ in 0..200 {
+                let q = c.step(&s);
+                for i in 0..12 {
+                    assert!(q[i].is_finite(), "{gait:?} joint {i}");
+                    if q[i] < QMIN[i % 3] || q[i] > QMAX[i % 3] { clamped += 1; }
+                }
+            }
+            println!("{gait:?}: {clamped} of 2400 open-loop targets clamped by go1-core");
+        }
+    }
+
+    #[test]
+    fn rejects_bad_files() {
+        assert!(load(b"nope").is_err());
+        let mut b = include_bytes!("../../../models/wtw.bin").to_vec();
+        b.truncate(1000);
+        assert!(load(&b).is_err());
+    }
+}

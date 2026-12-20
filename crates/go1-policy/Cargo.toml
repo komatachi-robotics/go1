@@ -1,0 +1,12 @@
+[package]
+name = "go1-policy"
+description = "Learned locomotion policy (walk-these-ways) in pure Rust, 50 Hz, through go1-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+go1-proto = { path = "../go1-proto" }
+
+[dev-dependencies]
+serde_json = "1"

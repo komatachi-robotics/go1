@@ -462,6 +462,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "go1-policy"
+version = "0.2.0"
+dependencies = [
+ "go1-proto",
+ "serde_json",
+]
+
+[[package]]
 name = "go1-proto"
 version = "0.2.0"
 
