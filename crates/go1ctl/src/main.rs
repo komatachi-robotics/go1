@@ -52,7 +52,8 @@ fn run() -> Result<(), String> {
             for o in opts {
                 let (k, v) = o.split_once('=').ok_or(format!("option must be key=value: {o}"))?;
                 let key = match k { "gait" => "gait", "foot" => "foot_raise", "height" => "body_height", _ => return Err(format!("unknown option: {k}")) };
-                body[key] = json!(n(v)?);
+                // gait: a number (sport backend) or a name such as pronk (policy backend)
+                body[key] = if key == "gait" && v.parse::<f64>().is_err() { json!(v) } else { json!(n(v)?) };
             }
             request("POST", "/move", Some(&body))?
         }

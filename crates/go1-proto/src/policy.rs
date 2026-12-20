@@ -1,0 +1,135 @@
+//! Command link between go1d and `go1-policy serve`: fixed binary UDP packets, little-endian.
+//! go1d sends a PolicyCmd at 50 Hz; the server answers each tick with a PolicyStatus.
+
+pub const POLICY_PORT: u16 = 8011;
+pub const CMD_MAGIC: [u8; 4] = *b"G1PC";
+pub const STATUS_MAGIC: [u8; 4] = *b"G1PS";
+pub const CMD_LEN: usize = 36;
+pub const STATUS_LEN: usize = 40;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Action {
+    /// Send no targets: go1-core goes limp (or brakes if it was driving).
+    #[default]
+    Passive = 0,
+    Stand = 1,
+    Walk = 2,
+    LieDown = 3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Phase {
+    #[default]
+    Passive = 0,
+    StandingUp = 1,
+    Standing = 2,
+    Walking = 3,
+    LyingDown = 4,
+    /// Fault, stale state or tilt: stopped sending; go1-core brakes. Restart go1-core and the server to clear.
+    Stopped = 5,
+}
+
+impl Phase {
+    pub fn from_u8(v: u8) -> Phase {
+        match v { 1 => Phase::StandingUp, 2 => Phase::Standing, 3 => Phase::Walking, 4 => Phase::LyingDown, 5 => Phase::Stopped, _ => Phase::Passive }
+    }
+    pub fn name(self) -> &'static str {
+        ["passive", "standing_up", "standing", "walking", "lying_down", "stopped"][self as usize]
+    }
+}
+
+/// Gait index: 0 trot, 1 pronk (hop), 2 pace, 3 bound.
+pub const GAIT_NAMES: [&str; 4] = ["trot", "pronk", "pace", "bound"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct PolicyCmd {
+    pub seq: u32,
+    pub action: Action,
+    pub gait: u8,
+    pub vx: f32,
+    pub vy: f32,
+    pub yaw: f32,
+    pub freq: f32,
+    pub foot: f32,
+    pub height: f32,
+}
+
+fn f(b: &[u8], o: usize) -> f32 { f32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
+
+impl PolicyCmd {
+    pub fn encode(&self) -> [u8; CMD_LEN] {
+        let mut b = [0u8; CMD_LEN];
+        b[..4].copy_from_slice(&CMD_MAGIC);
+        b[4..8].copy_from_slice(&self.seq.to_le_bytes());
+        b[8] = self.action as u8;
+        b[9] = self.gait;
+        for (i, v) in [self.vx, self.vy, self.yaw, self.freq, self.foot, self.height].iter().enumerate() {
+            b[12 + i * 4..16 + i * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b
+    }
+    pub fn decode(b: &[u8]) -> Option<PolicyCmd> {
+        if b.len() != CMD_LEN || b[..4] != CMD_MAGIC { return None; }
+        let action = match b[8] { 0 => Action::Passive, 1 => Action::Stand, 2 => Action::Walk, 3 => Action::LieDown, _ => return None };
+        let c = PolicyCmd {
+            seq: u32::from_le_bytes(b[4..8].try_into().unwrap()), action, gait: b[9],
+            vx: f(b, 12), vy: f(b, 16), yaw: f(b, 20), freq: f(b, 24), foot: f(b, 28), height: f(b, 32),
+        };
+        if c.gait > 3 || ![c.vx, c.vy, c.yaw, c.freq, c.foot, c.height].iter().all(|v| v.is_finite()) { return None; }
+        Some(c)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct PolicyStatus {
+    pub seq: u32,
+    pub phase: Phase,
+    pub core_fault: u8,
+    pub soc: u8,
+    pub rpy: [f32; 3],
+    pub gyro: [f32; 3],
+    pub tick: u32,
+}
+
+impl PolicyStatus {
+    pub fn encode(&self) -> [u8; STATUS_LEN] {
+        let mut b = [0u8; STATUS_LEN];
+        b[..4].copy_from_slice(&STATUS_MAGIC);
+        b[4..8].copy_from_slice(&self.seq.to_le_bytes());
+        b[8] = self.phase as u8;
+        b[9] = self.core_fault;
+        b[10] = self.soc;
+        for i in 0..3 {
+            b[12 + i * 4..16 + i * 4].copy_from_slice(&self.rpy[i].to_le_bytes());
+            b[24 + i * 4..28 + i * 4].copy_from_slice(&self.gyro[i].to_le_bytes());
+        }
+        b[36..40].copy_from_slice(&self.tick.to_le_bytes());
+        b
+    }
+    pub fn decode(b: &[u8]) -> Option<PolicyStatus> {
+        if b.len() != STATUS_LEN || b[..4] != STATUS_MAGIC { return None; }
+        Some(PolicyStatus {
+            seq: u32::from_le_bytes(b[4..8].try_into().unwrap()), phase: Phase::from_u8(b[8]), core_fault: b[9], soc: b[10],
+            rpy: [f(b, 12), f(b, 16), f(b, 20)], gyro: [f(b, 24), f(b, 28), f(b, 32)],
+            tick: u32::from_le_bytes(b[36..40].try_into().unwrap()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn round_trip_and_rejects() {
+        let c = PolicyCmd { seq: 7, action: Action::Walk, gait: 1, vx: 0.3, vy: -0.1, yaw: 0.2, freq: 3.0, foot: 0.08, height: 0.0 };
+        assert_eq!(PolicyCmd::decode(&c.encode()), Some(c));
+        let mut b = c.encode(); b[9] = 4; assert_eq!(PolicyCmd::decode(&b), None);
+        let mut b = c.encode(); b[12..16].copy_from_slice(&f32::NAN.to_le_bytes()); assert_eq!(PolicyCmd::decode(&b), None);
+        let mut b = c.encode(); b[8] = 9; assert_eq!(PolicyCmd::decode(&b), None);
+        assert_eq!(PolicyCmd::decode(&c.encode()[..35]), None);
+        let s = PolicyStatus { seq: 9, phase: Phase::Walking, core_fault: 0, soc: 80, rpy: [0.1, -0.2, 1.0], gyro: [0.0, 0.5, 0.0], tick: 1234 };
+        assert_eq!(PolicyStatus::decode(&s.encode()), Some(s));
+    }
+}

@@ -4,7 +4,12 @@
 //! One thread serves a small HTTP API. All motion is bounded: speed limits,
 //! a maximum duration, and an automatic stop when a move ends.
 //! The daemon is passive at start: it reads state and moves nothing until asked.
+//!
+//! Backends (GO1_BACKEND): "sport" (default) drives Unitree's own controller over the high-level protocol;
+//! "policy" drives `go1-policy serve` (learned policy through go1-core) at GO1_POLICY_ADDR (127.0.0.1:8011).
+//! With the policy backend, /move takes "gait": "trot" | "pronk" | "pace" | "bound".
 
+use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
 use go1_proto::{HighCmd, HighState, Mode};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -38,7 +43,47 @@ enum Goal {
 struct Shared {
     goal: Goal,
     state: Option<HighState>,
+    policy: Option<PolicyStatus>,
     last_rx: Option<Instant>,
+}
+
+/// Policy backend: 50 Hz PolicyCmd to go1-policy serve, PolicyStatus back.
+fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String) {
+    let sock = UdpSocket::bind("0.0.0.0:0").expect("bind UDP");
+    sock.connect(&addr).expect("connect policy server");
+    sock.set_nonblocking(true).expect("nonblocking");
+    let mut buf = [0u8; 256];
+    let mut seq = 0u32;
+    let mut next = Instant::now();
+    loop {
+        let cmd = {
+            let mut s = shared.lock().unwrap();
+            if let Goal::Move { until, .. } = s.goal {
+                if Instant::now() >= until { s.goal = Goal::Stand; }
+            }
+            seq += 1;
+            match s.goal {
+                Goal::Passive => PolicyCmd { seq, action: Action::Passive, ..Default::default() },
+                Goal::Stand => PolicyCmd { seq, action: Action::Stand, ..Default::default() },
+                Goal::LieDown { .. } => PolicyCmd { seq, action: Action::LieDown, ..Default::default() },
+                Goal::Move { cmd, .. } => PolicyCmd {
+                    seq, action: Action::Walk, gait: cmd.gait, vx: cmd.vx, vy: cmd.vy, yaw: cmd.yaw_speed,
+                    freq: 0.0, foot: 0.08 + cmd.foot_raise, height: cmd.body_height,
+                },
+            }
+        };
+        let _ = sock.send(&cmd.encode());
+        while let Ok(n) = sock.recv(&mut buf) {
+            if let Some(st) = PolicyStatus::decode(&buf[..n]) {
+                let mut s = shared.lock().unwrap();
+                s.policy = Some(st);
+                s.last_rx = Some(Instant::now());
+            }
+        }
+        next += Duration::from_millis(20);
+        let now = Instant::now();
+        if next > now { std::thread::sleep(next - now); } else { next = now; }
+    }
 }
 
 fn env(name: &str, default: &str) -> String {
@@ -141,6 +186,16 @@ fn state_json(s: &Shared) -> Value {
     };
     let connected = s.last_rx.map_or(false, |t| t.elapsed() < Duration::from_secs(1));
     let mut v = json!({ "connected": connected, "goal": goal, "standing": matches!(s.goal, Goal::Stand | Goal::Move { .. }) });
+    if let Some(p) = &s.policy {
+        v["backend"] = json!("policy");
+        v["phase"] = json!(p.phase.name());
+        v["standing"] = json!(connected && matches!(p.phase, Phase::Standing | Phase::Walking));
+        v["core_fault"] = json!(p.core_fault);
+        v["battery"] = json!({ "percent": p.soc });
+        v["pose"] = json!({ "roll_deg": r3(p.rpy[0].to_degrees()), "pitch_deg": r3(p.rpy[1].to_degrees()), "yaw_deg": r3(p.rpy[2].to_degrees()) });
+        v["imu"] = json!({ "gyro": p.gyro.iter().map(|&x| r3(x)).collect::<Vec<_>>() });
+        return v;
+    }
     if let Some(st) = &s.state {
         v["mode"] = json!(st.mode);
         v["battery"] = json!({ "percent": st.soc, "current_mA": st.current_ma, "cycles": st.cycles,
@@ -196,7 +251,10 @@ fn main() {
         .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
         .collect();
 
-    let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, last_rx: None }));
+    let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, policy: None, last_rx: None }));
+    let backend = env("GO1_BACKEND", "sport");
+    let policy = backend == "policy";
+    if !policy && backend != "sport" { panic!("GO1_BACKEND must be sport or policy"); }
     let sim = env("GO1_SIM", "") == "1";
     let sim_image = env("GO1_SIM_IMAGE", "");
     {
@@ -204,6 +262,10 @@ fn main() {
         if sim {
             eprintln!("go1d: SIMULATION, no robot is commanded");
             std::thread::spawn(move || sim_loop(shared));
+        } else if policy {
+            let addr = env("GO1_POLICY_ADDR", "127.0.0.1:8011");
+            eprintln!("go1d: policy backend, go1-policy serve at {addr}");
+            std::thread::spawn(move || policy_loop(shared, addr));
         } else {
             std::thread::spawn(move || control_loop(shared, robot));
         }
@@ -211,8 +273,11 @@ fn main() {
     let server = tiny_http::Server::http(&listen).expect("bind HTTP");
     eprintln!("go1d listening on {listen}");
     let lim = |k: &str, d: f32, cap: f32| env(k, "").parse::<f32>().map(|v| v.abs().min(cap)).unwrap_or(d);
-    let (max_vx, max_vy, max_yaw) = (lim("GO1_MAX_VX", MAX_VX, CAP_VX), lim("GO1_MAX_VY", MAX_VY, CAP_VY), lim("GO1_MAX_YAW", MAX_YAW, CAP_YAW));
-    let limits = json!({ "vx": max_vx, "vy": max_vy, "yaw": max_yaw, "duration": MAX_DURATION, "gait": GAITS, "foot_raise": FOOT_RAISE, "body_height": BODY_HEIGHT });
+    // The learned policy was trained for yaw within +-1 rad/s.
+    let cap_yaw = if policy { 1.0 } else { CAP_YAW };
+    let (max_vx, max_vy, max_yaw) = (lim("GO1_MAX_VX", MAX_VX, CAP_VX), lim("GO1_MAX_VY", MAX_VY, CAP_VY), lim("GO1_MAX_YAW", MAX_YAW, cap_yaw).min(cap_yaw));
+    let gaits = if policy { json!(GAIT_NAMES) } else { json!(GAITS) };
+    let limits = json!({ "backend": backend, "vx": max_vx, "vy": max_vy, "yaw": max_yaw, "duration": MAX_DURATION, "gait": gaits, "foot_raise": FOOT_RAISE, "body_height": BODY_HEIGHT });
 
     for mut req in server.incoming_requests() {
         if !token.is_empty() {
@@ -278,14 +343,21 @@ fn main() {
             }
             (true, "/move") => {
                 let parsed = (|| -> Result<(f32, f32, f32, f32, f32, f32, f32), String> {
+                    // Policy backend: gait by name, stored as its index. Sport backend: Unitree gait number.
+                    let gait = if policy {
+                        match body.get("gait") {
+                            None => 0.0,
+                            Some(g) => g.as_str().and_then(|n| GAIT_NAMES.iter().position(|x| *x == n)).ok_or("gait must be trot, pronk, pace or bound")? as f32,
+                        }
+                    } else { num(&body, "gait", 1.0)? };
                     Ok((num(&body, "vx", 0.0)?, num(&body, "vy", 0.0)?, num(&body, "yaw", 0.0)?, num(&body, "duration", 1.0)?,
-                        num(&body, "gait", 1.0)?, num(&body, "foot_raise", 0.0)?, num(&body, "body_height", 0.0)?))
+                        gait, num(&body, "foot_raise", 0.0)?, num(&body, "body_height", 0.0)?))
                 })();
                 let (vx, vy, yaw, d, gait, foot, height) = match parsed {
                     Ok(p) => p,
                     Err(e) => { respond(req, 400, json!({ "error": e })); continue; }
                 };
-                let gait_ok = gait.fract() == 0.0 && GAITS.contains(&(gait as u8));
+                let gait_ok = gait.fract() == 0.0 && if policy { (gait as usize) < GAIT_NAMES.len() } else { GAITS.contains(&(gait as u8)) };
                 let in_range = |v: f32, r: (f32, f32)| v >= r.0 && v <= r.1;
                 if vx.abs() > max_vx || vy.abs() > max_vy || yaw.abs() > max_yaw || !(d > 0.0 && d <= MAX_DURATION)
                     || !gait_ok || !in_range(foot, FOOT_RAISE) || !in_range(height, BODY_HEIGHT) {
@@ -293,9 +365,10 @@ fn main() {
                     continue;
                 }
                 let mut s = shared.lock().unwrap();
-                if !matches!(s.goal, Goal::Stand | Goal::Move { .. }) {
+                let ready = s.policy.map_or(true, |p| matches!(p.phase, Phase::Standing | Phase::Walking));
+                if !matches!(s.goal, Goal::Stand | Goal::Move { .. }) || !ready {
                     drop(s);
-                    respond(req, 409, json!({ "error": "robot is not standing; POST /stand first" }));
+                    respond(req, 409, json!({ "error": "robot is not standing yet; POST /stand and wait until state.standing is true" }));
                     continue;
                 }
                 s.goal = Goal::Move {

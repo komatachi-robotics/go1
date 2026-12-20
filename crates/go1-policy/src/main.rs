@@ -1,12 +1,14 @@
 //! go1-policy: run the learned walking policy through go1-core.
 //!
 //!   go1-policy bench
+//!   go1-policy serve        daemon for go1d: PolicyCmd packets in, PolicyStatus out (go1_proto::policy)
 //!   go1-policy run [vx=0.3] [vy=0] [yaw=0] [gait=trot|pronk|pace|bound] [freq=3] [foot=0.08] [height=0] [secs=5]
 //!
 //! Sequence: stand up from the measured pose (3 s), hold (1 s), policy (secs), policy at zero speed (1 s),
 //! back to the start pose (3 s). Any fault, stale state or tilt over 0.8 rad stops sending, and go1-core brakes.
 //! Env: GO1_CORE (default 192.168.123.161:8010), GO1_POLICY (default models/wtw.bin),
-//!      GO1_HEADING_HOLD (default 1: hold the commanded heading with the IMU; 0 = off).
+//!      GO1_HEADING_HOLD (default 1: hold the commanded heading with the IMU; 0 = off),
+//!      GO1_POLICY_LISTEN (serve; default 127.0.0.1:8011).
 
 use go1_policy::{gravity, load, yaw, MAX_YAW, Command, Controller, Gait, HeadingHold, Sensors, DEFAULT_Q, DT, KD, KP};
 use go1_proto::core::{CoreState, JointTarget, Targets, SUBSCRIBE_MAGIC};
@@ -135,11 +137,150 @@ fn run(args: &[String]) {
     }
 }
 
+/// Lying pose, robot order: legs folded under the body (calf at go1-core's limit).
+const LIE_Q: [f32; 12] = [-0.1, 1.2, -2.7, 0.1, 1.2, -2.7, -0.1, 1.2, -2.7, 0.1, 1.2, -2.7];
+/// A walk command older than this counts as "stand".
+const CMD_STALE: Duration = Duration::from_millis(300);
+
+fn rpy(q: [f32; 4]) -> [f32; 3] {
+    let [w, x, y, z] = q;
+    [(2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y)), (2.0 * (w * y - z * x)).clamp(-1.0, 1.0).asin(), yaw(q)]
+}
+
+struct Blend { from: [f32; 12], to: [f32; 12], t0: Instant, secs: f32 }
+
+impl Blend {
+    fn new(from: [f32; 12], to: [f32; 12], secs: f32) -> Blend { Blend { from, to, t0: Instant::now(), secs } }
+    fn at(&self) -> ([f32; 12], bool) {
+        let x = (self.t0.elapsed().as_secs_f32() / self.secs).min(1.0);
+        let s = x * x * (3.0 - 2.0 * x);
+        (std::array::from_fn(|i| self.from[i] + s * (self.to[i] - self.from[i])), x >= 1.0)
+    }
+}
+
+fn serve() {
+    use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
+    let mut ctl = controller();
+    let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
+    let listen = std::env::var("GO1_POLICY_LISTEN").unwrap_or_else(|_| "127.0.0.1:8011".into());
+    let sock = UdpSocket::bind("0.0.0.0:0").expect("bind");
+    sock.connect(&core).expect("connect");
+    sock.set_nonblocking(true).unwrap();
+    let api = UdpSocket::bind(&listen).unwrap_or_else(|e| fail(&format!("bind {listen}: {e}")));
+    api.set_nonblocking(true).unwrap();
+    println!("go1-policy serve: commands on udp {listen}, go1-core at {core}");
+
+    let mut b = [0u8; 512];
+    let mut last: Option<CoreState> = None;
+    let mut last_rx = Instant::now();
+    let mut cmd = PolicyCmd::default();
+    let mut cmd_at: Option<Instant> = None;
+    let mut client = None;
+    let mut phase = Phase::Passive;
+    let mut blend: Option<Blend> = None;
+    let mut settle: Option<Instant> = None;
+    let mut hold = HeadingHold::default();
+    let (mut seq, mut tick, mut sub_tick) = (0u32, 0u64, 0u64);
+    let t0 = Instant::now();
+    loop {
+        let deadline = t0 + Duration::from_millis(20 * tick);
+        if let Some(d) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(d); }
+        tick += 1;
+        if tick >= sub_tick { let _ = sock.send(&SUBSCRIBE_MAGIC); sub_tick = tick + 50; } // keep go1-core streaming
+        while let Ok(n) = sock.recv(&mut b) {
+            if let Some(s) = CoreState::decode(&b[..n]) { last = Some(s); last_rx = Instant::now(); }
+        }
+        while let Ok((n, from)) = api.recv_from(&mut b) {
+            if let Some(c) = PolicyCmd::decode(&b[..n]) { cmd = c; cmd_at = Some(Instant::now()); client = Some(from); }
+        }
+        let Some(st) = last else { continue };
+        let stale_cmd = cmd_at.map_or(true, |t| t.elapsed() > CMD_STALE);
+        let action = match cmd.action { Action::Walk if stale_cmd => Action::Stand, a => a };
+
+        // Safety while driving.
+        if !matches!(phase, Phase::Passive | Phase::Stopped) {
+            let g = gravity(st.quat);
+            let tilt = (g[0] * g[0] + g[1] * g[1]).sqrt().asin();
+            let why = if st.fault != 0 { format!("go1-core fault {}", st.fault) }
+                else if last_rx.elapsed() > Duration::from_millis(60) { "state from go1-core is stale".into() }
+                else if tilt > 0.8 { format!("tilt {tilt:.2} rad") } else { String::new() };
+            if !why.is_empty() { eprintln!("go1-policy: stopped: {why}; go1-core brakes"); phase = Phase::Stopped; }
+        }
+
+        // Transitions.
+        let q_now = st.q;
+        match phase {
+            Phase::Passive | Phase::Stopped => {}
+            _ if action == Action::Passive && phase != Phase::Walking => { phase = Phase::Passive; blend = None; }
+            _ => {}
+        }
+        match (phase, action) {
+            (Phase::Passive, Action::Stand | Action::Walk) => { blend = Some(Blend::new(q_now, DEFAULT_Q, 3.0)); phase = Phase::StandingUp; }
+            (Phase::StandingUp | Phase::Standing, Action::LieDown) => {
+                let from = blend.as_ref().map_or(DEFAULT_Q, |b| b.at().0);
+                blend = Some(Blend::new(from, LIE_Q, 3.0)); phase = Phase::LyingDown;
+            }
+            (Phase::Standing, Action::Walk) => { ctl.reset(); hold.reset(); settle = None; phase = Phase::Walking; }
+            (Phase::Walking, Action::Walk) => settle = None,
+            (Phase::Walking, a) => {
+                // Leave walking gently: 1 s of the policy at zero speed, then blend.
+                let since = *settle.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_secs(1) {
+                    settle = None;
+                    match a {
+                        Action::LieDown => { blend = Some(Blend::new(q_now, LIE_Q, 3.0)); phase = Phase::LyingDown; }
+                        Action::Passive => { phase = Phase::Passive; blend = None; }
+                        _ => { blend = Some(Blend::new(q_now, DEFAULT_Q, 0.5)); phase = Phase::StandingUp; }
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // Targets for this phase.
+        let q = match phase {
+            Phase::StandingUp | Phase::LyingDown => {
+                let (q, done) = blend.as_ref().unwrap().at();
+                if done { if phase == Phase::StandingUp { phase = Phase::Standing; } else { phase = Phase::Passive; } }
+                Some(q)
+            }
+            Phase::Standing => Some(DEFAULT_Q),
+            Phase::Walking => {
+                let mut c = if settle.is_none() {
+                    Command {
+                        vx: cmd.vx.clamp(-MAX_VX, MAX_VX), vy: cmd.vy.clamp(-MAX_VY, MAX_VY), yaw: cmd.yaw.clamp(-MAX_YAW, MAX_YAW),
+                        freq: if cmd.freq == 0.0 { 3.0 } else { cmd.freq.clamp(2.0, 4.0) },
+                        foot_swing: if cmd.foot == 0.0 { 0.08 } else { cmd.foot.clamp(0.03, 0.35) },
+                        height: cmd.height.clamp(-0.3, 0.3),
+                        gait: Gait::parse(GAIT_NAMES[cmd.gait as usize % 4]).unwrap(),
+                        ..Command::default()
+                    }
+                } else { Command::default() };
+                c.yaw = hold.yaw_command(c.yaw, yaw(st.quat), DT);
+                ctl.cmd = c;
+                Some(ctl.step(&Sensors { quat: st.quat, q: st.q, dq: st.dq }))
+            }
+            Phase::Passive | Phase::Stopped => None,
+        };
+        if let Some(q) = q {
+            seq += 1;
+            let mut tg = Targets { seq, ..Default::default() };
+            for i in 0..12 { tg.joints[i] = JointTarget { q: q[i], dq: 0.0, tau: 0.0, kp: KP, kd: KD }; }
+            let _ = sock.send(&tg.encode());
+        }
+        if let Some(to) = client {
+            let status = PolicyStatus { seq: cmd.seq, phase, core_fault: st.fault, soc: st.soc, rpy: rpy(st.quat), gyro: st.gyro, tick: tick as u32 };
+            let _ = api.send_to(&status.encode(), to);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("bench") => bench(),
         Some("run") => run(&args[1..]),
-        _ => fail("usage: go1-policy bench | run [vx=] [vy=] [yaw=] [gait=trot|pronk|pace|bound] [freq=] [foot=] [height=] [secs=]"),
+        Some("serve") => serve(),
+        _ => fail("usage: go1-policy bench | serve | run [vx=] [vy=] [yaw=] [gait=trot|pronk|pace|bound] [freq=] [foot=] [height=] [secs=]"),
     }
 }

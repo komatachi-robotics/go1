@@ -4,6 +4,7 @@
 //! "encrypted" form. Edu robots accept it too, so we always send it.
 
 pub mod core;
+pub mod policy;
 pub mod low;
 
 pub const HIGH_CMD_LEN: usize = 129;
