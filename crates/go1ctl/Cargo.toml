@@ -1,0 +1,9 @@
+[package]
+name = "go1ctl"
+description = "Command-line client for the go1d HTTP API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = "1"

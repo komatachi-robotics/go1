@@ -45,8 +45,36 @@ impl HighCmd {
     }
 }
 
-/// Unitree CRC32: polynomial 0x04C11DB7 over little-endian 32-bit words, MSB first, no final XOR.
+/// CRC-32/MPEG-2 table (polynomial 0x04C11DB7, MSB first), built at compile time.
+const CRC_TABLE: [u32; 256] = {
+    let mut t = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = (i as u32) << 24;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 0x8000_0000 != 0 { (c << 1) ^ 0x04C1_1DB7 } else { c << 1 };
+            k += 1;
+        }
+        t[i] = c;
+        i += 1;
+    }
+    t
+};
+
+/// Unitree CRC32: CRC-32/MPEG-2 over little-endian 32-bit words, each word fed MSB first, no final XOR.
 pub fn crc32_words(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for w in data.chunks_exact(4) {
+        for &byte in &[w[3], w[2], w[1], w[0]] {
+            crc = (crc << 8) ^ CRC_TABLE[((crc >> 24) as u8 ^ byte) as usize];
+        }
+    }
+    crc
+}
+
+/// Bit-by-bit reference of the same CRC. Kept for the tests.
+pub fn crc32_words_bitwise(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
     for w in data.chunks_exact(4) {
         let word = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
@@ -64,6 +92,16 @@ pub fn crc32_words(data: &[u8]) -> u32 {
         }
     }
     crc
+}
+
+/// Replace the CRC of a 129-byte HighCmd with the encrypted form. Returns false for other packets.
+pub fn fix_high_cmd_crc(pkt: &mut [u8]) -> bool {
+    if pkt.len() != HIGH_CMD_LEN {
+        return false;
+    }
+    let crc = encrypt_crc(crc32_words(&pkt[..124]));
+    pkt[125..129].copy_from_slice(&crc);
+    true
 }
 
 /// The CRC form that Air/Pro firmware requires: XOR with a constant, then rotate the bytes.
@@ -170,4 +208,27 @@ mod tests {
         assert_eq!(&c[125..129], &REFERENCE_CRC);
     }
     const REFERENCE_CRC: [u8; 4] = [149, 50, 50, 194];
+
+    #[test]
+    fn table_crc_equals_bitwise() {
+        let mut data = [0u8; 124];
+        let mut x: u32 = 0x1234_5678;
+        for round in 0..200 {
+            for b in data.iter_mut() {
+                x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+                *b = x as u8;
+            }
+            assert_eq!(crc32_words(&data), crc32_words_bitwise(&data), "round {round}");
+        }
+    }
+
+    #[test]
+    fn fix_crc_only_touches_high_cmd() {
+        let mut c = HighCmd { mode: Mode::VelWalk, gait: 0, vx: 0.1, vy: 0.0, yaw_speed: 0.0 }.encode();
+        c[125..129].copy_from_slice(&[0; 4]);
+        assert!(fix_high_cmd_crc(&mut c));
+        assert_eq!(&c[125..129], &REFERENCE_CRC);
+        let mut other = [0u8; 64];
+        assert!(!fix_high_cmd_crc(&mut other));
+    }
 }

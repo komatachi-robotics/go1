@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/go1-proto", "crates/go1d", "crates/go1-relay", "crates/go1ctl"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -5,9 +5,7 @@
 //! a maximum duration, and an automatic stop when a move ends.
 //! The daemon is passive at start: it reads state and moves nothing until asked.
 
-mod proto;
-
-use proto::{HighCmd, HighState, Mode};
+use go1_proto::{HighCmd, HighState, Mode};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpStream, UdpSocket};

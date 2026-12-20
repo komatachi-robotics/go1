@@ -15,9 +15,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e4de3bc4ea267985becf712dc6d9eed8b04c953b3fcfb339ebc87acd9804901"
 
 [[package]]
-name = "go1d"
-version = "0.1.0"
+name = "go1-proto"
+version = "0.2.0"
+
+[[package]]
+name = "go1-relay"
+version = "0.2.0"
 dependencies = [
+ "go1-proto",
+]
+
+[[package]]
+name = "go1ctl"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "go1d"
+version = "0.2.0"
+dependencies = [
+ "go1-proto",
  "serde_json",
  "tiny_http",
 ]

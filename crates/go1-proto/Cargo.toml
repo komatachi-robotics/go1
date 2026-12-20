@@ -1,0 +1,6 @@
+[package]
+name = "go1-proto"
+description = "Unitree Go1 high-level UDP wire format (no dependencies)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

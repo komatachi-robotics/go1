@@ -1,0 +1,9 @@
+[package]
+name = "go1-relay"
+description = "UDP relay that gives official-SDK clients (e.g. the ROS 2 driver) the CRC that Go1 Air/Pro require"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+go1-proto = { path = "../go1-proto" }

@@ -1,0 +1,72 @@
+//! go1ctl: command-line client for the go1d HTTP API.
+//!
+//!   go1ctl state | battery | stand | stop | lie-down | passive
+//!   go1ctl move <vx> <vy> <yaw> <seconds>
+//!   go1ctl camera <name> <file.jpg>
+//!
+//! Environment: GO1_API (default 192.168.123.15:8000), GO1_API_TOKEN.
+
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::time::Duration;
+
+fn request(method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Vec<u8>), String> {
+    let host = std::env::var("GO1_API").unwrap_or_else(|_| "192.168.123.15:8000".into());
+    let token = std::env::var("GO1_API_TOKEN").unwrap_or_default();
+    let addr = host.parse().map_err(|_| format!("GO1_API must be ip:port, got {host}"))?;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| format!("cannot reach go1d at {host}: {e}"))?;
+    s.set_read_timeout(Some(Duration::from_secs(8))).ok();
+    let payload = body.map(|b| b.to_string()).unwrap_or_default();
+    let mut head = format!("{method} {path} HTTP/1.0\r\nHost: {host}\r\nContent-Length: {}\r\n", payload.len());
+    if !token.is_empty() {
+        head.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    write!(s, "{head}\r\n{payload}").map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let split = buf.windows(4).position(|w| w == b"\r\n\r\n").ok_or("bad response")?;
+    let status = std::str::from_utf8(&buf[..split]).ok().and_then(|h| h.split_whitespace().nth(1)).and_then(|c| c.parse().ok()).ok_or("bad status line")?;
+    Ok((status, buf[split + 4..].to_vec()))
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (status, body) = match a.as_slice() {
+        ["state"] => request("GET", "/state", None)?,
+        ["battery"] => {
+            let (st, b) = request("GET", "/state", None)?;
+            let v: Value = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
+            println!("{}", v.get("battery").cloned().unwrap_or(v));
+            return if st == 200 { Ok(()) } else { Err(format!("http {st}")) };
+        }
+        ["stand"] => request("POST", "/stand", None)?,
+        ["stop"] => request("POST", "/stop", None)?,
+        ["lie-down"] => request("POST", "/lie_down", None)?,
+        ["passive"] => request("POST", "/passive", None)?,
+        ["move", vx, vy, yaw, d] => {
+            let n = |x: &str| x.parse::<f64>().map_err(|_| format!("not a number: {x}"));
+            request("POST", "/move", Some(&json!({ "vx": n(vx)?, "vy": n(vy)?, "yaw": n(yaw)?, "duration": n(d)? })))?
+        }
+        ["camera", name, file] => {
+            let (st, b) = request("GET", &format!("/camera/{name}.jpg"), None)?;
+            if st != 200 {
+                return Err(format!("http {st}: {}", String::from_utf8_lossy(&b)));
+            }
+            std::fs::write(file, &b).map_err(|e| e.to_string())?;
+            println!("{} bytes -> {file}", b.len());
+            return Ok(());
+        }
+        _ => return Err("usage: go1ctl state|battery|stand|stop|lie-down|passive | move <vx> <vy> <yaw> <s> | camera <name> <file>".into()),
+    };
+    println!("{}", String::from_utf8_lossy(&body));
+    if status < 300 { Ok(()) } else { Err(format!("http {status}")) }
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("go1ctl: {e}");
+        std::process::exit(1);
+    }
+}

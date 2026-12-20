@@ -10,26 +10,27 @@ The Go1 is a discontinued robot with old onboard computers and a closed controll
 
 | Path | What it is |
 |---|---|
-| `go1d/` | Control daemon in Rust. It speaks the Unitree high-level UDP protocol and serves a bounded HTTP API. One 600 KB binary, about 0.6 MB RAM and 1.5% CPU on a Jetson Nano. No ROS, no Docker. |
-| `ros2/` | ROS 2 Humble image with the community driver `snt-arg/unitree_ros`, plus a CRC relay that makes it work on Air/Pro robots. |
-| `robot/` | Python version of the HTTP API on top of ROS 2, and the camera agent for the Jetson Nanos. |
+| `crates/go1-proto` | The Unitree high-level wire format in Rust, no dependencies: commands, state decode, the CRC. |
+| `crates/go1d` | Control daemon. It speaks the UDP protocol and serves a bounded HTTP API. One 600 KB binary, about 0.6 MB RAM and 1.5% CPU on a Jetson Nano. No ROS, no Docker. |
+| `crates/go1ctl` | Command-line client for the `go1d` API. |
+| `crates/go1-relay` | UDP relay that lets clients of the official SDK (the ROS 2 driver) control an Air/Pro robot. |
+| `ros2/` | ROS 2 Humble image with the community driver `snt-arg/unitree_ros` behind `go1-relay`. For Nav2, SLAM and other ROS work. |
+| `robot/` | Camera agent for the Jetson Nanos, and the first HTTP API (Python on ROS 2), kept until `go1d` motion is tested. |
 | `pi/` | Network setup for the robot's Raspberry Pi: internet uplink through the Ethernet port, and Wi-Fi client mode. |
-| `tools/` | Small Python scripts to read state, measure battery current, and test command acceptance. They use `free-dog-sdk`. |
+| `tools/` | Protocol acceptance test in Python (uses `free-dog-sdk`). |
 | `docs/robot-notes.md` | What we learned about the robot: network map, protocol, cameras, traps. |
 
 ## The main finding: Air and Pro robots need the "encrypted" CRC
 
 A Go1 Air or Pro answers state requests from the official SDK, so the link looks correct, but it **ignores motion commands** that have the normal CRC. It accepts them when the CRC has Unitree's "encrypted" form (XOR with a constant, then a byte rotation). An Edu robot accepts both.
 
-`go1d` always sends the encrypted form. For the ROS 2 driver, `ros2/crc_proxy.py` rewrites the CRC between the driver and the robot.
+`go1d` always sends the encrypted form. For the ROS 2 driver, `go1-relay` rewrites the CRC between the driver and the robot.
 
 ## go1d
 
 ```
-cd go1d
-cargo test
-cargo install cargo-zigbuild        # once; needs zig
-cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.27
+make test
+make arm          # needs zig and: cargo install cargo-zigbuild
 scp target/aarch64-unknown-linux-gnu/release/go1d unitree@192.168.123.15:
 ```
 
@@ -51,6 +52,8 @@ GO1_API_TOKEN=<secret> GO1_CAMERAS="face=http://192.168.123.13:8780/face.jpg" ./
 
 The daemon is passive at start. It moves nothing until a request tells it to.
 
+From a shell: `go1ctl state`, `go1ctl stand`, `go1ctl move 0.2 0 0 1.5`, `go1ctl camera face out.jpg`.
+
 Settings are environment variables: `GO1_ROBOT` (default `192.168.123.161:8082`), `GO1_LISTEN` (default `0.0.0.0:8000`), `GO1_API_TOKEN`, `GO1_CAMERAS`.
 
 **The robot serves one client at a time.** While one program talks to port 8082, all others get no answer. Run one daemon and let everything else use its API.
@@ -64,7 +67,8 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | ROS 2 driver + CRC relay: stand, walk, lie down, odometry, IMU, battery | Tested, on a Mac and on the robot's Nano |
 | Python API on ROS 2: state, camera, move, limits, token | Tested |
 | Front camera frames with GStreamer | Tested |
-| `go1d`: state decode (including joints), token, limits, guards | Tested on the robot |
+| `go1d` + `go1ctl`: state decode (including joints), token, limits, guards | Tested on the robot |
+| `go1-relay`: state passes through; CRC rewrite checked by unit test | Tested without motion |
 | `go1d`: stand, move, lie down | **Not tested yet** |
 | Low-level joint control | Not started |
 
