@@ -27,10 +27,14 @@ pub struct HighCmd {
     pub vx: f32,
     pub vy: f32,
     pub yaw_speed: f32,
+    /// Foot lift, metres relative to Unitree's default (about 0.08 m). Bigger steps over things.
+    pub foot_raise: f32,
+    /// Body height, metres relative to Unitree's default (about 0.28 m).
+    pub body_height: f32,
 }
 
 impl HighCmd {
-    pub const IDLE: HighCmd = HighCmd { mode: Mode::Idle, gait: 0, vx: 0.0, vy: 0.0, yaw_speed: 0.0 };
+    pub const IDLE: HighCmd = HighCmd { mode: Mode::Idle, gait: 0, vx: 0.0, vy: 0.0, yaw_speed: 0.0, foot_raise: 0.0, body_height: 0.0 };
 
     pub fn encode(&self) -> [u8; HIGH_CMD_LEN] {
         let mut b = [0u8; HIGH_CMD_LEN];
@@ -39,6 +43,8 @@ impl HighCmd {
         b[2] = 0xEE; // HIGHLEVEL
         b[22] = self.mode as u8;
         b[23] = self.gait;
+        b[25..29].copy_from_slice(&self.foot_raise.to_le_bytes());
+        b[29..33].copy_from_slice(&self.body_height.to_le_bytes());
         b[53..57].copy_from_slice(&self.vx.to_le_bytes());
         b[57..61].copy_from_slice(&self.vy.to_le_bytes());
         b[61..65].copy_from_slice(&self.yaw_speed.to_le_bytes());
@@ -193,11 +199,18 @@ impl HighState {
 
 #[cfg(test)]
 mod tests {
+    /// Reference from free-dog-sdk: stair gait, foot lift +0.05, body -0.04, vx 0.3.
+    #[test]
+    fn gait_fields_match_reference() {
+        let c = super::HighCmd { mode: super::Mode::VelWalk, gait: 3, vx: 0.3, foot_raise: 0.05, body_height: -0.04, ..super::HighCmd::IDLE }.encode();
+        let hex: String = c[20..66].iter().map(|x| format!("{x:02x}")).collect();
+        assert_eq!(hex, "0000020300cdcc4c3d0ad723bd00000000000000000000000000000000000000009a99993e000000000000000000");
+    }
     use super::*;
 
     #[test]
     fn cmd_layout() {
-        let c = HighCmd { mode: Mode::VelWalk, gait: 1, vx: 0.1, vy: 0.0, yaw_speed: 0.0 }.encode();
+        let c = HighCmd { mode: Mode::VelWalk, gait: 1, vx: 0.1, ..HighCmd::IDLE }.encode();
         assert_eq!(c.len(), 129);
         assert_eq!(&c[..3], &[0xFE, 0xEF, 0xEE]);
         assert_eq!(c[22], 2);
@@ -207,7 +220,7 @@ mod tests {
     /// Reference packet produced by free-dog-sdk (highCmd, levelFlag 0xEE, mode 2, vx 0.1, encrypt=True).
     #[test]
     fn crc_matches_reference() {
-        let c = HighCmd { mode: Mode::VelWalk, gait: 0, vx: 0.1, vy: 0.0, yaw_speed: 0.0 }.encode();
+        let c = HighCmd { mode: Mode::VelWalk, gait: 0, vx: 0.1, ..HighCmd::IDLE }.encode();
         assert_eq!(&c[125..129], &REFERENCE_CRC);
     }
     const REFERENCE_CRC: [u8; 4] = [149, 50, 50, 194];
@@ -227,7 +240,7 @@ mod tests {
 
     #[test]
     fn fix_crc_only_touches_high_cmd() {
-        let mut c = HighCmd { mode: Mode::VelWalk, gait: 0, vx: 0.1, vy: 0.0, yaw_speed: 0.0 }.encode();
+        let mut c = HighCmd { mode: Mode::VelWalk, gait: 0, vx: 0.1, ..HighCmd::IDLE }.encode();
         c[125..129].copy_from_slice(&[0; 4]);
         assert!(fix_high_cmd_crc(&mut c));
         assert_eq!(&c[125..129], &REFERENCE_CRC);

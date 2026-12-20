@@ -12,10 +12,19 @@ use std::net::{TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Default speed limits. GO1_MAX_VX / GO1_MAX_VY / GO1_MAX_YAW raise them, never past the hard caps.
 const MAX_VX: f32 = 0.5;
 const MAX_VY: f32 = 0.25;
 const MAX_YAW: f32 = 0.8;
+const CAP_VX: f32 = 2.0;
+const CAP_VY: f32 = 0.6;
+const CAP_YAW: f32 = 2.5;
 const MAX_DURATION: f32 = 4.0;
+/// Foot lift and body height ranges, relative to Unitree's defaults.
+const FOOT_RAISE: (f32, f32) = (-0.04, 0.05);
+const BODY_HEIGHT: (f32, f32) = (-0.12, 0.04);
+/// Gaits: 1 trot, 2 fast trot, 3 stairs (high steps), 4 obstacle trot.
+const GAITS: [u8; 4] = [1, 2, 3, 4];
 const LOOP_HZ: u64 = 200;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -55,12 +64,12 @@ fn control_loop(shared: Arc<Mutex<Shared>>, robot: String) {
                 Goal::Passive => HighCmd::IDLE,
                 // Zero-velocity walk mode: the robot stands still and is ready to walk.
                 Goal::Stand if s.state.as_ref().map_or(false, |st| st.mode == Mode::VelWalk as u8 || st.mode == Mode::StandUp as u8 || st.mode == Mode::ForceStand as u8) =>
-                    HighCmd { mode: Mode::VelWalk, gait: 1, vx: 0.0, vy: 0.0, yaw_speed: 0.0 },
-                Goal::Stand => HighCmd { mode: Mode::StandUp, gait: 1, vx: 0.0, vy: 0.0, yaw_speed: 0.0 },
+                    HighCmd { mode: Mode::VelWalk, gait: 1, ..HighCmd::IDLE },
+                Goal::Stand => HighCmd { mode: Mode::StandUp, gait: 1, ..HighCmd::IDLE },
                 Goal::Move { cmd, .. } => cmd,
                 Goal::LieDown { since } if now.duration_since(since) < Duration::from_secs(3) =>
-                    HighCmd { mode: Mode::StandDown, gait: 0, vx: 0.0, vy: 0.0, yaw_speed: 0.0 },
-                Goal::LieDown { .. } => HighCmd { mode: Mode::Damping, gait: 0, vx: 0.0, vy: 0.0, yaw_speed: 0.0 },
+                    HighCmd { mode: Mode::StandDown, gait: 0, ..HighCmd::IDLE },
+                Goal::LieDown { .. } => HighCmd { mode: Mode::Damping, gait: 0, ..HighCmd::IDLE },
             }
         };
         let _ = sock.send_to(&cmd.encode(), &robot);
@@ -201,7 +210,9 @@ fn main() {
     }
     let server = tiny_http::Server::http(&listen).expect("bind HTTP");
     eprintln!("go1d listening on {listen}");
-    let limits = json!({ "vx": MAX_VX, "vy": MAX_VY, "yaw": MAX_YAW, "duration": MAX_DURATION });
+    let lim = |k: &str, d: f32, cap: f32| env(k, "").parse::<f32>().map(|v| v.abs().min(cap)).unwrap_or(d);
+    let (max_vx, max_vy, max_yaw) = (lim("GO1_MAX_VX", MAX_VX, CAP_VX), lim("GO1_MAX_VY", MAX_VY, CAP_VY), lim("GO1_MAX_YAW", MAX_YAW, CAP_YAW));
+    let limits = json!({ "vx": max_vx, "vy": max_vy, "yaw": max_yaw, "duration": MAX_DURATION, "gait": GAITS, "foot_raise": FOOT_RAISE, "body_height": BODY_HEIGHT });
 
     for mut req in server.incoming_requests() {
         if !token.is_empty() {
@@ -266,14 +277,18 @@ fn main() {
                 respond(req, 200, json!({ "ok": true }))
             }
             (true, "/move") => {
-                let parsed = (|| -> Result<(f32, f32, f32, f32), String> {
-                    Ok((num(&body, "vx", 0.0)?, num(&body, "vy", 0.0)?, num(&body, "yaw", 0.0)?, num(&body, "duration", 1.0)?))
+                let parsed = (|| -> Result<(f32, f32, f32, f32, f32, f32, f32), String> {
+                    Ok((num(&body, "vx", 0.0)?, num(&body, "vy", 0.0)?, num(&body, "yaw", 0.0)?, num(&body, "duration", 1.0)?,
+                        num(&body, "gait", 1.0)?, num(&body, "foot_raise", 0.0)?, num(&body, "body_height", 0.0)?))
                 })();
-                let (vx, vy, yaw, d) = match parsed {
+                let (vx, vy, yaw, d, gait, foot, height) = match parsed {
                     Ok(p) => p,
                     Err(e) => { respond(req, 400, json!({ "error": e })); continue; }
                 };
-                if vx.abs() > MAX_VX || vy.abs() > MAX_VY || yaw.abs() > MAX_YAW || !(d > 0.0 && d <= MAX_DURATION) {
+                let gait_ok = gait.fract() == 0.0 && GAITS.contains(&(gait as u8));
+                let in_range = |v: f32, r: (f32, f32)| v >= r.0 && v <= r.1;
+                if vx.abs() > max_vx || vy.abs() > max_vy || yaw.abs() > max_yaw || !(d > 0.0 && d <= MAX_DURATION)
+                    || !gait_ok || !in_range(foot, FOOT_RAISE) || !in_range(height, BODY_HEIGHT) {
                     respond(req, 400, json!({ "error": "over limit", "limits": limits }));
                     continue;
                 }
@@ -284,7 +299,7 @@ fn main() {
                     continue;
                 }
                 s.goal = Goal::Move {
-                    cmd: HighCmd { mode: Mode::VelWalk, gait: 1, vx, vy, yaw_speed: yaw },
+                    cmd: HighCmd { mode: Mode::VelWalk, gait: gait as u8, vx, vy, yaw_speed: yaw, foot_raise: foot, body_height: height },
                     until: Instant::now() + Duration::from_secs_f32(d),
                 };
                 drop(s);

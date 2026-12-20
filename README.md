@@ -134,6 +134,7 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | `go1d` + `go1ctl`: state decode (including joints), token, limits, guards | Tested on the robot |
 | `go1-relay`: state passes through; CRC rewrite checked by unit test | Tested without motion |
 | `go1d`: stand, walk 0.2 m/s for 2 s (odometry 0.49 m), turn 0.4 rad/s for 2 s (odometry 30°, commanded 46°), lie down | Tested on the floor |
+| `go1d` gaits (trot, fast trot, stairs, obstacle), foot lift, body height, configurable speed limits with hard caps | Encoder equal to free-dog-sdk bytes; limits tested in simulation; **not tested on the robot** |
 | `go1d` simulation mode with `go1ctl`: stand, move, turn, camera, lie down, guards | Tested (no robot) |
 | `LowCmd` encoder: equal to free-dog-sdk bytes, limits | Unit tests |
 | `go1-agent` against the model and the robot | **Not tested yet** |

@@ -45,9 +45,16 @@ fn run() -> Result<(), String> {
         ["stop"] => request("POST", "/stop", None)?,
         ["lie-down"] => request("POST", "/lie_down", None)?,
         ["passive"] => request("POST", "/passive", None)?,
-        ["move", vx, vy, yaw, d] => {
+        ["move", vx, vy, yaw, d, opts @ ..] => {
+            // Options: gait=1|2|3|4  foot=<m>  height=<m>  (relative to Unitree's defaults)
             let n = |x: &str| x.parse::<f64>().map_err(|_| format!("not a number: {x}"));
-            request("POST", "/move", Some(&json!({ "vx": n(vx)?, "vy": n(vy)?, "yaw": n(yaw)?, "duration": n(d)? })))?
+            let mut body = json!({ "vx": n(vx)?, "vy": n(vy)?, "yaw": n(yaw)?, "duration": n(d)? });
+            for o in opts {
+                let (k, v) = o.split_once('=').ok_or(format!("option must be key=value: {o}"))?;
+                let key = match k { "gait" => "gait", "foot" => "foot_raise", "height" => "body_height", _ => return Err(format!("unknown option: {k}")) };
+                body[key] = json!(n(v)?);
+            }
+            request("POST", "/move", Some(&body))?
         }
         ["camera", name, file] => {
             let (st, b) = request("GET", &format!("/camera/{name}.jpg"), None)?;
