@@ -1,0 +1,9 @@
+[package]
+name = "go1-low"
+description = "Joint-level test tool: probe the low-level link, move one joint gently"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+go1-proto = { path = "../go1-proto" }

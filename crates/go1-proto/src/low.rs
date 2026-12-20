@@ -7,11 +7,12 @@
 //! Wire format of unitree_legged_sdk v3.8 (packed, little endian). Torque and gains are
 //! fixed point: tau = N.m * 256 (i16), Kp = value * 32 (u16), Kd = value * 16 (u16).
 //! The command encoder is tested against free-dog-sdk bytes. The state decoder offsets
-//! come from the SDK struct layout and are NOT yet checked against a live robot.
+//! are checked against a live Go1 Pro (joint angles, temperatures, battery, foot sensors).
 
 use crate::{crc32_words, encrypt_crc};
 
 pub const LOW_CMD_LEN: usize = 614;
+/// Fields end at 807. A Go1 Pro (firmware 0.1.9) sends 820 bytes: 13 spare bytes follow.
 pub const LOW_STATE_LEN: usize = 807;
 pub const MOTOR_SERVO: u8 = 0x0A;
 pub const MOTOR_DAMPING: u8 = 0x00;
@@ -93,7 +94,7 @@ fn f(b: &[u8], o: usize) -> f32 {
 
 impl LowState {
     pub fn decode(b: &[u8]) -> Option<LowState> {
-        if b.len() != LOW_STATE_LEN || b[0] != 0xFE || b[1] != 0xEF {
+        if b.len() < LOW_STATE_LEN || b[0] != 0xFE || b[1] != 0xEF {
             return None;
         }
         let mut s = LowState {

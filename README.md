@@ -92,7 +92,8 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | `go1d` simulation mode with `go1ctl`: stand, move, turn, camera, lie down, guards | Tested (no robot) |
 | `LowCmd` encoder: equal to free-dog-sdk bytes, limits | Unit tests |
 | `go1-agent` against the model and the robot | **Not tested yet** |
-| `LowState` offsets, low-level control on a robot | **Not tested yet** |
+| Low-level link on a Go1 Pro: `LowState` decode (820-byte packet), one-joint position control of hip, thigh and calf with `go1-low` (robot on a stand, `Legged_sport` stopped) | Tested on the robot |
+| Low-level control of all 12 joints, a locomotion policy | **Not tested yet** |
 
 ## Safety
 
