@@ -3,6 +3,7 @@
 //! Non-Edu robots (Air/Pro) ignore motion commands unless the CRC has Unitree's
 //! "encrypted" form. Edu robots accept it too, so we always send it.
 
+pub mod core;
 pub mod low;
 
 pub const HIGH_CMD_LEN: usize = 129;

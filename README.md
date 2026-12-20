@@ -10,15 +10,59 @@ The Go1 is a discontinued robot with old onboard computers and a closed controll
 
 | Path | What it is |
 |---|---|
-| `crates/go1-proto` | The Unitree high-level wire format in Rust, no dependencies: commands, state decode, the CRC. |
+| `crates/go1-proto` | The Unitree wire formats in Rust, no dependencies: high level (walk commands), low level (joints), the CRC, and the `go1-core` link format. |
 | `crates/go1d` | Control daemon. It speaks the UDP protocol and serves a bounded HTTP API. One 600 KB binary, about 0.6 MB RAM and 1.5% CPU on a Jetson Nano. No ROS, no Docker. |
 | `crates/go1ctl` | Command-line client for the `go1d` API. |
+| `crates/go1-core` | Real-time joint loop for the Pi: 500 Hz motor link with the safety layer between a policy and the motors. |
+| `crates/go1-low` | Joint-level test tool: probe the motor link, swing one joint, directly or through `go1-core`. |
+| `crates/go1-terrain` | Robot-centred height map from depth points. |
+| `crates/go1-agent` | See-and-drive loop with a vision-language model. |
 | `crates/go1-relay` | UDP relay that lets clients of the official SDK (the ROS 2 driver) control an Air/Pro robot. |
 | `ros2/` | ROS 2 Humble image with the community driver `snt-arg/unitree_ros` behind `go1-relay`. For Nav2, SLAM and other ROS work. |
 | `robot/` | Camera agent for the Jetson Nanos, and the first HTTP API (Python on ROS 2), kept until `go1d` motion is tested. |
 | `pi/` | Network setup for the robot's Raspberry Pi: internet uplink through the Ethernet port, and Wi-Fi client mode. |
 | `tools/` | Protocol acceptance test in Python (uses `free-dog-sdk`). |
 | `docs/robot-notes.md` | What we learned about the robot: network map, protocol, cameras, traps. |
+
+## Architecture
+
+Four layers. Each lower layer is faster, simpler and has the last word on safety.
+
+```
+ Mac / cloud        go1-agent          vision-language model, 0.2-1 Hz: "what to do"
+      |  HTTP
+ Nano .15           go1d               command API, limits, 200 Hz        (Unitree gaits)
+                    policy runner      learned gait, 50 Hz                (planned)
+      |  UDP, fixed binary packets, 248 bytes down / 200 bytes up
+ Pi .161            go1-core           500 Hz, real-time, safety layer    (joint level)
+      |  UDP LowCmd / LowState
+ MCU .10            motor board        motor current loops
+```
+
+Perception runs beside this: the Nanos turn stereo camera frames into depth points, `go1-terrain` turns points into a height map, and the policy reads the height map.
+
+There are two ways to move the robot, never both at once:
+
+- **Unitree gaits**: `go1d` talks to Unitree's `Legged_sport` on the Pi. Walk, turn, built-in tricks.
+- **Joint level**: `go1-core` talks to the motor board. `Legged_sport` must be stopped. This is the path for learned policies (jumps, steps).
+
+Design rules:
+
+- **The real-time loop is one thread with no locks and no allocation.** It sleeps to absolute deadlines, runs at FIFO priority 80 with locked memory on a CPU core that the kernel keeps free (`isolcpus`), on the Pi's PREEMPT_RT kernel.
+- **Fixed binary packets between layers.** No parser, no discovery, no broker. One packet each way per tick. Four computers on one switch do not need more.
+- **Each layer times out the layer above.** No target for 100 ms: `go1-core` brakes the joints. No command: `go1d` stops the walk.
+- **A policy cannot reach the motors directly.** `go1-core` clamps angle, gain and torque, limits target speed, starts softly, and latches a braked stop on tilt, motor heat, joint overspeed, a non-finite number or a lost motor link.
+
+### Measured on the robot
+
+| What | Result |
+|---|---|
+| `go1-core` wake-up delay on the Pi, plain scheduling | mean 127-148 us, worst 3.3 ms, 7-16 % of ticks more than 200 us late |
+| Same, real-time (FIFO 80, locked memory, isolated core 3) | mean 14 us, worst 28 us, no late tick |
+| Motor state rate from the board | 1000 Hz |
+| State packets to a client on the Mac | 500 Hz |
+| `go1-terrain`, 100 000 points into the map (one Mac core) | 0.4 ms |
+| Unitree's own point cloud (front camera) | 660 points at 10 Hz: too coarse for a height map |
 
 ## The main finding: Air and Pro robots need the "encrypted" CRC
 
@@ -93,6 +137,9 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | `LowCmd` encoder: equal to free-dog-sdk bytes, limits | Unit tests |
 | `go1-agent` against the model and the robot | **Not tested yet** |
 | Low-level link on a Go1 Pro: `LowState` decode (820-byte packet), one-joint position control of hip, thigh and calf with `go1-low` (robot on a stand, `Legged_sport` stopped) | Tested on the robot |
+| `go1-core` on the Pi: real-time timing, one-joint swings from a 50 Hz client on the Mac, brake 100 ms after the last target | Tested on the robot (on a stand) |
+| `go1-core` safety layer: limits, soft start, timeouts, latched faults | Unit tests |
+| `go1-terrain` height map | Unit tests with synthetic points |
 | Low-level control of all 12 joints, a locomotion policy | **Not tested yet** |
 
 ## Safety

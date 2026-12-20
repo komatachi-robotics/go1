@@ -87,6 +87,53 @@ fn main() {
             for _ in 0..100 { sock.send(&zero).unwrap(); std::thread::sleep(Duration::from_millis(2)); }
             println!("measured range {lo:+.3} .. {hi:+.3} rad (moved {:.3})", hi - lo);
         }
-        _ => { eprintln!("usage: go1-low probe | wiggle <joint 0..11> <rad>"); std::process::exit(2) }
+        Some("core-swing") => {
+            // As a policy does it: targets at 50 Hz to go1-core, which runs the 500 Hz loop and the safety layer.
+            use go1_proto::core::{CoreState, JointTarget, Targets, SUBSCRIBE_MAGIC};
+            let joint: usize = args.get(1).and_then(|s| s.parse().ok()).filter(|j| *j < 12).expect("joint 0..11");
+            let amp: f32 = args.get(2).and_then(|s| s.parse::<f32>().ok()).expect("amplitude in rad").clamp(-MAX_SWING, MAX_SWING);
+            let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
+            let sock = UdpSocket::bind("0.0.0.0:0").expect("bind");
+            sock.connect(&core).expect("connect");
+            sock.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            let mut b = [0u8; 512];
+            sock.send(&SUBSCRIBE_MAGIC).unwrap();
+            let first = sock.recv(&mut b).ok().and_then(|n| CoreState::decode(&b[..n]));
+            let Some(first) = first else { eprintln!("no state from go1-core at {core}: not moving"); std::process::exit(1) };
+            let q0 = first.q[joint];
+            println!("go1-core mode {} fault {}; joint {joint} at {q0:+.3} rad; swing +-{amp} rad for 4 s", first.mode, first.fault);
+            sock.set_nonblocking(true).unwrap();
+            let t0 = Instant::now();
+            let (mut lo, mut hi, mut states, mut seq, mut mode, mut fault) = (q0, q0, 0u32, 0u32, 0u8, 0u8);
+            let mut next = Duration::ZERO;
+            while t0.elapsed().as_secs_f32() < 4.0 {
+                if t0.elapsed() >= next {
+                    next += Duration::from_millis(20);
+                    let t = t0.elapsed().as_secs_f32();
+                    let fade = (t / 0.5).min(1.0).min((4.0 - t) / 0.5).max(0.0);
+                    seq += 1;
+                    let mut tg = Targets { seq, ..Default::default() };
+                    tg.joints[joint] = JointTarget { q: q0 + amp * fade * (std::f32::consts::PI * t).sin(), dq: 0.0, tau: 0.0, kp: KP, kd: KD };
+                    sock.send(&tg.encode()).unwrap();
+                }
+                while let Ok(n) = sock.recv(&mut b) {
+                    if let Some(s) = CoreState::decode(&b[..n]) {
+                        states += 1;
+                        lo = lo.min(s.q[joint]);
+                        hi = hi.max(s.q[joint]);
+                        (mode, fault) = (s.mode, s.fault);
+                    }
+                }
+                std::thread::sleep(Duration::from_micros(500));
+            }
+            // Stop sending: go1-core must brake by itself after 100 ms.
+            std::thread::sleep(Duration::from_millis(300));
+            let mut after = mode;
+            while let Ok(n) = sock.recv(&mut b) {
+                if let Some(s) = CoreState::decode(&b[..n]) { after = s.mode; states += 1; }
+            }
+            println!("measured range {lo:+.3} .. {hi:+.3} rad (moved {:.3}); state packets {:.0} Hz; mode while driving {mode}, fault {fault}; mode 300 ms after the last target: {after} (2 = braked)", hi - lo, states as f32 / 4.3);
+        }
+        _ => { eprintln!("usage: go1-low probe | wiggle <joint 0..11> <rad> | core-swing <joint 0..11> <rad>"); std::process::exit(2) }
     }
 }

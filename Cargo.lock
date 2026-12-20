@@ -438,6 +438,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "go1-core"
+version = "0.2.0"
+dependencies = [
+ "go1-proto",
+ "libc",
+]
+
+[[package]]
 name = "go1-low"
 version = "0.2.0"
 dependencies = [

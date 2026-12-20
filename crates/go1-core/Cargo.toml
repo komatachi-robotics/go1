@@ -1,0 +1,10 @@
+[package]
+name = "go1-core"
+description = "Real-time joint loop for a Go1: 500 Hz motor link with a safety layer between a policy and the motors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+go1-proto = { path = "../go1-proto" }
+libc = "0.2"
