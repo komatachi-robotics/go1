@@ -134,6 +134,58 @@ fn main() {
             }
             println!("measured range {lo:+.3} .. {hi:+.3} rad (moved {:.3}); state packets {:.0} Hz; mode while driving {mode}, fault {fault}; mode 300 ms after the last target: {after} (2 = braked)", hi - lo, states as f32 / 4.3);
         }
-        _ => { eprintln!("usage: go1-low probe | wiggle <joint 0..11> <rad> | core-swing <joint 0..11> <rad>"); std::process::exit(2) }
+        Some("core-stand") => {
+            // All 12 joints through go1-core: present pose -> stand pose (3 s), hold (3 s), back (3 s), release.
+            use go1_proto::core::{CoreState, JointTarget, Targets, SUBSCRIBE_MAGIC};
+            const POSE: [f32; 12] = [-0.1, 0.8, -1.5, 0.1, 0.8, -1.5, -0.1, 1.0, -1.5, 0.1, 1.0, -1.5];
+            let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
+            let sock = UdpSocket::bind("0.0.0.0:0").expect("bind");
+            sock.connect(&core).expect("connect");
+            sock.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            let mut b = [0u8; 512];
+            sock.send(&SUBSCRIBE_MAGIC).unwrap();
+            let first = sock.recv(&mut b).ok().and_then(|n| CoreState::decode(&b[..n]));
+            let Some(first) = first else { eprintln!("no state from go1-core at {core}: not moving"); std::process::exit(1) };
+            if first.fault != 0 { eprintln!("go1-core has fault {}: not moving", first.fault); std::process::exit(1) }
+            let q0 = first.q;
+            println!("start pose {:?}", q0.map(|v| (v * 100.0).round() / 100.0));
+            sock.set_nonblocking(true).unwrap();
+            let t0 = Instant::now();
+            let mut last = first;
+            let (mut seq, mut worst_err, mut max_tau, mut held) = (0u32, 0f32, 0f32, [0f32; 12]);
+            let mut next = Duration::ZERO;
+            loop {
+                let t = t0.elapsed().as_secs_f32();
+                if t > 9.0 { break; }
+                // 0..1 blend toward the stand pose, smooth at both ends
+                let x = if t < 3.0 { t / 3.0 } else if t < 6.0 { 1.0 } else { (9.0 - t) / 3.0 };
+                let a = x * x * (3.0 - 2.0 * x);
+                if t0.elapsed() >= next {
+                    next += Duration::from_millis(20);
+                    seq += 1;
+                    let mut tg = Targets { seq, ..Default::default() };
+                    for i in 0..12 {
+                        tg.joints[i] = JointTarget { q: q0[i] + a * (POSE[i] - q0[i]), dq: 0.0, tau: 0.0, kp: 30.0, kd: 1.0 };
+                    }
+                    sock.send(&tg.encode()).unwrap();
+                }
+                while let Ok(n) = sock.recv(&mut b) {
+                    if let Some(s) = CoreState::decode(&b[..n]) { last = s; }
+                }
+                if last.fault != 0 { eprintln!("go1-core fault {} at {t:.1} s: stop", last.fault); break; }
+                for i in 0..12 { max_tau = max_tau.max(last.tau[i].abs()); }
+                if (4.0..6.0).contains(&t) {
+                    for i in 0..12 { worst_err = worst_err.max((last.q[i] - POSE[i]).abs()); }
+                    held = last.q;
+                }
+                std::thread::sleep(Duration::from_micros(500));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            while let Ok(n) = sock.recv(&mut b) { if let Some(s) = CoreState::decode(&b[..n]) { last = s; } }
+            println!("held pose  {:?}", held.map(|v| (v * 100.0).round() / 100.0));
+            println!("worst angle error while holding {worst_err:.3} rad; highest joint torque {max_tau:.1} N.m; end mode {} fault {}", last.mode, last.fault);
+            println!("end pose   {:?}", last.q.map(|v| (v * 100.0).round() / 100.0));
+        }
+        _ => { eprintln!("usage: go1-low core-stand | probe | wiggle <joint 0..11> <rad> | core-swing <joint 0..11> <rad>"); std::process::exit(2) }
     }
 }
