@@ -56,3 +56,7 @@ The onboard systems are too old for a native ROS 2 Humble. Docker works on the N
 - `wlan1` is the hotspot. `wlan0` (the Pi's own radio) is free for client mode.
 - Unitree's `configNetwork.sh` turns `wlan0` off at every boot. `pi/go1-wifi.sh` turns it on again after that script.
 - The Pi's radio did not hold a connection to a WPA2/WPA3 mixed 5 GHz network. A plain WPA2 2.4 GHz network works.
+
+## Camera frames without stopping obstacle detection
+
+Unitree's camera nodes copy each frame into System V shared memory: key `9000 + camera number` (1 face, 2 chin, 3 left, 4 right, 5 belly), 556,804 bytes: a 4-byte status word (0 or 2), then 464 x 400 BGR of **one** eye, 20-25 new frames per second. Any process can attach read-only. `go1-cam` does this. Stereo needs the camera device itself, which has one reader. Unitree computes no depth on the chin camera.

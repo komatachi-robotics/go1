@@ -17,9 +17,10 @@ The Go1 is a discontinued robot with old onboard computers and a closed controll
 | `crates/go1-low` | Joint-level test tool: probe the motor link, swing one joint, directly or through `go1-core`. |
 | `crates/go1-terrain` | Robot-centred height map from depth points. |
 | `crates/go1-agent` | See-and-drive loop with a vision-language model. |
+| `crates/go1-cam` | All five cameras as JPEG over HTTP, read from Unitree's shared memory, so obstacle detection keeps running. |
 | `crates/go1-relay` | UDP relay that lets clients of the official SDK (the ROS 2 driver) control an Air/Pro robot. |
 | `ros2/` | ROS 2 Humble image with the community driver `snt-arg/unitree_ros` behind `go1-relay`. For Nav2, SLAM and other ROS work. |
-| `robot/` | Camera agent for the Jetson Nanos, and the first HTTP API (Python on ROS 2), kept until `go1d` motion is tested. |
+| `robot/` | The first HTTP API (Python on ROS 2), kept until `go1d` motion is tested. |
 | `pi/` | Network setup for the robot's Raspberry Pi: internet uplink through the Ethernet port, and Wi-Fi client mode. |
 | `tools/` | Protocol acceptance test in Python (uses `free-dog-sdk`). |
 | `docs/robot-notes.md` | What we learned about the robot: network map, protocol, cameras, traps. |
@@ -129,7 +130,7 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 |---|---|
 | ROS 2 driver + CRC relay: stand, walk, lie down, odometry, IMU, battery | Tested, on a Mac and on the robot's Nano |
 | Python API on ROS 2: state, camera, move, limits, token | Tested |
-| Front camera frames with GStreamer | Tested |
+| `go1-cam`: all five cameras, with Unitree's point cloud still at 10.6 Hz | Tested on the robot |
 | `go1d` + `go1ctl`: state decode (including joints), token, limits, guards | Tested on the robot |
 | `go1-relay`: state passes through; CRC rewrite checked by unit test | Tested without motion |
 | `go1d`: stand, move, lie down | **Not tested yet** |

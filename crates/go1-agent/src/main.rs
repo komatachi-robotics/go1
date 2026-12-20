@@ -21,7 +21,7 @@ use std::time::Duration;
 
 const SYSTEM: &str = "You drive a Unitree Go1 quadruped robot through its front camera.
 
-The image is a stereo fisheye pair: the left half and the right half show the same scene from two lenses about 2.5 cm apart. The camera is at the robot's head, about 30 cm above the floor when the robot stands. Straight ahead is the centre of each half. Fisheye images make far objects look smaller and farther than they are.
+The image is one wide-angle fisheye view (464 x 400). The camera is at the robot's head, about 30 cm above the floor when the robot stands. Straight ahead is the centre of the image. The dark blue ring is the lens edge. Fisheye images make far objects look smaller and farther than they are.
 
 After each action you get the new robot state and a new image. Work in small steps:
 - Turn with `move` using yaw only (positive yaw turns left) until the target is centred, then walk forward.
