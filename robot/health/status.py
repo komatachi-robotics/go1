@@ -22,6 +22,13 @@ def report(snapshot, now):
         if any(value is None or value > 0 for value in row[key]):
             faults.append('eth0 '+key+' or unknown')
     battery = snapshot.get('battery_status','unknown') if 0 <= age < 25 else 'unknown'
+    if 'bms_feed' in row:
+        stamp = row['bms_received_s']
+        if stamp is None or not 0 <= now-stamp <= 15:
+            battery = 'unknown'
+            faults.append('no fresh battery telemetry')
+    if battery == 'unknown':
+        row['battery_pct'] = None
     if battery.startswith('low'):
         faults.append('low battery')
     return dict(sample=row, age_s=round(age,1), issues=faults, battery_status=battery,

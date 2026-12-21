@@ -1,11 +1,11 @@
-"""User-session Linux health sampler. No robot sockets, telemetry polling or control."""
+"""User-session Linux health sampler. Local metrics and optional read-only MQTT telemetry."""
 import collections
 import hashlib
 import json
 import os
 from pathlib import Path
 import time
-from power import capacity, advisory
+from power import capacity, advisory, BatteryFeed
 
 HOME = Path.home()
 NET = Path('/sys/class/net/eth0/statistics')
@@ -77,6 +77,13 @@ def main():
     current = RUNTIME/'komatachi-health.json'
     pending = current.with_suffix('.tmp')
     history = collections.deque(maxlen=60)
+    feed = None
+    if (HOME/'go1/front-v1/cloud_maps.py').is_file() and not os.getenv('GO1_PACK_SUPPLY'):
+        feed = BatteryFeed()
+        try:
+            feed.start()
+        except (ImportError, OSError, ValueError):
+            feed.reset('unavailable')
     old = counters()
     check_at = 0
     while True:
@@ -85,7 +92,11 @@ def main():
         if new[0] >= check_at:
             bad = integrity(Path('health.sha256'))
             check_at = new[0]+300
-        history.append(sample(old,new))
+        row = sample(old,new)
+        if feed is not None:
+            state, soc, count, stamp = feed.read(time.monotonic())
+            row.update(battery_pct=soc,bms_feed=state,bms_messages=count,bms_received_s=stamp)
+        history.append(row)
         old = new
         pending.write_text(json.dumps(dict(history=list(history), failed_hashes=bad,
                                            battery_status=advisory(list(history)[-3:]),

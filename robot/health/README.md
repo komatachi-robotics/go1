@@ -70,9 +70,9 @@ test. No hardware power interruption or robot reboot was performed.
 ## Battery observability
 
 Run python3 -B ~/go1/health-v1/status.py on each host to read its snapshot.
-Battery status is independent of the issues list. Unknown means the
-monitor has no valid charge reading. The current four boards have no
-configured battery source. The Pi LCM sample carried only terrain_height
+On the Pi, a missing fresh MQTT reading sets an explicit issue and
+status.py exits with code 1. Unknown means no valid charge reading.
+No Linux power_supply device was visible on any of the four boards. The Pi LCM sample carried only terrain_height
 and range_merged. A regulator alarm cannot provide pack capacity.
 
 The optional GO1_PACK_SUPPLY variable selects a verified Linux power_supply
@@ -84,3 +84,21 @@ Stale status is unknown. Tests use synthetic inputs. This code never
 initiates shutdown. A verified charge source and independent confirmation
 that the robot can safely lose computer power remain prerequisites for
 any automated shutdown design.
+
+On the Pi, unless GO1_PACK_SUPPLY is set, the health monitor subscribes
+to bms/state on the loopback Mosquitto broker. This matches the installed
+webMonitor source and the 34-byte SDK BmsState layout. bms_messages counts
+all messages, even rejected ones. Retained and duplicate messages do not
+refresh the reading. The monitor rejects malformed records, invalid
+percentages and implausible six-cell reports. Receipt time is local.
+There is no independent source timestamp or authentication of pack data.
+A frame must be at most five seconds old when sampled. status.py clears
+the displayed percentage after 15 seconds from receipt. Disconnection
+invalidates the reader immediately and appears on the next snapshot.
+
+The installed appTransit binary references both bms/state and controller
+commands. It was left disabled. The health service never starts that
+bridge, publishes MQTT data or opens a motor socket. An accepted subscription
+with zero messages is evidence only of broker connectivity. The isolated
+test used a separate network namespace with only loopback, a temporary
+broker and synthetic BMS messages. No synthetic data went to the robot broker.
