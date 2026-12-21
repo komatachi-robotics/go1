@@ -10,21 +10,25 @@ import mujoco as mj
 import numpy as np
 
 
-def scene(kind):
+def scene(kind, scale=1.):
     path = Path(os.environ["MENAGERIE"]).resolve()
     xml = (path / "go1.xml").read_text().replace('meshdir="assets"', f'meshdir="{path}/assets"')
     # Two platforms with a recessed floor. Group 5 isolates terrain for ray casting.
-    def box(start, end, top):
-        return (f'<geom type="box" group="5" pos="{(start+end)/2} 0 {top-.25}" '
+    def box(start, end, top, name=""):
+        return (f'<geom name="{name}" type="box" group="5" pos="{(start+end)/2} 0 {top-.25}" '
                 f'size="{(end-start)/2} 2 .25"/>')
 
     terrain = box(-2, .65, 0)
-    terrain += box(.65, 6, .10 if kind == "step" else 0)
+    terrain += box(.65, 6, .10*scale if kind == "step" else 0)
     if kind == "gap":
-        terrain = box(-2, .65, 0) + box(.65, .95, -.25) + box(.95, 6, 0)
+        terrain = box(-2, .65, 0) + box(.65, .65+.30*scale, -.25, "forbidden") + box(.65+.30*scale, 6, 0)
     if kind == "hurdle":
-        terrain += box(.65, .75, .12)
-    return mj.MjModel.from_xml_string(xml.replace("<worldbody>", "<worldbody>" + terrain))
+        terrain += box(.65, .75, .12*scale, "forbidden")
+    xml = xml.replace("</mujoco>", '<sensor><accelerometer site="imu"/></sensor></mujoco>')
+    model = mj.MjModel.from_xml_string(xml.replace("<worldbody>", "<worldbody>" + terrain))
+    # Explicit damping keeps the accelerometer consistent with the velocity update.
+    model.opt.disableflags |= mj.mjtDisableBit.mjDSBL_EULERDAMP
+    return model
 
 
 def displacement(previous, current, stance):
@@ -37,6 +41,9 @@ def displacement(previous, current, stance):
 class Terrain(gym.Env):
     def __init__(self):
         self.models = {k: scene(k) for k in ("flat", "step", "gap", "hurdle")}
+        self.levels = [{k: scene(k, scale) for k in self.models} for scale in (.25, .5, .75)] + [self.models]
+        self.training_steps = 0
+        self.budget = 0
         self.action_space = gym.spaces.Box(-1., 1., (12,), np.float32)
         self.observation_space = gym.spaces.Box(-np.inf, np.inf, (200,), np.float32)
         v, u = np.indices((32, 48))
@@ -57,12 +64,21 @@ class Terrain(gym.Env):
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         kind = options["kind"] if options else self.np_random.choice(list(self.models))
-        self.m = self.models[kind]
+        # Increase obstacle height and gap width on episode boundaries.
+        level = min(3, 4*self.training_steps // self.budget) if self.budget else 3
+        self.m = (self.models if options else self.levels[level])[kind]
+        self.training = options is None
+        self.noise = np.random.default_rng(42 if options else self.np_random.integers(2**32))
+        self.imu_noise = self.noise.normal(0, .03, (400, 10, 3))
         self.d = mj.MjData(self.m)
         mj.mj_resetDataKeyframe(self.m, self.d, 0)
+        if options:
+            self.d.qpos[0] = options.get("start", 0.)
         mj.mj_forward(self.m, self.d)
         self.feet = [self.m.geom(k).id for k in ("FR", "FL", "RR", "RL")]
         self.pos = np.array([0., 0., .27])
+        self.velocity = np.zeros(3)
+        self.foot_pos = self.pos.copy()
         self.prev = self.d.geom_xpos[self.feet] - self.d.qpos[:3]
         self.contact = np.zeros(4, bool)
         self.steps = 0
@@ -71,10 +87,10 @@ class Terrain(gym.Env):
     def observe(self):
         d = self.d
         # Simulated encoders + attitude give relative foot vectors. No absolute
-        # translation enters the map. Only continuously planted feet constrain it.
+        # translation enters the map. Track foot-only odometry separately for comparison.
         relative = d.geom_xpos[self.feet] - d.qpos[:3]
         contact = np.isin(self.feet, d.contact.geom)
-        self.pos += displacement(self.prev, relative, self.contact & contact)
+        self.foot_pos += displacement(self.prev, relative, self.contact & contact)
         self.prev, self.contact = relative, contact
         rot = d.body("trunk").xmat.reshape(3, 3)
         yaw = np.arctan2(rot[1, 0], rot[0, 0])
@@ -106,9 +122,17 @@ class Terrain(gym.Env):
         reference[1::3] += stride*diagonal*np.cos(phase) + .26*lift
         reference[2::3] -= .52*lift
         d.ctrl[:] = reference + .15 * np.clip(action, -1, 1)
-        mj.mj_step(self.m, d, nstep=10)
+        # The simulated IMU is at the trunk origin. Integrate specific force
+        # at the physics rate, using the orientation at the same instant.
+        dt = self.m.opt.timestep
+        for noise in self.imu_noise[self.steps]:
+            mj.mj_step(self.m, d)
+            acc = d.site("imu").xmat.reshape(3, 3) @ (d.sensordata + noise) + self.m.opt.gravity
+            self.velocity += dt * acc
+            self.pos += dt * self.velocity
         mj.mj_forward(self.m, d)
         self.steps += 1
+        self.training_steps += int(self.training)
         obs = self.observe()
         fell = bool(obs[2] < .65 or d.qpos[2] < .15)
         heading = d.body("trunk").xmat[0]
@@ -143,7 +167,7 @@ def check(env):
         assert not fell
     error = np.linalg.norm(env.pos-env.d.qpos[:3])
     print("trot odometry error (m)", error)
-    print("reference xyz", env.d.qpos[:3])
+    print("reference xyz", env.d.qpos[:3], "imu", env.pos, "foot", env.foot_pos)
     assert error < .05 and env.d.qpos[0] > .3
 
 
@@ -162,6 +186,7 @@ if __name__ == "__main__":
             model = PPO("MlpPolicy", env, device="cpu", seed=7, n_steps=512,
                         batch_size=128, n_epochs=5, policy_kwargs={"net_arch": [128, 128]})
             start = time.perf_counter()
+            env.budget = args.steps
             model.learn(args.steps)
             elapsed = time.perf_counter()-start
             print(f"{model.num_timesteps} steps in {elapsed:.2f}s, {model.num_timesteps/elapsed:.1f} steps/s")
@@ -179,6 +204,7 @@ if __name__ == "__main__":
                         if fell or done:
                             break
                     print(label, kind, i+1, "steps, fell", fell, "xyz", env.d.qpos[:3],
-                          "odom error (m)", np.linalg.norm(env.pos-env.d.qpos[:3]))
+                          "IMU error (m)", np.linalg.norm(env.pos-env.d.qpos[:3]),
+                          "foot error (m)", np.linalg.norm(env.foot_pos-env.d.qpos[:3]))
     finally:
         env.close()

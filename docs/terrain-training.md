@@ -25,16 +25,47 @@ contains 32 motion and gait features, 84 body-relative heights and 84 known
 flags. A missing return may indicate occlusion. Stored cells persist until
 they scroll out or the episode resets. No moving objects are simulated.
 
-The position estimate integrates changes in relative foot coordinates for
-feet in contact across consecutive observations. It assumes no slip and
-holds position in flight. Attitude and contact labels are ideal simulator
-measurements. Ground truth drives rendering, rewards and evaluation.
+## Curriculum and inertial estimate
 
-This experiment uses Menagerie position actuators and a periodic trot with
-learned residuals. Checkpoints are incompatible with go1-policy. There is
-no hardware output, live stereo rectification, lidar driver or jump controller.
+The obstacle height or gap width increases from 25% to 50%, 75% and 100%
+of the test geometry at episode boundaries after each quarter of the budget.
+Evaluation always uses full size. The map uses an accelerometer integrated
+at 500 Hz from rest, with independent Gaussian noise (0.03 m/s² standard
+deviation per axis). The simulator supplies perfect orientation, zero bias
+and known starting height. Explicit Euler damping keeps accelerometer readings
+consistent with the velocity update. This changes dynamics from the original
+baseline. Foot odometry is recorded alongside the IMU for comparison.
 
-## Local CPU baseline
+In a seed 7 run of 65,536 transitions, PPO walked 5.17 m forward on the flat
+and 3.85 m on the step course in eight seconds. It fell on the gap and hurdle.
+With terrain masked it fell on all four courses. Flat-ground final position
+error was 3.4 cm from the simulated IMU and 62.6 cm from foot odometry.
+A single rollout with ideal attitude cannot establish real IMU accuracy.
+
+## Standing jump
+
+Run `python tools/train_jump.py` to test the saved trajectories. Add
+`--generations 8 --seed 42` to rerun the cross-entropy search. The search
+optimizes crouch, push-off and tuck targets on flat ground, the step and
+the gap. A second search rewards foot clearance over the hurdle span.
+
+From a fixed home pose the simulated camera looks at a feature 36–40 cm
+ahead. A rule chooses one of two open-loop trajectories using observed
+relief and landing heights. The gap floor becomes visible at this distance.
+No action is selected for flat ground or all-unknown input. This test
+does not include walking up to the takeoff point.
+
+At five starts spaced 1 cm apart per feature, all 15 trials ended upright
+after three seconds with all feet grounded beyond the obstacle. Physics
+ticks were checked for contact with the gap floor and hurdle. These are
+development cases, including distances used during search. They do not
+establish performance on unseen terrain.
+
+Both experiments use Menagerie position actuators. There is no hardware
+output, live stereo rectification or lidar driver. The policies are
+incompatible with go1-policy and have no hardware safety validation.
+
+## Original CPU baseline (commit 2ffff6f)
 
 Seed 7, 65,536 transitions in 30.29 s (2,164 steps/s), including PPO
 updates and terrain processing. The timer excludes setup and evaluation.
