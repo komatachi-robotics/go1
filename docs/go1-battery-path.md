@@ -62,3 +62,42 @@ Before enabling shutdown, independently verify motor inhibition and
 support of the chassis, then validate coordinated operating system
 shutdown and write completion across the four boards on a bench.
 No power-off or control packets were sent in this investigation.
+
+## Direct electronic state observation
+
+The Pi SDK library with SHA-256
+`6d6221004062967a1ca94e0bcbe88cfb2e634efe1f5a6094068002cc631fc9f1`
+expands a compressed 24-byte battery block at LowState offset 715 to
+34 bytes at SDK state offset 835. SOC is byte 718 on the low wire
+and 838 in the expanded structure. The first 14 bytes carry version,
+status, SOC, signed current in mA, cycle count and four signed temperature
+readings. Each of the next ten bytes expands to a 16-bit value in mV
+by multiplication by 32. HighState uses expanded values. Never feed
+the 24-byte block directly to the MQTT parser.
+
+On this Pi, in a private network namespace with only a down loopback
+interface, the SDK refineState function expanded synthetic LowState
+fixtures for SOC 0 through 100. Decoding the expanded battery blocks
+and the original packets produced equal readings for all fields.
+
+For a bounded check from this checkout, use the trusted Pi SSH alias.
+
+    ssh HOST 'sudo -n systemd-run --quiet --wait --pipe -p User=pi -p AmbientCapabilities=CAP_NET_RAW -p CapabilityBoundingSet=CAP_NET_RAW -p NoNewPrivileges=yes -p RestrictAddressFamilies=AF_PACKET -p "SystemCallFilter=~sendto sendmsg sendmmsg" /usr/bin/python3 -IB -' < robot/health/state_bms.py
+
+The diagnostic opens a Linux packet listener for 20 seconds. It binds
+no UDP port, transmits nothing and does not change services or start
+a session. Only aggregate counts and the last decoded battery record
+per source received in the final two seconds are printed. Receipt time
+does not establish sensor freshness. Source headers are unauthenticated,
+replay and packet corruption are possible, and cell layout is unverified
+on the installed pack. An empty recent object means no recent match.
+Never use these observations to initiate shutdown or authorize motion.
+
+Even the [SDK joystick example](https://github.com/unitreerobotics/unitree_legged_sdk/blob/go1/example/example_joystick.cpp)
+starts a LowCmd send loop alongside the receiver. No documented standalone
+battery request was identified in the installed SDK.
+
+On the locked-out Pi a 20.01 s run counted 13,498 IPv4 datagrams,
+zero from 192.168.123.10 and zero UDP packets with source port 8007
+or 8082. The absence of matches in this window precedes BMS parsing.
+This observation covers traffic visible to the Pi only.
