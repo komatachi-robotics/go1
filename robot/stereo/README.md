@@ -42,3 +42,50 @@ a rebuilt vendor SDK wrapper failed with heap corruption.
 Run python3 robot/stereo/catalog.py ARCHIVE_DIRECTORY with Python 3.9+
 to verify the filtered object hashes and regenerate files.csv and
 cameras.json. Keep proprietary files and camera images outside Git.
+
+## Replay v2 results and limits
+
+The v2 staging directory is ~/go1/replay-v2, separate from the active
+services. No autostart changes. The Pi terrain.py now requires the
+front_map binary from crates/go1-terrain/examples and cannot use the
+old cloud_map protocol. The active cloud_maps.py still uses cloud_map.
+Build both with cargo build --release -p go1-terrain --examples.
+
+On the Pi, bench_map.py compared validation, projection, pipe transfer
+and grid generation over three saved frames with 90 timed requests per
+run after six warmups. The old path took 5.93 and 5.84 ms median versus
+0.86 and 0.78 ms with front_map. The p95s were 8.25 and 7.71 ms versus
+1.53 and 1.36 ms. Every output byte matched. These are replay times
+without camera, ROS or network delay. Run bench_map.py with the paths
+to cloud_map, front_map and raw 92800-byte depth files in that order.
+test_pipeline.py exercises 60 randomized frames and malformed input.
+
+The Nano bench program reads local JPEGs only. Run bash build.sh then
+./bench pair-*.jpg in a directory with maps.bin and the recorded pairs.
+A two-worker prototype reproduced the baseline depth hashes but had
+variable tail latency. The final implementation uses one thread, cached
+depth conversion, mapped JPEG input and reused buffers. Its synthetic
+tests passed. The connection dropped before the final replay report.
+
+Use direct --replay with a side-by-side JPEG on stdin to produce raw
+LE16 axial depth on stdout. The offline-only --replay-near mode widens
+the search to 64 disparities and accepts 50–1000 mm. It reduces overlap
+near image borders and can introduce false matches. The standard path
+still rejects values below 200 mm. Do not feed near replay into front_map.
+
+range_audit.py subscribes to stock filtered clouds and ranges with
+cloud_check.py on the Python path. Matching by source timestamp gave
+62 front, 64 left and 62 right pairs with zero maximum absolute difference
+in six seconds. The stock calculation subtracts its range origin from
+the closest eligible point after filtering. Its nominal empty-cloud
+fallback is deliberately treated as unknown. All observed values were
+under 200 mm. This comparison checks the final arithmetic only. It
+does not reproduce the vendor outlier filter, verify distance, guarantee
+freshness or establish compatibility with the downstream obstacle node.
+
+For a recorded fronto-parallel target with independently measured axial
+distance, run depth_audit.py with --target-mm DISTANCE --roi X Y W H
+and one or more raw depth frames. Select a patch fully inside the target.
+Review coverage alongside median signed bias and p95 absolute error.
+A missing or invalid return cannot establish free space. No reference
+measurement was available for the archived pairs.

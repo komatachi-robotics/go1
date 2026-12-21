@@ -8,30 +8,7 @@
 #include <iostream>
 #include <memory>
 
-struct Rectifier {
-    cv::Mat maps[2][2];
-    float baseline = 0;
-    explicit Rectifier(const char* path) {
-        std::ifstream file(path, std::ios::binary);
-        char magic[4];
-        file.read(magic,4);
-        file.read(reinterpret_cast<char*>(&baseline),4);
-        if (!file || std::string(magic,4)!="F232" || !(baseline>=20 && baseline<=30))
-            throw std::runtime_error("invalid front calibration");
-        for (auto& m : maps) {
-            cv::Mat u(200,232,CV_32F), v(200,232,CV_32F);
-            for (auto a : {u,v}) file.read(reinterpret_cast<char*>(a.data),a.total()*4);
-            if (!file || !cv::checkRange(u,true,nullptr,0,464) || !cv::checkRange(v,true,nullptr,0,400))
-                throw std::runtime_error("invalid remap");
-            cv::convertMaps(u,v,m[0],m[1],CV_16SC2);
-        }
-    }
-    void apply(const cv::Mat& gray, cv::Mat& left, cv::Mat& right) {
-        CV_Assert(gray.size()==cv::Size(928,400) && gray.type()==CV_8U);
-        cv::remap(gray.colRange(0,464),right,maps[0][0],maps[0][1],cv::INTER_LINEAR);
-        cv::remap(gray.colRange(464,928),left,maps[1][0],maps[1][1],cv::INTER_LINEAR);
-    }
-};
+#include "rectify.hpp"
 
 struct Source {
     GstElement *pipeline=nullptr, *sink=nullptr;
@@ -63,9 +40,10 @@ double correction() {
 int main(int argc, char** argv) try {
     cv::setNumThreads(1);
     Rectifier rectify("maps.bin");
-    FrontMatcher matcher;
+    const bool nearReplay = argc==2 && std::string(argv[1])=="--replay-near";
+    FrontMatcher matcher(nearReplay);
     cv::Mat left,right;
-    if (argc==2 && std::string(argv[1])=="--replay") {
+    if (nearReplay || (argc==2 && std::string(argv[1])=="--replay")) {
         std::vector<uint8_t> jpeg((std::istreambuf_iterator<char>(std::cin)),{});
         rectify.apply(cv::imdecode(jpeg,cv::IMREAD_GRAYSCALE),left,right);
         auto z=matcher.compute(left,right,rectify.baseline);
@@ -83,6 +61,13 @@ int main(int argc, char** argv) try {
     auto begin=ros::SteadyTime::now();
     uint64_t previous=0;
     int count=0;
+    cv::Mat gray;
+    sensor_msgs::Image msg;
+    msg.header.frame_id="komatachi_front_optical";
+    msg.encoding="16UC1";
+    msg.width=232; msg.height=200; msg.step=464;
+    msg.is_bigendian=false;
+    msg.data.resize(msg.step*msg.height);
     while (ros::ok() && (ros::SteadyTime::now()-begin).toSec()<20) {
         std::unique_ptr<GstSample,decltype(&gst_sample_unref)> sample(
             gst_app_sink_try_pull_sample(GST_APP_SINK(src.sink),2*GST_SECOND),gst_sample_unref);
@@ -99,21 +84,22 @@ int main(int argc, char** argv) try {
         const double stamp=ros::WallTime::now().toSec()+correction()-age;
         const auto n=gst_buffer_get_size(b);
         if (n<4 || n>1048576) continue;
-        std::vector<uint8_t> jpeg(n);
-        if (gst_buffer_extract(b,0,jpeg.data(),n)!=n) continue;
-        rectify.apply(cv::imdecode(jpeg,cv::IMREAD_GRAYSCALE),left,right);
-        auto z=matcher.compute(left,right,rectify.baseline);
-        if (count==30 || count==150 || count==300) {
-            std::ofstream out("pair-"+std::to_string(count)+".jpg",std::ios::binary);
-            out.write(reinterpret_cast<const char*>(jpeg.data()),n);
-        }
-        sensor_msgs::Image msg;
-        msg.header.frame_id="komatachi_front_optical";
+        GstMapInfo info{};
+        if (!gst_buffer_map(b,&info,GST_MAP_READ)) continue;
+        auto unmap=[b](GstMapInfo* m){ gst_buffer_unmap(b,m); };
+        std::unique_ptr<GstMapInfo,decltype(unmap)> view(&info,unmap);
+        if (info.size!=n) continue;
+        cv::Mat jpeg(1,int(n),CV_8U,info.data);
+        if (cv::imdecode(jpeg,cv::IMREAD_GRAYSCALE,&gray).empty()) continue;
+        view.reset();
+        sample.reset();
+        rectify.apply(gray,left,right);
+        const auto& z=matcher.compute(left,right,rectify.baseline);
+        const double currentAge=ros::WallTime::now().toSec()+correction()-stamp;
+        if (!(currentAge>=-.005 && currentAge<=.15)) continue;
         msg.header.stamp=ros::Time(stamp);
-        msg.encoding="16UC1";
-        msg.width=z.cols; msg.height=z.rows; msg.step=z.cols*2;
-        msg.is_bigendian=false;
-        msg.data.assign(z.data,z.data+z.total()*2);
+        CV_Assert(z.isContinuous() && z.total()*z.elemSize()==msg.data.size());
+        std::copy_n(z.data,msg.data.size(),msg.data.data());
         pub.publish(msg);
         ++count;
     }

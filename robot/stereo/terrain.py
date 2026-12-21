@@ -7,12 +7,17 @@ import time
 import numpy as np
 
 
-def packet(msg, now):
+def validate(msg, now):
     if (msg.encoding != '16UC1' or msg.is_bigendian or msg.width != 232 or
             msg.height != 200 or msg.step != 464 or len(msg.data) != 92800 or
             msg.header.frame_id != 'komatachi_front_optical' or
             not -.005 <= now-msg.header.stamp.to_sec() <= .20):
         raise ValueError('bad or stale depth')
+
+
+def packet(msg, now):
+    """Reference projection for offline comparisons."""
+    validate(msg, now)
     d = np.frombuffer(msg.data, '<u2').reshape(200, 232)
     v, u = np.nonzero(d)
     if not len(v) or d.max() > 1000 or d[v, u].min() < 200:
@@ -38,18 +43,20 @@ def main():
         if stamp <= previous[0]:
             return
         try:
-            payload = packet(msg, time.time())
+            validate(msg, time.time())
         except ValueError:
             return
         previous[0] = stamp
         try:
-            worker.stdin.write(payload)
+            worker.stdin.write(msg.data)
             worker.stdin.flush()
             grid = worker.stdout.read(6400)
             if len(grid) != 6400:
                 raise IOError("short grid")
         except IOError:
             rospy.signal_shutdown("map worker failed")
+            return
+        if grid.count(b'\x00') == len(grid):
             return
         if not -.005 <= time.time()-msg.header.stamp.to_sec() <= .20:
             return
