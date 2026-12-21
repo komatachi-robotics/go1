@@ -19,8 +19,10 @@ output{display:block;font-weight:600;margin-top:16px}input,canvas{max-width:100%
 <section><h2>Read the lights</h2>
 <p>Watch for several seconds. Tap each lamp to cycle through off, steady and flashing in LED1 to LED4 order.</p>
 <div id="lamps"></div><output id="manual"></output></section>
-<section><h2>Check a recording</h2>
-<p>Choose a fixed, close view lasting at least seven seconds. Mark the four lamp centers in order, including unlit lamps. The clip stays on this device.</p>
+<section><h2>Check the battery lights</h2>
+<p>Use a steady view from a safe distance. Record eight seconds here or open an existing clip of at least seven seconds. Mark the four lamp centers in order, including unlit lamps. The clip stays on this device.</p>
+<p><button id="record">Record 8 seconds</button> <button id="cancel" disabled>Cancel</button></p>
+<video id="preview" muted playsinline hidden style="max-width:100%"></video>
 <input type="file" id="clip" accept="video/*">
 <video hidden muted playsinline></video><canvas width="0" height="0"></canvas>
 <button disabled id="run">Read clip</button> <button disabled id="reset">Clear marks</button>
@@ -60,7 +62,7 @@ function classify(frames) {
 </script>
 <script>
 const get=id=>document.getElementById(id)
-const lamps=get('lamps'), video=document.querySelector('video'), canvas=document.querySelector('canvas')
+const lamps=get('lamps'), video=document.querySelector('video:not(#preview)'), canvas=document.querySelector('canvas')
 const ctx=canvas.getContext('2d',{willReadFrequently:true})
 const clip=get('clip'), run=get('run'), reset=get('reset'), result=get('result')
 const names={'0':'Off','1':'Steady',F:'Flashing'}
@@ -111,15 +113,70 @@ function clearMarks() {
   draw(true)
 }
 reset.onclick=clearMarks
-clip.onchange=()=>{
+function loadClip(file){
   stop('Loading clip…')
   reset.disabled=true
   canvas.width=0
   points=[]
   if(url) URL.revokeObjectURL(url)
-  if(!clip.files.length) return stop('No recording selected')
-  url=URL.createObjectURL(clip.files[0])
+  if(!file) return stop('No recording selected')
+  url=URL.createObjectURL(file)
   video.src=url
+}
+clip.onchange=()=>loadClip(clip.files[0])
+const record=get('record'),cancel=get('cancel'),preview=get('preview')
+let session
+function closeCamera(save=false) {
+  const s=session
+  if(!s) return
+  session=null
+  clearTimeout(s.timer)
+  if(s.recorder && s.recorder.state!=='inactive') s.recorder.stop()
+  if(s.stream) s.stream.getTracks().forEach(track=>track.stop())
+  preview.srcObject=null
+  preview.hidden=true
+  s.save=save
+  cancel.disabled=true
+  record.disabled=clip.disabled=false
+  if(!save) result.textContent='Unknown · recording cancelled'
+}
+cancel.onclick=()=>closeCamera()
+window.addEventListener('pagehide',()=>closeCamera())
+document.addEventListener('visibilitychange',()=>{if(document.hidden) closeCamera()})
+record.onclick=async()=>{
+  if(session) return
+  if(!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder)
+    return stop('Camera unavailable · choose an existing clip')
+  stop('Waiting for camera permission…')
+  record.disabled=clip.disabled=reset.disabled=true
+  cancel.disabled=false
+  canvas.width=0
+  points=[]
+  const s=session={parts:[]}
+  try {
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false})
+    if(session!==s) return stream.getTracks().forEach(track=>track.stop())
+    s.stream=stream
+    preview.srcObject=stream
+    preview.hidden=false
+    await preview.play()
+    if(session!==s) return
+    const recorder=s.recorder=new MediaRecorder(stream)
+    recorder.ondataavailable=e=>{if(e.data.size) s.parts.push(e.data)}
+    recorder.onerror=()=>{if(session===s) closeCamera()}
+    recorder.onstop=()=>{
+      if(session===s) closeCamera()
+      if(s.save && !session) loadClip(s.parts.length ? new Blob(s.parts,{type:recorder.mimeType}) : null)
+    }
+    recorder.start()
+    result.textContent='Recording locally · keep all four lamps visible'
+    s.timer=setTimeout(()=>{if(session===s) closeCamera(true)},8000)
+  } catch {
+    if(session===s){
+      closeCamera()
+      result.textContent='Camera unavailable · choose an existing clip'
+    }
+  }
 }
 video.onerror=()=>stop('Unknown · unreadable clip')
 video.onloadeddata=()=>{
@@ -135,7 +192,7 @@ canvas.onclick=e=>{
   const y=Math.round((e.clientY-r.top)*canvas.height/r.height)
   if(Math.min(x,y,canvas.width-x,canvas.height-y)<10 ||
       points.some(([a,b])=>Math.hypot(x-a,y-b)<18)){
-    result.textContent='Choose a closer view with separated lamps away from the border'
+    result.textContent='Use zoom or a different clip with separated lamps away from the border'
     return
   }
   points.push([x,y])

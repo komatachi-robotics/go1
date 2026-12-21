@@ -114,3 +114,46 @@ to the known board. Both replies arrived and the observer counted two
 IPv4 packets from the board among 13,710 IPv4 packets total. Zero UDP
 packets came from either state port. The board was reachable during
 this test. No controller request or power command was sent.
+
+## Direct display without the vendor applications
+
+Run `make go1-battery` with the trusted Pi SSH alias or set
+`GO1_TRANSPORT="$HOME/go1/tools"` for this operator's wrapper directory.
+The reader runs for 20 seconds by default. GO1_SECONDS accepts 1–300.
+It reads the Linux packet socket and parses the compressed feedback
+directly. It never binds a controller UDP endpoint, sends an SDK request,
+or loads Unitree libraries. The systemd transient unit limits address
+families and blocks network send calls. Only aggregate counts and decoded
+battery observations leave the observer.
+
+The live display requires three advancing LowState ticks, plausible
+six-cell values and receipt within 750 ms. It reports null and exits
+nonzero if fresh data is absent at completion. A real 0% remains valid.
+The counter check cannot authenticate telemetry, distinguish an entire
+replayed stream or prove the BMS refreshed its own samples. Do not feed
+these records into the independent monitor or shutdown automation.
+
+During the post-restore test a 35-second all-protocol observation on the
+Pi saw 32,482 frames. Only two frames came from the board's observed
+Ethernet address, both replies to ordinary ICMP echo requests. There
+were no UDP packets beginning with the expected state header on any
+port. The separate Pi UART driver reported zero RX bytes. These checks
+are limited to what reached the Pi. The installed SDK's BmsCmd contains
+an off field and reserved bytes. Its UDP interface retrieves charge
+inside state feedback. No battery-only read was found there.
+
+For a synthetic check, run the following from the trusted robot/health
+directory on an isolated Linux test computer. The child must use its
+own network namespace containing only loopback. The command needs
+permission to create that private namespace. It sends synthetic feedback
+only to its own loopback and never calls the motion protocol.
+
+```sh
+sudo systemd-run --quiet --wait --pipe -p "User=$(id -un)" -p "WorkingDirectory=$PWD" \
+  -p PrivateNetwork=yes -p "AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN" \
+  -p "CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN" -p NoNewPrivileges=yes \
+  -p RuntimeMaxSec=10 /usr/bin/python3 -EsB lowstate_drill.py "$(readlink /proc/self/ns/net)"
+```
+
+On the Pi all 25 synthetic packets were decoded. The display changed
+from unknown to 23% and back to unknown after feedback stopped.

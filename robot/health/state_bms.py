@@ -36,15 +36,52 @@ def observe(ip):
                 sum_mv=sum(cells) if valid else None)
 
 
-def listen(seconds=20):
+class LivePack:
+    """Display only after three advancing LowState ticks. Never publish to a power gate."""
+    def __init__(self):
+        self.last = None
+        self.count = 0
+
+    def accept(self, ip, row, now):
+        if row is None or row['source']!='LowState':
+            return
+        if not row.get('sum_mv'):
+            self.last = None
+            self.count = 0
+            return
+        tick = struct.unpack_from('<I',ip,28+755)[0]
+        if self.last:
+            previous,stamp,_ = self.last
+            delta = (tick-previous) % (1<<32)
+            if delta==0:
+                return
+            if delta>=1<<31 or not 0 <= now-stamp <= .75:
+                self.count = 0
+        self.last = tick,now,row
+        self.count += 1
+
+    def display(self,now):
+        if self.count<3 or not 0 <= now-self.last[1] <= .75:
+            return dict(battery_pct=None,source='LowState',diagnostic_only=True)
+        tick,stamp,row = self.last
+        return dict(row,battery_pct=row['soc'],tick=tick,age_ms=round((now-stamp)*1000,1),
+                    diagnostic_only=True)
+
+
+def listen(seconds=20,live=False):
     # No bind to any UDP port. Do not compete for or divert controller traffic.
     counts = {}
     ipv4 = board = state_ports = 0
     last = {}
-    start = time.monotonic()
+    pack = LivePack()
+    start = next_output = time.monotonic()
     with socket.socket(socket.AF_PACKET,socket.SOCK_DGRAM,socket.htons(0x0800)) as rx:
         rx.settimeout(.25)
         while time.monotonic()-start < seconds:
+            now = time.monotonic()
+            if live and now>=next_output:
+                print(json.dumps(pack.display(now)),flush=True)
+                next_output = now+.5
             try:
                 ip = rx.recv(1116)
             except socket.timeout:
@@ -59,6 +96,7 @@ def listen(seconds=20):
             row = observe(ip)
             if row is None:
                 continue
+            pack.accept(ip,row,time.monotonic())
             key = row['source']
             counts[key] = counts.get(key,0)+1
             last[key] = (time.monotonic(),row)
@@ -67,9 +105,19 @@ def listen(seconds=20):
     for key,(stamp,row) in last.items():
         if 0 <= now-stamp <= 2:
             recent[key] = dict(row,age_s=round(now-stamp,3))
+    if live:
+        return dict(pack.display(now),packets=counts,board_ipv4=board,seconds=round(now-start,2))
     return dict(seconds=round(now-start,2),packets=counts,recent=recent,
                 ipv4=ipv4,board_ipv4=board,state_port_udp=state_ports,diagnostic_only=True)
 
 
 if __name__ == '__main__':
-    print(json.dumps(listen(),sort_keys=True))
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--live',action='store_true')
+    parser.add_argument('--seconds',type=int,default=20,choices=range(1,301),metavar='1..300')
+    args = parser.parse_args()
+    result = listen(args.seconds,args.live)
+    print(json.dumps(result,sort_keys=True))
+    if args.live and result['battery_pct'] is None:
+        raise SystemExit(1)

@@ -32,3 +32,6 @@ go1-watchdog:
 .PHONY: go1-watchdog-install
 go1-watchdog-install:
 	bash robot/health/watch_install.sh persist
+.PHONY: go1-battery
+go1-battery:
+	bash robot/health/read_pack.sh

@@ -302,3 +302,16 @@ the external reader, health sampler and power watchdog with synthetic
 23% readings followed by silence. It verifies the block remains in
 place during low charge and after loss of telemetry. The watchdog
 still reads the host's real supply alarm if present.
+
+## Battery fallback without Unitree applications
+
+See [direct packet display](../../docs/go1-battery-path.md#direct-display-without-the-vendor-applications)
+for `make go1-battery`. It only observes existing feedback.
+
+The offline [indicator page](indicator.html) can also capture eight seconds
+from a browser camera after an explicit click and permission. It requests
+no microphone and keeps the recording in memory. Cancellation or hiding
+the page stops capture. If the browser disallows camera access, use a
+saved clip. Use this only when all four lamps are already visible from
+a safe distance. Select them in LED1–LED4 order. The result is a visual
+range estimate only. No value is sent to the Pi.

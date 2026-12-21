@@ -51,3 +51,28 @@ class StateBMS(unittest.TestCase):
         for flag in (1, 0xf0, 0xff):
             data[30] = flag
             self.assertIsNone(observe(data))
+
+    def test_live_tick_wrap_and_expiry(self):
+        from state_bms import LivePack
+        pack = LivePack()
+        ip = packet(soc=0)
+        for t,tick in enumerate([0xfffffffe,0xffffffff,0]):
+            struct.pack_into('<I',ip,28+755,tick)
+            pack.accept(ip,observe(ip),t*.1)
+            self.assertEqual(pack.display(t*.1)['battery_pct'],0 if t==2 else None)
+        pack.accept(ip,observe(ip),.8)
+        self.assertIsNone(pack.display(1)['battery_pct'])
+        struct.pack_into('<I',ip,28+755,4)
+        pack.accept(ip,observe(ip),1.1)
+        self.assertIsNone(pack.display(1.1)['battery_pct'])
+
+    def test_live_bad_cells_and_tick_reset(self):
+        from state_bms import LivePack
+        pack = LivePack()
+        ip = packet()
+        for i,tick in enumerate([4,5,6,1,2,3,4]):
+            struct.pack_into('<I',ip,28+755,tick)
+            if i==6:
+                ip[28+729] = 0
+            pack.accept(ip,observe(ip),i*.1)
+            self.assertEqual(pack.display(i*.1)['battery_pct'],47 if i in (2,5) else None)
