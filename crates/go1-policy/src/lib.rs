@@ -73,39 +73,51 @@ fn dot(w: &[u16], x: &[f32]) -> f32 {
     }
 }
 
-/// 16 weights per round: two 8-lane half loads, four FCVTL widenings (ARMv8.0), four fused multiply-adds.
+/// Keep the same reduction order within each row. Processing rows together
+/// shares activation loads without changing the fused multiply-add sequence.
 #[cfg(target_arch = "aarch64")]
 #[inline]
 unsafe fn dot_neon(w: &[u16], x: &[f32]) -> f32 {
+    dot_rows::<1>(w, x)[0]
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn dot_rows<const ROWS: usize>(w: &[u16], x: &[f32]) -> [f32; ROWS] {
     use core::arch::aarch64::*;
     use core::arch::asm;
-    let n = w.len();
-    let blocks = n / 16;
-    let (wp, xp) = (w.as_ptr(), x.as_ptr());
-    let mut acc = [vdupq_n_f32(0.0); 4];
-    for k in 0..blocks {
-        let (h0, h1) = (vld1q_u16(wp.add(k * 16)), vld1q_u16(wp.add(k * 16 + 8)));
-        let (a0, a1, a2, a3): (float32x4_t, float32x4_t, float32x4_t, float32x4_t);
-        asm!(
-            "fcvtl {a0:v}.4s, {h0:v}.4h",
-            "fcvtl2 {a1:v}.4s, {h0:v}.8h",
-            "fcvtl {a2:v}.4s, {h1:v}.4h",
-            "fcvtl2 {a3:v}.4s, {h1:v}.8h",
-            h0 = in(vreg) h0, h1 = in(vreg) h1,
-            a0 = out(vreg) a0, a1 = out(vreg) a1, a2 = out(vreg) a2, a3 = out(vreg) a3,
-            options(pure, nomem, nostack),
-        );
-        let xb = xp.add(k * 16);
-        acc[0] = vfmaq_f32(acc[0], a0, vld1q_f32(xb));
-        acc[1] = vfmaq_f32(acc[1], a1, vld1q_f32(xb.add(4)));
-        acc[2] = vfmaq_f32(acc[2], a2, vld1q_f32(xb.add(8)));
-        acc[3] = vfmaq_f32(acc[3], a3, vld1q_f32(xb.add(12)));
+    let n = x.len();
+    assert_eq!(w.len(), ROWS * n);
+    let mut acc = [[vdupq_n_f32(0.0); 4]; ROWS];
+    for k in 0..n / 16 {
+        let xb = x.as_ptr().add(k * 16);
+        let chunk = [vld1q_f32(xb), vld1q_f32(xb.add(4)), vld1q_f32(xb.add(8)), vld1q_f32(xb.add(12))];
+        for row in 0..ROWS {
+            let wp = w.as_ptr().add(row * n + k * 16);
+            let (h0, h1) = (vld1q_u16(wp), vld1q_u16(wp.add(8)));
+            let (a0, a1, a2, a3): (float32x4_t, float32x4_t, float32x4_t, float32x4_t);
+            asm!(
+                "fcvtl {a0:v}.4s, {h0:v}.4h",
+                "fcvtl2 {a1:v}.4s, {h0:v}.8h",
+                "fcvtl {a2:v}.4s, {h1:v}.4h",
+                "fcvtl2 {a3:v}.4s, {h1:v}.8h",
+                h0 = in(vreg) h0, h1 = in(vreg) h1,
+                a0 = out(vreg) a0, a1 = out(vreg) a1, a2 = out(vreg) a2, a3 = out(vreg) a3,
+                options(pure, nomem, nostack),
+            );
+            let a = &mut acc[row];
+            a[0] = vfmaq_f32(a[0], a0, chunk[0]);
+            a[1] = vfmaq_f32(a[1], a1, chunk[1]);
+            a[2] = vfmaq_f32(a[2], a2, chunk[2]);
+            a[3] = vfmaq_f32(a[3], a3, chunk[3]);
+        }
     }
-    let mut t = vaddvq_f32(vaddq_f32(vaddq_f32(acc[0], acc[1]), vaddq_f32(acc[2], acc[3])));
-    for i in blocks * 16..n {
-        t += h2f(w[i]) * x[i];
-    }
-    t
+    std::array::from_fn(|r| {
+        let a = acc[r];
+        let mut t = vaddvq_f32(vaddq_f32(vaddq_f32(a[0], a[1]), vaddq_f32(a[2], a[3])));
+        for i in n / 16 * 16..n { t += h2f(w[r*n+i]) * x[i]; }
+        t
+    })
 }
 
 impl Mlp {
@@ -114,23 +126,28 @@ impl Mlp {
 
     /// x -> out, using two scratch buffers. ELU after every layer but the last.
     pub fn forward(&self, x: &[f32], out: &mut [f32], a: &mut Vec<f32>, b: &mut Vec<f32>) {
-        debug_assert_eq!(x.len(), self.input());
+        assert_eq!(x.len(), self.input());
         let n = self.layers.len();
         for (i, (o, inp, w, bias)) in self.layers.iter().enumerate() {
             let src: &[f32] = if i == 0 { x } else { &a[..*inp] };
             b.clear();
-            for r in 0..*o {
-                let mut v = dot(&w[r * inp..(r + 1) * inp], src) + bias[r];
-                if i + 1 < n && v < 0.0 {
-                    v = v.exp_m1();
-                }
-                b.push(v);
+            let activate = |v: f32| if i + 1 < n && v < 0.0 { v.exp_m1() } else { v };
+            #[cfg(target_arch = "aarch64")]
+            for (r, rows) in w.chunks_exact(4 * inp).enumerate() {
+                // SAFETY: four complete rows. dot_rows also checks the input length.
+                let group = unsafe { dot_rows::<4>(rows, src) };
+                for j in 0..4 { b.push(activate(group[j] + bias[4*r+j])); }
+            }
+            for r in b.len()..*o {
+                b.push(activate(dot(&w[r * inp..(r + 1) * inp], src) + bias[r]));
             }
             std::mem::swap(a, b);
         }
         out.copy_from_slice(&a[..out.len()]);
     }
 }
+
+pub const MAX_MODEL_BYTES: usize = 32 * 1024 * 1024;
 
 /// Reads the flat file written by tools/export_wtw.py: adaptation module, then body.
 pub fn load(bytes: &[u8]) -> Result<(Mlp, Mlp), String> {
@@ -145,22 +162,33 @@ pub fn load(bytes: &[u8]) -> Result<(Mlp, Mlp), String> {
     }
     p += 4;
     let count = u32_at(&mut p)? as usize;
+    if !(2..=32).contains(&count) || bytes.len() > MAX_MODEL_BYTES {
+        return Err("unsupported model size".into());
+    }
     let mut layers = Vec::with_capacity(count);
     for _ in 0..count {
         let (o, i) = (u32_at(&mut p)? as usize, u32_at(&mut p)? as usize);
-        let mut f = |n: usize| -> Result<Vec<f32>, String> {
-            let raw = bytes.get(p..p + n * 4).ok_or("weight file too short")?;
-            p += n * 4;
-            Ok(raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
-        };
-        let w = f(o * i)?;
-        let b = f(o)?;
-        if w.iter().chain(&b).any(|v| !v.is_finite()) {
-            return Err("weight file has non-finite values".into());
+        if !(1..=4096).contains(&o) || !(1..=4096).contains(&i) {
+            return Err("unsupported layer dimensions".into());
         }
-        layers.push((o, i, w.iter().map(|&v| f2h(v)).collect(), b));
+        let raw = bytes.get(p..p + o * (i + 1) * 4).ok_or("weight file too short")?;
+        p += raw.len();
+        let mut values = raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()));
+        // Convert directly into the final buffer, avoiding an extra full f32 matrix.
+        let mut w = Vec::with_capacity(o * i);
+        for v in values.by_ref().take(o * i) {
+            if !v.is_finite() || v.abs() >= 65504.0 {
+                return Err("weight outside supported half precision range".into());
+            }
+            w.push(f2h(v));
+        }
+        let bias: Vec<_> = values.collect();
+        if bias.iter().any(|v| !v.is_finite()) { return Err("invalid bias".into()); }
+        layers.push((o, i, w, bias));
     }
-    let split = layers.iter().position(|l| l.1 == HIST_LEN + 2).ok_or("no body layer with 2102 inputs")?;
+    if p != bytes.len() { return Err("unexpected trailing data".into()); }
+    let split = layers.iter().position(|l| l.1 == HIST_LEN + 2).filter(|&i| i > 0)
+        .ok_or("missing adaptation or body layers")?;
     let body = Mlp { layers: layers.split_off(split) };
     let adapt = Mlp { layers };
     for w in adapt.layers.windows(2).chain(body.layers.windows(2)) {
@@ -291,11 +319,12 @@ pub struct Controller {
 
 impl Controller {
     pub fn new(adapt: Mlp, body: Mlp) -> Self {
+        let width = adapt.layers.iter().chain(&body.layers).map(|l| l.0).max().unwrap();
         Controller {
             adapt, body, cmd: Command::default(),
             hist: vec![0.0; HIST_LEN], input: vec![0.0; HIST_LEN + 2],
             actions: [0.0; 12], last_actions: [0.0; 12], gait_index: 0.0, clock: [0.0; 4],
-            s1: Vec::with_capacity(512), s2: Vec::with_capacity(512),
+            s1: Vec::with_capacity(width), s2: Vec::with_capacity(width),
         }
     }
 
@@ -329,24 +358,30 @@ impl Controller {
         self.adapt.forward(hist, &mut lat, &mut self.s1, &mut self.s2);
         self.input[..HIST_LEN].copy_from_slice(hist);
         self.input[HIST_LEN..].copy_from_slice(&lat);
-        let input = std::mem::take(&mut self.input);
-        self.body.forward(&input, &mut act, &mut self.s1, &mut self.s2);
-        self.input = input;
+        self.body.forward(&self.input, &mut act, &mut self.s1, &mut self.s2);
         (lat, act)
     }
 
     /// One 50 Hz step: returns joint position targets in robot order (use with KP, KD).
     pub fn step(&mut self, s: &Sensors) -> [f32; 12] {
+        self.try_step(s).expect("invalid policy input or output")
+    }
+
+    /// The control loops latch a stop on failure. Never replace a failed
+    /// inference with nominal joint targets.
+    pub fn try_step(&mut self, s: &Sensors) -> Option<[f32; 12]> {
         let o = self.observation(s);
+        if !o.iter().all(|v| v.is_finite()) { return None; }
         self.hist.copy_within(OBS.., 0);
         self.hist[HIST_LEN - OBS..].copy_from_slice(&o);
         let hist = std::mem::take(&mut self.hist);
-        let (_, raw) = self.infer(&hist);
+        let (latent, raw) = self.infer(&hist);
         self.hist = hist;
+        if !latent.iter().chain(&raw).all(|v| v.is_finite()) { return None; }
         self.last_actions = self.actions;
         let mut q = DEFAULT_Q;
         for i in 0..12 {
-            let a = if raw[i].is_finite() { raw[i].clamp(-CLIP_ACTIONS, CLIP_ACTIONS) } else { 0.0 };
+            let a = raw[i].clamp(-CLIP_ACTIONS, CLIP_ACTIONS);
             self.actions[i] = a;
             let scale = if i % 3 == 0 { ACTION_SCALE * HIP_SCALE } else { ACTION_SCALE };
             q[MAP[i]] += a * scale;
@@ -357,7 +392,7 @@ impl Controller {
         let g = self.gait_index;
         let feet = [g + ph + off + bd, g + off, g + bd, g + ph];
         for k in 0..4 { self.clock[k] = (std::f32::consts::TAU * feet[k]).sin(); }
-        q
+        Some(q)
     }
 }
 
@@ -451,6 +486,44 @@ mod tests {
             }
             println!("{gait:?}: {clamped} of 2400 open-loop targets clamped by go1-core");
         }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn grouped_rows_match_single_rows_bit_for_bit() {
+        for n in [1, 15, 16, 17, 128, 256, 512, HIST_LEN, HIST_LEN + 2] {
+            let w: Vec<_> = (0..4*n).map(|i| f2h((i as f32 * 0.123).sin())).collect();
+            let x: Vec<_> = (0..n).map(|i| (i as f32 * 0.83).cos()).collect();
+            let grouped = unsafe { dot_rows::<4>(&w, &x) };
+            for (row, got) in w.chunks_exact(n).zip(grouped) {
+                assert_eq!(got.to_bits(), dot(row, &x).to_bits(), "width {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_unbounded_dimensions_and_invalid_weights() {
+        let model = include_bytes!("../../../models/wtw.bin");
+        for (offset, bits) in [(4, u32::MAX), (8, 0), (12, u32::MAX),
+                               (16, f32::NAN.to_bits()), (16, 70000f32.to_bits())] {
+            let mut bad = model.to_vec();
+            bad[offset..offset+4].copy_from_slice(&bits.to_le_bytes());
+            assert!(load(&bad).is_err());
+        }
+        let mut bad = model.to_vec();
+        bad.push(0);
+        assert!(load(&bad).is_err());
+    }
+
+    #[test]
+    fn rejects_nonfinite_actions_and_inputs() {
+        let mut c = controller();
+        let mut s = Sensors { quat: [1., 0., 0., 0.], q: DEFAULT_Q, dq: [0.; 12] };
+        s.dq[3] = f32::NAN;
+        assert!(c.try_step(&s).is_none());
+        s.dq[3] = 0.;
+        c.body.layers.last_mut().unwrap().3[4] = f32::INFINITY;
+        assert!(c.try_step(&s).is_none());
     }
 
     #[test]

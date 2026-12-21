@@ -215,6 +215,7 @@ class PolicyTests(unittest.TestCase):
                    GO1_POLICY="models/wtw.bin", GO1_POLICY_LISTEN=endpoint(self.addr))
         proc = subprocess.Popen([BIN/"go1-policy", "serve"], env=env, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
+        self.policy_proc = proc
         self.addCleanup(proc.wait, timeout=2)
         self.addCleanup(proc.terminate)
         self.core.settimeout(4)
@@ -238,6 +239,7 @@ class PolicyTests(unittest.TestCase):
             self.tick += 1
             state = bytearray(208)
             struct.pack_into("<4sIBBBxf", state, 0, b"G1LS", self.tick, 0, 0, 90, 1.)
+            struct.pack_into("<f", state, 52+8, -2.72)
             self.core.sendto(state, self.policy)
             for sock in select.select([self.core, self.api], [], [], .005)[0]:
                 data = sock.recv(512)
@@ -257,6 +259,33 @@ class PolicyTests(unittest.TestCase):
         self.pump(.08)
         self.assertEqual(self.phase, 5)
         self.assertEqual(self.targets, count)
+
+    def test_fault_between_good_samples(self):
+        state = bytearray(208)
+        struct.pack_into("<4sIBBBxf", state, 0, b"G1LS", self.tick+1, 3, 5, 90, 1.)
+        self.core.sendto(state, self.policy)
+        self.tick += 1
+        self.stopped()
+
+    def test_old_core_tick(self):
+        self.tick -= 5
+        self.stopped()
+
+    def test_no_catchup_after_missed_policy_deadline(self):
+        import signal
+        self.command(2, 1)
+        self.pump(.06)
+        self.assertGreater(self.targets, 0)
+        self.policy_proc.send_signal(signal.SIGSTOP)
+        try:
+            self.pump(.055)
+        finally:
+            self.policy_proc.send_signal(signal.SIGCONT)
+        self.stopped()
+
+    def test_delayed_core(self):
+        time.sleep(.09)
+        self.stopped()
 
     def test_walk_cannot_stand_up(self):
         self.command(2, 2)

@@ -32,7 +32,15 @@ dx, dy = x[b] - x[a], y[b] - y[a]
 dyaw = math.atan2(math.sin(yaw[b] - yaw[a]), math.cos(yaw[b] - yaw[a]))
 c, s = math.cos(yaw[a]), math.sin(yaw[a])
 fwd, side = c * dx + s * dy, -s * dx + c * dy
-fell = min(z[a:b + 1]) < 0.15
+peak_tilt = max(math.acos(max(-1., min(1., math.cos(r)*math.cos(p)))) for r, p in zip(f("roll"), f("pitch")))
+fell = min(z[a:b + 1]) < 0.15 or peak_tilt > .8
+commands = dict(arg.split("=", 1) for arg in sys.argv[3].split())
+stationary = all(float(commands.get(k, 0)) == 0 for k in ("vx", "vy", "yaw"))
+if stationary:
+    excursion = max(math.hypot(x[i]-x[a], y[i]-y[a]) for i in range(a, b+1))
+    print(f"hold excursion {excursion*1000:.1f} mm")
+    if excursion > .02:
+        sys.exit("static hold exceeded 20 mm simulation regression threshold")
 print(f"{sys.argv[3]:28s} forward {fwd/dt:+.2f} m/s  side {side/dt:+.2f} m/s  yaw {dyaw/dt:+.2f} rad/s  height {min(z[a:b+1]):.2f}-{max(z[a:b+1]):.2f} m  {'FELL' if fell else 'ok'}")
 sys.exit(int(fell))
 PYEOF

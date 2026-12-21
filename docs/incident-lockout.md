@@ -137,3 +137,48 @@ Set PY to the MuJoCo Python interpreter and MENAGERIE to the unitree_go1
 model directory. The fault tests use a fake board on loopback. The pose
 tests substitute the recorded joint angles into synthetic telemetry.
 None of these checks exercise the stock firmware or actual actuators.
+
+## Full-rate regression on the Mac
+
+The hardware lockout remains in force. The physical controller and current
+Pi startup configuration were unavailable. All results below are local.
+
+The policy now checks the simulation lock before loading the model. The
+loader bounds file and layer sizes and converts weights directly into half
+precision. ARM64 inference shares activation loads across four output rows
+while retaining the accumulation order within each row. A comparison with
+commit 6ef9a5e on 500 synthetic steps for each of four gaits produced
+24,000 bit-identical joint targets. This comparison covers inference given
+the same input history. The stance and stopping behavior changed separately.
+
+For the final paired benchmark, run each release binary's `bench` command
+ten times in alternating order. Each invocation warms up for 50 steps and
+times 1,000. The table shows medians across invocations. Peak resident
+memory comes from macOS `/usr/bin/time -l`.
+
+| Metric | 6ef9a5e | Updated |
+| --- | ---: | ---: |
+| Median step | 110 µs | 66 µs |
+| 99th percentile step | 178.5 µs | 90 µs |
+| Peak resident memory | 17,040 KiB | 12,272 KiB |
+
+Occasional scheduler stalls remain possible. An earlier development run
+included an 18.69 ms step. The policy rejects targets that miss the 20 ms
+cycle deadline. It also checks telemetry age before draining the socket
+and rejects invalid, replayed or faulted intermediate packets. A software
+watchdog cannot guarantee a timely response if the process is suspended.
+
+The simulation runner now defaults to zero velocity. It still stands and
+lies down in the simulator. Zero velocity holds a fixed stance. For a
+normal transition out of a moving gait, allow 0.6 seconds of active foot
+placement before blending to stance over 0.4 seconds. Fault stops bypass
+this sequence. Switching directly to a static pose caused a tilt fault at
+a 1 m/s request. A separate 100 Hz feedback experiment also triggered a
+tilt fault at a 2 m/s request. Both changes were rejected.
+
+With 500 Hz feedback and 50 Hz policy updates, all six final MuJoCo cases
+finished without a fault. The stationary excursion was 6.3 mm during the
+two-second measurement window. The 20 mm test threshold is a regression
+check for this scene. The 2 m/s request achieved 1.52 m/s forward with
+0.13 m/s lateral drift. The turning case also translated. Neither result
+is suitable for estimating real-world clearance or stopping distance.

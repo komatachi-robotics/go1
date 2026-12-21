@@ -20,7 +20,7 @@ class Lockout(unittest.TestCase):
     def test_commands_refused(self):
         target = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug"
         # Deliberately use only loopback, even if a future regression removes a guard.
-        env = dict(PATH=os.environ["PATH"], GO1_MCU="127.0.0.1:19801",
+        env = dict(PATH=os.environ["PATH"], GO1_POLICY="/nonexistent-model", GO1_MCU="127.0.0.1:19801",
                    GO1_CORE="127.0.0.1:19802", GO1_API="127.0.0.1:19803",
                    GO1_ROBOT="127.0.0.1:19804")
         for cmd in ["go1d", "go1-core", "go1-policy run", "go1-policy serve",

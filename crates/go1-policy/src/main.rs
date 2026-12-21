@@ -2,9 +2,9 @@
 //!
 //!   go1-policy bench
 //!   go1-policy serve        daemon for go1d: PolicyCmd packets in, PolicyStatus out (go1_proto::policy)
-//!   go1-policy run [vx=0.3] [vy=0] [yaw=0] [gait=trot|pronk|pace|bound] [freq=3] [foot=0.08] [height=0] [secs=5]
+//!   go1-policy run [vx=0] [vy=0] [yaw=0] [gait=trot|pronk|pace|bound] [freq=3] [foot=0.08] [height=0] [secs=5]
 //!
-//! Sequence: stand up from the measured pose (3 s), hold (1 s), policy (secs), policy at zero speed (1 s),
+//! Sequence: stand up from the measured pose (3 s), hold (1 s), policy (secs), blend to static stance and hold (1 s),
 //! back to the start pose (3 s). Any fault, stale state or tilt over 0.8 rad stops sending, and go1-core brakes.
 //! Env: GO1_CORE (default 192.168.123.161:8010), GO1_POLICY (default models/wtw.bin),
 //!      GO1_HEADING_HOLD (default 1: hold the commanded heading with the IMU; 0 = off),
@@ -17,11 +17,21 @@ use std::time::{Duration, Instant};
 
 const MAX_VX: f32 = 2.0;
 const MAX_VY: f32 = 0.6;
+// A moving robot needs active foot placement to shed momentum before
+// switching to a fixed stance. Fault and STOP paths bypass this transition.
+const DECEL: f32 = 0.6;
+const BLEND: f32 = 0.4;
 const MAX_SECS: f32 = 20.0;
 
 fn controller() -> Controller {
     let path = std::env::var("GO1_POLICY").unwrap_or_else(|_| "models/wtw.bin".into());
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| fail(&format!("cannot read {path}: {e}")));
+    use std::io::Read;
+    let file = std::fs::File::open(&path).unwrap_or_else(|e| fail(&format!("cannot open {path}: {e}")));
+    let max = go1_policy::MAX_MODEL_BYTES as u64;
+    let size = file.metadata().unwrap_or_else(|e| fail(&e.to_string())).len();
+    if size > max { fail("policy file exceeds size limit"); }
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(max + 1).read_to_end(&mut bytes).unwrap_or_else(|e| fail(&format!("cannot read {path}: {e}")));
     let (a, b) = load(&bytes).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
     Controller::new(a, b)
 }
@@ -41,7 +51,7 @@ fn bench() {
 }
 
 fn parse(args: &[String]) -> (Command, f32) {
-    let mut c = Command { vx: 0.3, ..Command::default() };
+    let mut c = Command::default();
     let mut secs = 5.0;
     for a in args {
         let (k, v) = a.split_once('=').unwrap_or_else(|| fail(&format!("option must be key=value: {a}")));
@@ -62,19 +72,59 @@ fn parse(args: &[String]) -> (Command, f32) {
     (c, secs)
 }
 
+const POLICY_PERIOD: Duration = Duration::from_millis(20);
+const STATE_DEADLINE: Duration = Duration::from_millis(60);
+
+/// Validate every sample before replacing the previous one. Even a single
+/// fault or a time reversal between two healthy packets must stop the run.
+fn checked_state(packet: &[u8], prev: Option<&CoreState>) -> Result<CoreState, &'static str> {
+    let st = CoreState::decode(packet).ok_or("malformed core state")?;
+    if st.fault != 0 || st.mode > 1 { return Err("core stopped or faulted"); }
+    if prev.is_some_and(|p| !(1..(1u32 << 31)).contains(&st.tick.wrapping_sub(p.tick))) {
+        return Err("repeated or reversed core tick");
+    }
+    let norm = st.quat.iter().map(|q| q*q).sum::<f32>();
+    if !(1..=100).contains(&st.soc) || !(0.95..=1.05).contains(&norm)
+        || !st.gyro.iter().chain(&st.accel).chain(&st.q).chain(&st.dq).chain(&st.tau).all(|v| v.is_finite())
+        || st.q.iter().all(|q| *q == 0.0) {
+        return Err("invalid core measurements");
+    }
+    if 1.0 - 2.0 * (st.quat[1].powi(2) + st.quat[2].powi(2)) / norm < 0.8f32.cos() {
+        return Err("excessive tilt");
+    }
+    Ok(st)
+}
+
+fn update_state(sock: &UdpSocket, last: &mut Option<CoreState>, at: &mut Instant) -> Result<(), &'static str> {
+    // Test elapsed time before draining. Buffered data cannot revive a stalled policy.
+    if last.is_some() && at.elapsed() > STATE_DEADLINE { return Err("core telemetry expired"); }
+    let mut packet = [0; 512];
+    for _ in 0..32 {
+        match sock.recv(&mut packet) {
+            Ok(n) => {
+                *last = Some(checked_state(&packet[..n], last.as_ref())?);
+                *at = Instant::now();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+            Err(_) => return Err("core receive failed"),
+        }
+    }
+    Err("core backlog exceeded limit")
+}
+
 fn run(args: &[String]) {
     let (cmd, secs) = parse(args);
-    let mut ctl = controller();
     let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
     go1_proto::lockout::simulation(&[&core]);
+    let mut ctl = controller();
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
     sock.connect(&core).expect("connect");
     sock.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
     let mut b = [0u8; 512];
     sock.send(&SUBSCRIBE_MAGIC).unwrap();
-    let first = sock.recv(&mut b).ok().and_then(|n| CoreState::decode(&b[..n]));
+    let first = sock.recv(&mut b).ok().and_then(|n| checked_state(&b[..n], None).ok());
     let Some(first) = first else { fail(&format!("no state from go1-core at {core}: not moving")) };
-    if first.fault != 0 { fail(&format!("go1-core has fault {}: not moving", first.fault)); }
+    if first.mode != 0 { fail("core is not passive"); }
     sock.set_nonblocking(true).unwrap();
     println!("command {cmd:?}, {secs} s");
 
@@ -85,10 +135,11 @@ fn run(args: &[String]) {
     let t_done = t_end + 3.0;
     let blend = |a: &[f32; 12], b: &[f32; 12], x: f32| { let s = x * x * (3.0 - 2.0 * x); std::array::from_fn(|i| a[i] + s * (b[i] - a[i])) };
 
-    let mut last = first;
+    let mut latest = Some(first);
     let mut last_rx = Instant::now();
     let (mut seq, mut worst_us, mut max_tilt) = (0u32, 0f64, 0f32);
     let mut q_end = DEFAULT_Q;
+    let stationary = cmd.vx == 0.0 && cmd.vy == 0.0 && cmd.yaw == 0.0;
     let t0 = Instant::now();
     let mut tick = 0u32;
     let mut stop = None;
@@ -98,41 +149,48 @@ fn run(args: &[String]) {
         let deadline = t0 + Duration::from_millis(20 * tick as u64);
         if let Some(d) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(d); }
         tick += 1;
-        while let Ok(n) = sock.recv(&mut b) {
-            if let Some(s) = CoreState::decode(&b[..n]) { last = s; last_rx = Instant::now(); }
+        if let Err(why) = update_state(&sock, &mut latest, &mut last_rx) {
+            stop = Some(why.to_owned());
+            break;
         }
+        let last = latest.unwrap();
         let t = t0.elapsed().as_secs_f32();
         let g = gravity(last.quat);
         let tilt = (-g[2]).clamp(-1.0, 1.0).acos();
         max_tilt = max_tilt.max(tilt);
-        if last.fault != 0 { stop = Some(format!("go1-core fault {}", last.fault)); break; }
-        if last_rx.elapsed() > Duration::from_millis(60) { stop = Some("state from go1-core is stale".into()); break; }
-        if !tilt.is_finite() || tilt > 0.8 { stop = Some(format!("tilt {tilt:.2} rad")); break; }
         if t >= t_done { break; }
 
         let started = Instant::now();
         let (q, kp, kd) = if t < t_up {
             (blend(&q0, &DEFAULT_Q, t / t_up), KP, KD)
-        } else if t < t_walk {
+        } else if t < t_walk || (stationary && t < t_end) {
             (DEFAULT_Q, KP, KD)
-        } else if t < t_end {
-            if t < t_walk + 0.03 { ctl.reset(); hold.reset(); }
-            let mut c = if t < t_settle { cmd } else { Command { gait: Gait::Trot, ..Command::default() } };
+        } else if t < t_settle + DECEL {
+            let mut c = if t < t_settle { cmd } else { Command::default() };
             if hold_on { c.yaw = hold.yaw_command(c.yaw, yaw(last.quat), DT); }
             ctl.cmd = c;
-            let q = ctl.step(&Sensors { quat: last.quat, q: last.q, dq: last.dq });
-            q_end = last.q;
+            let Some(q) = ctl.try_step(&Sensors { quat: last.quat, q: last.q, dq: last.dq }) else {
+                stop = Some("invalid policy input or action".into());
+                break;
+            };
+            q_end = q;
             (q, KP, KD)
+        } else if t < t_end {
+            (blend(&q_end, &DEFAULT_Q, ((t - t_settle - DECEL) / BLEND).clamp(0.0, 1.0)), KP, KD)
         } else {
-            (blend(&q_end, &q0, (t - t_end) / 3.0), KP, KD)
+            (blend(&DEFAULT_Q, &q0, (t - t_end) / 3.0), KP, KD)
         };
         worst_us = worst_us.max(started.elapsed().as_secs_f64() * 1e6);
+        if deadline.elapsed() >= POLICY_PERIOD {
+            stop = Some("missed policy deadline".into());
+            break;
+        }
         seq += 1;
         let mut tg = Targets { seq, ..Default::default() };
         for i in 0..12 { tg.joints[i] = JointTarget { q: q[i], dq: 0.0, tau: 0.0, kp, kd }; }
         let _ = sock.send(&tg.encode());
     }
-    println!("worst compute per step {worst_us:.0} us; max tilt {max_tilt:.2} rad; end mode {} fault {}", last.mode, last.fault);
+    println!("worst compute per step {worst_us:.0} us; max tilt {max_tilt:.2} rad; end mode {} fault {}", latest.unwrap().mode, latest.unwrap().fault);
     if let Some(why) = stop {
         let _ = sock.send(&STOP_MAGIC);
         fail(&format!("stopped at {:.1} s: {why}; go1-core brakes", t0.elapsed().as_secs_f32()));
@@ -162,14 +220,13 @@ impl Blend {
 
 fn serve() {
     use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
-    let mut ctl = controller();
     let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
     let listen = std::env::var("GO1_POLICY_LISTEN").unwrap_or_else(|_| "127.0.0.1:8011".into());
-    go1_proto::lockout::simulation(&[&core]);
+    go1_proto::lockout::simulation(&[&core, &listen]);
+    let mut ctl = controller();
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
     sock.connect(&core).expect("connect");
     sock.set_nonblocking(true).unwrap();
-    go1_proto::lockout::simulation(&[&listen]);
     let api = UdpSocket::bind(&listen).unwrap_or_else(|e| fail(&format!("bind {listen}: {e}")));
     api.set_nonblocking(true).unwrap();
     println!("go1-policy serve: commands on udp {listen}, go1-core at {core}");
@@ -182,7 +239,7 @@ fn serve() {
     let mut client = None;
     let mut phase = Phase::Passive;
     let mut blend: Option<Blend> = None;
-    let mut settle: Option<Instant> = None;
+    let mut slowing: Option<Instant> = None;
     let mut hold = HeadingHold::default();
     let (mut seq, mut tick, mut sub_tick) = (0u32, 0u64, 0u64);
     let t0 = Instant::now();
@@ -191,8 +248,10 @@ fn serve() {
         if let Some(d) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(d); }
         tick += 1;
         if tick >= sub_tick { let _ = sock.send(&SUBSCRIBE_MAGIC); sub_tick = tick + 50; } // keep go1-core streaming
-        while let Ok(n) = sock.recv(&mut b) {
-            if let Some(s) = CoreState::decode(&b[..n]) { last = Some(s); last_rx = Instant::now(); }
+        if let Err(why) = update_state(&sock, &mut last, &mut last_rx) {
+            if phase != Phase::Stopped { eprintln!("policy stopped: {why}"); }
+            phase = Phase::Stopped;
+            let _ = sock.send(&STOP_MAGIC);
         }
         // Never allow queued packets to conceal an expired command stream.
         if cmd_at.is_some_and(|t| t.elapsed() > CMD_STALE) { phase = Phase::Stopped; }
@@ -212,21 +271,11 @@ fn serve() {
             client = Some(from);
         }
         let Some(st) = last else { continue };
-        let action = cmd.action;
-        if st.fault != 0 || last_rx.elapsed() > Duration::from_millis(60) {
-            phase = Phase::Stopped;
-        }
-
-        // Safety while driving.
-        if !matches!(phase, Phase::Passive | Phase::Stopped) {
-            let g = gravity(st.quat);
-            let tilt = (-g[2]).clamp(-1.0, 1.0).acos();
-            let why = if st.fault != 0 { format!("go1-core fault {}", st.fault) }
-                else if last_rx.elapsed() > Duration::from_millis(60) { "state from go1-core is stale".into() }
-                else if !tilt.is_finite() || tilt > 0.8 { format!("tilt {tilt:.2} rad") } else { String::new() };
-            if !why.is_empty() { eprintln!("go1-policy: stopped: {why}; go1-core brakes"); phase = Phase::Stopped; }
-        }
-
+        let action = if cmd.action == Action::Walk && cmd.vx == 0.0 && cmd.vy == 0.0 && cmd.yaw == 0.0 {
+            Action::Stand
+        } else {
+            cmd.action
+        };
         // Transitions.
         let q_now = st.q;
         if action == Action::Passive && phase != Phase::Passive {
@@ -242,16 +291,18 @@ fn serve() {
                 let from = blend.as_ref().map_or(DEFAULT_Q, |b| b.at().0);
                 blend = Some(Blend::new(from, LIE_Q, 3.0)); phase = Phase::LyingDown;
             }
-            (Phase::Standing, Action::Walk) => { ctl.reset(); hold.reset(); settle = None; phase = Phase::Walking; }
-            (Phase::Walking, Action::Walk) => settle = None,
-            (Phase::Walking, a) => {
-                // Leave walking gently: 1 s of the policy at zero speed, then blend.
-                let since = *settle.get_or_insert_with(Instant::now);
-                if since.elapsed() >= Duration::from_secs(1) {
-                    settle = None;
-                    match a {
-                        Action::LieDown => { blend = Some(Blend::new(q_now, LIE_Q, 3.0)); phase = Phase::LyingDown; }
-                        _ => { blend = Some(Blend::new(q_now, DEFAULT_Q, 0.5)); phase = Phase::StandingUp; }
+            (Phase::Standing, Action::Walk) => { ctl.reset(); hold.reset(); phase = Phase::Walking; }
+            (Phase::Walking, Action::Walk) => slowing = None,
+            (Phase::Walking, Action::Stand | Action::LieDown) => {
+                let started = slowing.get_or_insert_with(Instant::now);
+                if started.elapsed().as_secs_f32() >= DECEL {
+                    slowing = None;
+                    if action == Action::LieDown {
+                        blend = Some(Blend::new(q_now, LIE_Q, 3.0));
+                        phase = Phase::LyingDown;
+                    } else {
+                        blend = Some(Blend::new(q_now, DEFAULT_Q, BLEND));
+                        phase = Phase::StandingUp;
                     }
                 }
             }
@@ -267,23 +318,30 @@ fn serve() {
             }
             Phase::Standing => Some(DEFAULT_Q),
             Phase::Walking => {
-                let mut c = if settle.is_none() {
-                    Command {
-                        vx: cmd.vx.clamp(-MAX_VX, MAX_VX), vy: cmd.vy.clamp(-MAX_VY, MAX_VY), yaw: cmd.yaw.clamp(-MAX_YAW, MAX_YAW),
-                        freq: if cmd.freq == 0.0 { 3.0 } else { cmd.freq.clamp(2.0, 4.0) },
-                        foot_swing: if cmd.foot == 0.0 { 0.08 } else { cmd.foot.clamp(0.03, 0.35) },
-                        height: cmd.height.clamp(-0.3, 0.3),
-                        gait: Gait::parse(GAIT_NAMES[cmd.gait as usize % 4]).unwrap(),
-                        ..Command::default()
-                    }
-                } else { Command::default() };
+                let mut c = Command {
+                    vx: cmd.vx.clamp(-MAX_VX, MAX_VX), vy: cmd.vy.clamp(-MAX_VY, MAX_VY), yaw: cmd.yaw.clamp(-MAX_YAW, MAX_YAW),
+                    freq: if cmd.freq == 0.0 { 3.0 } else { cmd.freq.clamp(2.0, 4.0) },
+                    foot_swing: if cmd.foot == 0.0 { 0.08 } else { cmd.foot.clamp(0.03, 0.35) },
+                    height: cmd.height.clamp(-0.3, 0.3),
+                    gait: Gait::parse(GAIT_NAMES[cmd.gait as usize % 4]).unwrap(),
+                    ..Command::default()
+                };
+                if slowing.is_some() { c = Command::default(); }
                 c.yaw = hold.yaw_command(c.yaw, yaw(st.quat), DT);
                 ctl.cmd = c;
-                Some(ctl.step(&Sensors { quat: st.quat, q: st.q, dq: st.dq }))
+                let action = ctl.try_step(&Sensors { quat: st.quat, q: st.q, dq: st.dq });
+                if action.is_none() {
+                    phase = Phase::Stopped;
+                    let _ = sock.send(&STOP_MAGIC);
+                }
+                action
             }
             Phase::Passive | Phase::Stopped => None,
         };
-        if let Some(q) = q {
+        if q.is_some() && deadline.elapsed() >= POLICY_PERIOD {
+            phase = Phase::Stopped;
+            let _ = sock.send(&STOP_MAGIC);
+        } else if let Some(q) = q {
             seq += 1;
             let mut tg = Targets { seq, ..Default::default() };
             for i in 0..12 { tg.joints[i] = JointTarget { q: q[i], dq: 0.0, tau: 0.0, kp: KP, kd: KD }; }
