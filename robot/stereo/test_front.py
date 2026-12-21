@@ -30,6 +30,24 @@ class Front(unittest.TestCase):
             finally:
                 os.chdir(cwd)
 
+    def test_boot_slew_and_clock_steps(self):
+        previous = 280715968.3
+        self.assertFalse(sync.agrees(None, previous))
+        self.assertFalse(sync.agrees(previous, previous-.0005*20))
+        for i in range(60):
+            current = previous-.0005*sync.REFRESH_SECONDS+(-1)**i*.0004
+            self.assertTrue(sync.agrees(previous, current))
+            previous = current
+        self.assertFalse(sync.agrees(previous, previous+.006))
+
+    def test_refresh_cadence(self):
+        self.assertEqual(sync.next_delay(None, 1., 10.),2)
+        self.assertEqual(sync.next_delay(1., 1.001, 2.),9)
+        self.assertEqual(sync.next_delay(1., 1.0045, 9.),9)
+        self.assertEqual(sync.next_delay(1., 1.0001, 9.),20)
+        self.assertEqual(sync.next_delay(1., 1.012, 20.),2)
+        self.assertGreater(sync.BACKOFF_SECONDS,20)
+
     def test_alignment(self):
         self.assertAlmostEqual(aligned.aligned(110., 10., 50., 100.05), 150.)
         for t, applied, delta in [(111., 10., 50.), (109., 10., 50.), (110., None, 50.),

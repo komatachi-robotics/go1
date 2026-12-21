@@ -47,7 +47,13 @@ for name, source in files.items():
             originals = {'sync.py':'ed7cad3cd320a06795190e324702e6ece4cd25ea8db60cc7fc5c86de5e0f734d',
                          'aligned.py':'8995c5f14fb16934c3b31279c15f99510aa98eec55a10e889ca2f1e3e001c3d5'}
             install(backup,target.read_bytes(),originals[source])
-        if target.read_bytes() not in (backup.read_bytes(),Path(source).read_bytes()):
+        current = target.read_bytes()
+        # The previous verified RAM-backed sync release, before the
+        # shorter refresh interval. Preserve unknown local modifications.
+        prior_sync = (source == 'sync.py' and digest(current) in {
+            '9e01249455f234c0e6b679249ee2214c780d1a6ce0159c2478dfb9c64cf3cab7',
+            'ae590810f0578c78605dfaf1cef7577355fd6eefbd5c018b40bc424d718431e4'})
+        if not prior_sync and current not in (backup.read_bytes(),Path(source).read_bytes()):
             raise ValueError('unexpected local change '+name)
     put(target,Path(source).read_bytes())
 checks.update(files)

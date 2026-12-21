@@ -7,6 +7,23 @@ import time
 
 PI = '192.168.123.161'
 EPOCH = 2208988800
+# At the measured startup slew (~0.5 ms/s), a 20 s interval exceeds
+# the agreement limit even with perfect samples. Keep the 5 ms gate.
+REFRESH_SECONDS = 9
+BACKOFF_SECONDS = 32
+
+
+def next_delay(previous, offset, elapsed):
+    # Return to the normal cadence after the boot-time slew settles.
+    if not agrees(previous, offset):
+        return 2
+    if elapsed >= 8 and abs(offset-previous) / elapsed < .0001:
+        return 20
+    return REFRESH_SECONDS
+
+
+def agrees(previous, offset):
+    return previous is not None and abs(offset-previous) <= .005
 
 
 def unpack(data, start):
@@ -52,27 +69,29 @@ def main():
         if os.path.exists(path):
             os.unlink(path)
     previous = None
+    last_sample = 0.
     while True:
-        delay = 20
         try:
             rtt, offset = sample()
-            expiry = time.monotonic()+70
+            now = time.monotonic()
+            expiry = now+70
             if not watch:
                 print('offset=%.7f rtt=%.7f' % (offset, rtt), flush=True)
                 return
-            if previous is not None and abs(offset-previous) <= .005:
+            delay = next_delay(previous, offset, now-last_sample)
+            if agrees(previous, offset):
                 with open(path+'.new', 'w') as f:
                     f.write('%.9f %.6f\n' % (offset, expiry))
                 os.replace(path+'.new', path)
             else:
                 if os.path.exists(path):
                     os.unlink(path)
-                delay = 2
-            previous = offset
+            previous, last_sample = offset, now
         except (ValueError, OSError) as exc:
             if not watch:
                 raise
             previous = None
+            delay = BACKOFF_SECONDS
             print(exc, file=sys.stderr)
         time.sleep(delay)
 

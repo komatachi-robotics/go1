@@ -35,7 +35,8 @@ to the installed files only. It cannot prevent media or filesystem damage.
 
 Nano clock samples now live in XDG_RUNTIME_DIR, reached through the clock
 symlink in front-v1. Two consistent samples are required. The initial
-retry is two seconds and normal refresh is twenty seconds. Deployment
+retry is two seconds. Refresh is nine seconds during clock slew, then
+twenty seconds when stable. A failed request backs off for 32 seconds. Deployment
 restarts only these diagnostic adapters and health sampling. Expect a
 brief gap in aligned copies. Original camera nodes keep ownership.
 
