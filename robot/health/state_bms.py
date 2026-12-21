@@ -18,7 +18,7 @@ def observe(ip):
     n = len(ip)-28
     if source == bytes([192,168,123,10]) and port == 8007 and n in (807,820) and ip[30] == 255:
         offset, scale, fmt, kind = 715, 32, '10B', 'LowState'
-    elif source == bytes([192,168,123,161]) and port == 8082 and n == 1087 and ip[30] == 238:
+    elif source == bytes([192,168,123,161]) and port == 8082 and n == 1087 and ip[30] in (0x00,0xee):
         offset, scale, fmt, kind = 835, 1, '10H', 'HighState'
     else:
         return None

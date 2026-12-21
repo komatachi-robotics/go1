@@ -101,3 +101,16 @@ On the locked-out Pi a 20.01 s run counted 13,498 IPv4 datagrams,
 zero from 192.168.123.10 and zero UDP packets with source port 8007
 or 8082. The absence of matches in this window precedes BMS parsing.
 This observation covers traffic visible to the Pi only.
+
+For HighState the reader accepts both the [Go1 support guide's
+feedback flag](https://github.com/UnitreeSupport/Unitree_Docs/blob/master/docs/get_started/Go1_Edu.md)
+of 0x00 and the [Go1 SDK HIGHLEVEL constant](https://github.com/unitreerobotics/unitree_legged_sdk/blob/go1/include/unitree_legged_sdk/comm.h)
+of 0xee. This compatibility change applies only to the 1087-byte
+diagnostic input from the expected high-level source. It has no effect
+on the count of UDP datagrams observed before parsing.
+
+During a second 20.01 s run the Pi sent two ordinary ICMP echo requests
+to the known board. Both replies arrived and the observer counted two
+IPv4 packets from the board among 13,710 IPv4 packets total. Zero UDP
+packets came from either state port. The board was reachable during
+this test. No controller request or power command was sent.

@@ -42,3 +42,12 @@ class StateBMS(unittest.TestCase):
         bad = packet()
         bad[28+729] = 0
         self.assertIsNone(observe(bad)['sum_mv'])
+
+    def test_documented_high_state_flag(self):
+        data = packet(False)
+        expected = observe(data)
+        data[30] = 0
+        self.assertEqual(observe(data), expected)
+        for flag in (1, 0xf0, 0xff):
+            data[30] = flag
+            self.assertIsNone(observe(data))
