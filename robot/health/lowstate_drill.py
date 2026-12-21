@@ -19,6 +19,30 @@ def exercise():
         raise RuntimeError('requires an isolated network namespace containing only loopback')
     subprocess.check_call(['ip','link','set','lo','up'])
     subprocess.check_call(['ip','addr','add','192.168.123.10/32','dev','lo'])
+    subprocess.check_call(['ip','addr','add','192.168.123.161/32','dev','lo'])
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as app:
+        app.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,b'lo\0')
+        app.bind(('192.168.123.161',8010))
+
+        def app_feedback():
+            data = packet(False,soc=23)
+            for i in range(20):
+                time.sleep(.05)
+                data[28+22] = i
+                app.sendto(data[28:],('192.168.123.161',8084))
+
+        out = io.StringIO()
+        worker = threading.Thread(target=app_feedback)
+        with contextlib.redirect_stdout(out):
+            worker.start()
+            final = listen(2,live=True)
+            worker.join()
+        reports = [json.loads(line) for line in out.getvalue().splitlines()]
+        if (not any(r.get('unverified_pct',{}).get('AppState')==23 for r in reports)
+                or any(r['battery_pct'] is not None for r in reports)
+                or 'unverified_pct' in final):
+            raise RuntimeError('failed simulated app observation')
+        print(json.dumps(dict(simulated=True,app_only=True,packets=final['packets'])))
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sender:
         sender.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,b'lo\0')
         sender.bind(('192.168.123.10',8007))

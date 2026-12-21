@@ -212,3 +212,35 @@ the motor output stage is independently inhibited, without entering
 joint-control mode or starting sport mode? Which firmware versions
 support that, and which readback confirms inhibition across communication
 loss and reboot? The installed public headers do not answer these questions.
+
+## Application feedback socket found in the installed binaries
+
+The previous inspection correctly located the HighState BMS field but
+missed the separate application socket. The following offsets refer only
+to the appTransit and Legged_sport hashes above. The observed installed
+versions were appTransit 1.5.0 and sportMode 0.1.40. Neither executable
+was launched for this inspection.
+
+| Binary and routine | Evidence from AArch64 code |
+|---|---|
+| appTransit, Custom constructor | The object at +0x158 binds port 8084 and targets the Pi's own 192.168.123.161 port 8010. Its receive length is HIGH_STATE_LENGTH. The constructor also sets up distinct sockets for a small board message and the ordinary high-level command channel. |
+| appTransit, RobotControl | At 0xc670 GetRecv reads HighState into +0x419. The instructions at 0xc8d4–0xc904 copy 16 + 16 + 2 bytes from +0x75c to +0x8ad. The difference 0x75c − 0x419 is 835. |
+| appTransit, MQTT publication | At 0xcba0 the topic is bms/state. The payload at 0xcbb0 is +0x8ad and its length at 0xcbc8 is 34. The smaller raw receive buffer is not the source of this copy. |
+| Legged_sport, MiniCheetahHardwareBridge constructor | At 0x18e340–0x18e368 the object at +0x368f88 binds 8010. Its outbound size resolves to HIGH_STATE_LENGTH, 1087 bytes. |
+| Legged_sport, runAppStateSend and runHighStateSend | At 0x18d878 and 0x18d7f8 respectively, both select the same state buffer at +0x368939. The application route depends on the running sport process. |
+
+The passive reader now recognizes the Pi-local 8010 to 8084 response
+as AppState. It also checks the ordinary 8082 HighState path. These
+messages lack the LowState board tick. The live display shows forwarded
+charge under unverified_pct only after three distinct, agreeing payloads
+within 750 ms. It keeps battery_pct null without direct advancing
+LowState. A forwarded display alone leaves the command exit nonzero.
+No reader sends a request to these endpoints.
+
+In a private namespace the drill recognized 20 simulated AppState and
+25 LowState packets and cleared both readings after traffic stopped.
+An 18-second live observation found zero UDP packets from the three
+state source ports. Port 8010 had no bound service while sport was
+disabled. The on-disk Pi executable describes only the host side of
+the exchange. It cannot establish the capabilities of firmware running
+on the separate motor board.

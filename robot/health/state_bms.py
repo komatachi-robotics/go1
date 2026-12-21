@@ -18,8 +18,15 @@ def observe(ip):
     n = len(ip)-28
     if source == bytes([192,168,123,10]) and port == 8007 and n in (807,820) and ip[30] == 255:
         offset, scale, fmt, kind = 715, 32, '10B', 'LowState'
-    elif source == bytes([192,168,123,161]) and port == 8082 and n == 1087 and ip[30] in (0x00,0xee):
-        offset, scale, fmt, kind = 835, 1, '10H', 'HighState'
+    elif source == bytes([192,168,123,161]) and n == 1087 and ip[30] in (0x00,0xee):
+        if port == 8082:
+            kind = 'HighState'
+        elif port == 8010 and ip[16:20] == source and int.from_bytes(ip[22:24],'big') == 8084:
+            # appTransit 1.5.0 receives the same HighState via a Pi-local socket.
+            kind = 'AppState'
+        else:
+            return None
+        offset, scale, fmt = 835, 1, '10H'
     else:
         return None
     fields = struct.unpack_from('<4BiH4b'+fmt,ip,28+offset)
@@ -37,13 +44,29 @@ def observe(ip):
 
 
 class LivePack:
-    """Display only after three advancing LowState ticks. Never publish to a power gate."""
+    """Keep forwarded observations separate from tick-checked board feedback."""
     def __init__(self):
         self.last = None
         self.count = 0
+        self.forwarded = {}
 
     def accept(self, ip, row, now):
-        if row is None or row['source']!='LowState':
+        if row is None:
+            return
+        kind = row['source']
+        if kind in ('HighState','AppState'):
+            # No board tick in HighState. Show only a separate, unverified
+            # indication. Repeated payloads do not extend its lifetime.
+            if not row.get('sum_mv'):
+                self.forwarded.pop(kind,None)
+                return
+            history = self.forwarded.setdefault(kind,[])
+            payload = bytes(ip[28:])
+            if not any(prev==payload for _,prev,_ in history):
+                history.append((now,payload,row))
+                del history[:-3]
+            return
+        if kind!='LowState':
             return
         if not row.get('sum_mv'):
             self.last = None
@@ -62,7 +85,12 @@ class LivePack:
 
     def display(self,now):
         if self.count<3 or not 0 <= now-self.last[1] <= .75:
-            return dict(battery_pct=None,source='LowState',diagnostic_only=True)
+            result = dict(battery_pct=None,source='LowState',diagnostic_only=True)
+            for kind,history in self.forwarded.items():
+                if (len(history)==3 and 0 <= now-history[0][0] <= .75
+                        and len({row['soc'] for _,_,row in history})==1):
+                    result.setdefault('unverified_pct',{})[kind] = history[-1][2]['soc']
+            return result
         tick,stamp,row = self.last
         return dict(row,battery_pct=row['soc'],tick=tick,age_ms=round((now-stamp)*1000,1),
                     diagnostic_only=True)
@@ -91,7 +119,7 @@ def listen(seconds=20,live=False):
                 board += 1
             if len(ip) >= 28 and ip[9] == 17:
                 pos = (ip[0] & 15)*4
-                if int.from_bytes(ip[pos:pos+2],'big') in (8007,8082):
+                if int.from_bytes(ip[pos:pos+2],'big') in (8007,8010,8082):
                     state_ports += 1
             row = observe(ip)
             if row is None:
@@ -106,7 +134,7 @@ def listen(seconds=20,live=False):
         if 0 <= now-stamp <= 2:
             recent[key] = dict(row,age_s=round(now-stamp,3))
     if live:
-        return dict(pack.display(now),packets=counts,board_ipv4=board,seconds=round(now-start,2))
+        return dict(pack.display(now),packets=counts,board_ipv4=board,state_port_udp=state_ports,seconds=round(now-start,2))
     return dict(seconds=round(now-start,2),packets=counts,recent=recent,
                 ipv4=ipv4,board_ipv4=board,state_port_udp=state_ports,diagnostic_only=True)
 

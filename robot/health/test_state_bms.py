@@ -76,3 +76,27 @@ class StateBMS(unittest.TestCase):
                 ip[28+729] = 0
             pack.accept(ip,observe(ip),i*.1)
             self.assertEqual(pack.display(i*.1)['battery_pct'],47 if i in (2,5) else None)
+
+    def test_application_feed(self):
+        from state_bms import LivePack
+        ip = packet(False,soc=23)
+        ip[16:20] = ip[12:16]
+        struct.pack_into('!HH',ip,20,8010,8084)
+        self.assertEqual(observe(ip)['source'],'AppState')
+        self.assertEqual(observe(ip)['soc'],23)
+        for index in (12,16,20,22):
+            wrong = ip.copy()
+            wrong[index] ^= 1
+            self.assertIsNone(observe(wrong))
+        pack = LivePack()
+        for i in range(3):
+            ip[28+22] = i
+            pack.accept(ip,observe(ip),i/10)
+        shown = pack.display(.3)
+        self.assertIsNone(shown['battery_pct'])
+        self.assertEqual(shown['unverified_pct'],{'AppState':23})
+        pack.accept(ip,observe(ip),.7)
+        self.assertNotIn('unverified_pct',pack.display(.8))
+        ip[28+838] = 101
+        pack.accept(ip,observe(ip),.9)
+        self.assertFalse(pack.forwarded)
