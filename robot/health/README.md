@@ -102,3 +102,49 @@ bridge, publishes MQTT data or opens a motor socket. An accepted subscription
 with zero messages is evidence only of broker connectivity. The isolated
 test used a separate network namespace with only loopback, a temporary
 broker and synthetic BMS messages. No synthetic data went to the robot broker.
+
+## Independent pack adapter
+
+An explicitly configured GO1_READER_PACK_ID takes priority over MQTT
+and sysfs. It selects a local snapshot adapter. It does not activate a
+physical device. Use only a verified reader for the installed pack.
+A separate local producer running under the monitor's UID must write
+$XDG_RUNTIME_DIR/go1-pack.json via temporary file and atomic rename.
+Use mode 0600. A sample for tests might look like this.
+
+    {"pack_id":"fixture","boot_id":"<Linux boot ID>","valid":true,"sequence":8,"sample_s":20.1,"soc":23}
+
+The boot ID comes from /proc/sys/kernel/random/boot_id on the receiving
+computer. sample_s is the local monotonic time of the measurement.
+Never refresh the timestamp of a cached value. sequence must advance
+for the duration of the boot. soc must be an integer from 0 to 100.
+Wrong IDs, repeated samples, timestamps over five seconds old and
+malformed records yield unknown. No fallback is allowed when this reader
+is configured. A process running under the same UID can forge a snapshot.
+The data is for diagnostics only. No power command is available.
+
+The indicator_range helper in power.py implements the battery display
+table on [page 15 of the Go1 manual](https://docs.trossenrobotics.com/unitree_go1_docs/_downloads/570715163583be1c0182fb6d4f3b7413/go1_user_manual.pdf#page=15).
+Use LED1 through LED4 in order. A steady lamp is 1, a flashing lamp is
+F and an unlit lamp is 0. Determine flashing over time. A single still
+image can be ambiguous. All dark and invalid patterns return unknown.
+The result is a charge interval and cannot trigger the drill.
+
+## Offline shutdown drills
+
+Run the following on an isolated Linux test machine.
+
+    python3 -B -m unittest discover -s robot/health
+    python3 -B robot/health/reader_drill.py
+    python3 -B robot/health/shutdown_drill.py
+
+The reader drill uses a private test home. The coordinator drill uses
+synthetic inputs with simulated support and motor interlocks. Four child
+processes write and sync separate checkpoints. The coordinator verifies
+all four acknowledgements, then asks the three Nano stand-ins to exit.
+Only after those exits are confirmed may the Pi stand-in exit. A missing
+acknowledgement or failed gate blocks subsequent phases. Cleanup terminates
+only the drill's own child processes. This tests synchronization and
+ordering, not operating system halt, physical motor isolation, hardware
+write persistence after a power cut or recovery from a partial real halt.
+The drill is excluded from the diagnostic deployment archive.

@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import time
-from power import capacity, advisory, BatteryFeed
+from power import capacity, advisory, BatteryFeed, IndependentPack
 
 HOME = Path.home()
 NET = Path('/sys/class/net/eth0/statistics')
@@ -78,7 +78,11 @@ def main():
     pending = current.with_suffix('.tmp')
     history = collections.deque(maxlen=60)
     feed = None
-    if (HOME/'go1/front-v1/cloud_maps.py').is_file() and not os.getenv('GO1_PACK_SUPPLY'):
+    pack = None
+    if 'GO1_READER_PACK_ID' in os.environ:
+        pack = IndependentPack(RUNTIME/'go1-pack.json', os.environ['GO1_READER_PACK_ID'],
+                               Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+    elif (HOME/'go1/front-v1/cloud_maps.py').is_file() and not os.getenv('GO1_PACK_SUPPLY'):
         feed = BatteryFeed()
         try:
             feed.start()
@@ -93,7 +97,11 @@ def main():
             bad = integrity(Path('health.sha256'))
             check_at = new[0]+300
         row = sample(old,new)
-        if feed is not None:
+        if pack is not None:
+            soc = pack.read(time.monotonic())
+            row.update(battery_pct=soc,bms_feed='independent',
+                       bms_received_s=pack.last[1] if soc is not None else None)
+        elif feed is not None:
             state, soc, count, stamp = feed.read(time.monotonic())
             row.update(battery_pct=soc,bms_feed=state,bms_messages=count,bms_received_s=stamp)
         history.append(row)

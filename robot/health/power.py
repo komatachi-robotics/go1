@@ -102,3 +102,54 @@ class BatteryFeed:
         client.connect_async('127.0.0.1',1883,keepalive=30)
         client.loop_start()
         self.client = client
+
+
+def indicator_range(pattern):
+    """LED1 to LED4. 1 = steady, F = flashing, 0 = off. Advisory only."""
+    # Go1 user manual p. 15. All dark could also mean no power or occlusion.
+    patterns = ('F000','1000','1F00','1100','11F0','1110','111F','1111')
+    if pattern not in patterns:
+        return None
+    lower = patterns.index(pattern)*12.5
+    return lower, lower+12.5
+
+
+class IndependentPack:
+    """Read a local adapter's atomic snapshot. No device opens or writes."""
+    def __init__(self, path, pack_id, boot_id):
+        self.path = path
+        self.pack_id = pack_id
+        self.boot_id = boot_id
+        self.last = None
+
+    def read(self, now):
+        import json
+        import math
+        import stat
+        try:
+            if not self.pack_id or not self.boot_id or not math.isfinite(now):
+                return None
+            fd = os.open(str(self.path),os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd,'rb') as f:
+                meta = os.fstat(fd)
+                if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid()
+                        or meta.st_mode & 0o022):
+                    return None
+                raw = f.read(1025)
+            if len(raw) > 1024:
+                return None
+            data = json.loads(raw.decode('utf-8'))
+            if (data['pack_id'] != self.pack_id or data['boot_id'] != self.boot_id
+                    or data['valid'] is not True):
+                return None
+            seq, stamp, pct = data['sequence'], data['sample_s'], data['soc']
+            if (type(seq) is not int or seq < 0 or type(pct) is not int or not 0 <= pct <= 100
+                    or type(stamp) not in (int,float) or not 0 <= stamp <= now
+                    or now-stamp > 5):
+                return None
+            if self.last and (seq <= self.last[0] or stamp <= self.last[1]):
+                return None
+            self.last = (seq,stamp)
+            return pct
+        except (OSError,ValueError,TypeError,KeyError,OverflowError,RecursionError):
+            return None
