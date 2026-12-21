@@ -34,27 +34,47 @@ def sample():
     return elapsed, ((t2-t1)+(t3-t4))/2.
 
 
+def ram_clock(runtime):
+    # Existing C++ and Python readers open ./clock. Only create the
+    # symlink once. The sample itself must never survive a reboot.
+    path = os.path.join(runtime, 'komatachi-clock')
+    if not os.path.islink('clock') or os.readlink('clock') != path:
+        name = 'clock.link.%d' % os.getpid()
+        os.symlink(path, name)
+        os.replace(name, 'clock')
+    return path
+
+
 def main():
+    watch = '--watch' in sys.argv
+    if watch:
+        path = ram_clock(os.environ['XDG_RUNTIME_DIR'])
+        if os.path.exists(path):
+            os.unlink(path)
     previous = None
     while True:
+        delay = 20
         try:
             rtt, offset = sample()
             expiry = time.monotonic()+70
-            print('offset=%.7f rtt=%.7f' % (offset, rtt), flush=True)
-            if '--watch' not in sys.argv:
+            if not watch:
+                print('offset=%.7f rtt=%.7f' % (offset, rtt), flush=True)
                 return
             if previous is not None and abs(offset-previous) <= .005:
-                with open('clock.new', 'w') as f:
+                with open(path+'.new', 'w') as f:
                     f.write('%.9f %.6f\n' % (offset, expiry))
-                os.replace('clock.new', 'clock')
-            elif os.path.exists('clock'):
-                os.unlink('clock')
+                os.replace(path+'.new', path)
+            else:
+                if os.path.exists(path):
+                    os.unlink(path)
+                delay = 2
             previous = offset
         except (ValueError, OSError) as exc:
-            if '--watch' not in sys.argv:
+            if not watch:
                 raise
+            previous = None
             print(exc, file=sys.stderr)
-        time.sleep(20)
+        time.sleep(delay)
 
 
 if __name__ == '__main__':

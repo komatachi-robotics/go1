@@ -1,3 +1,6 @@
+import os
+from pathlib import Path
+import tempfile
 import struct
 import unittest
 from types import SimpleNamespace as Record
@@ -9,6 +12,24 @@ import sync
 
 
 class Front(unittest.TestCase):
+    def test_clock_link_survives_without_old_sample(self):
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as folder:
+            try:
+                os.chdir(folder)
+                Path('clock').write_text('old sample')
+                path = Path(sync.ram_clock(folder))
+                self.assertFalse(Path('clock').exists())
+                path.write_text('fresh')
+                self.assertEqual(Path('clock').read_text(), 'fresh')
+                inode = os.lstat('clock').st_ino
+                sync.ram_clock(folder)
+                self.assertEqual(inode, os.lstat('clock').st_ino)
+                path.unlink()
+                self.assertFalse(Path('clock').exists())
+            finally:
+                os.chdir(cwd)
+
     def test_alignment(self):
         self.assertAlmostEqual(aligned.aligned(110., 10., 50., 100.05), 150.)
         for t, applied, delta in [(111., 10., 50.), (109., 10., 50.), (110., None, 50.),

@@ -7,19 +7,20 @@ import time
 TOPICS = {'1': 'face', '3': 'left', '4': 'right', '5': 'rearDown'}
 
 
-def sdk_offset(cam):
+def sdk_offsets(cams):
     # The vendor launcher passes the offset as the last command-line argument.
-    offsets = []
+    offsets = {("camera"+cam).encode("ascii"): [] for cam in cams}
     for path in glob.glob('/proc/[0-9]*/cmdline'):
         try:
             with open(path, 'rb') as f:
                 args = f.read(2048).rstrip(b'\0').split(b'\0')
             if (len(args)==4 and os.path.basename(args[0]) in (b'point_cloud_node', b'front')
-                    and args[2]==('camera'+cam).encode('ascii')):
-                offsets.append(float(args[3]))
+                    and args[2] in offsets):
+                offsets[args[2]].append(float(args[3]))
         except (IOError, ValueError):
             continue
-    return offsets[0] if len(offsets) == 1 else None
+    return {key[6:].decode("ascii"): values[0] if len(values) == 1 else None
+            for key, values in offsets.items()}
 
 
 def correction():
@@ -49,7 +50,7 @@ def main():
     from sensor_msgs.msg import PointCloud2
     rospy.init_node('komatachi_aligned', anonymous=True, disable_rosout=True)
     pubs = {}
-    subs = []
+    subs = {}
     state = {}
     for cam in sys.argv[1:]:
         pubs[cam] = rospy.Publisher('/komatachi/aligned/'+TOPICS[cam], PointCloud2, queue_size=1)
@@ -65,15 +66,21 @@ def main():
 
     try:
         while not rospy.is_shutdown():
-            for cam in pubs:
-                state[cam] = sdk_offset(cam)
-                if pubs[cam].get_num_connections() and cam not in [c for c,s in subs]:
+            active = [cam for cam in pubs if pubs[cam].get_num_connections()]
+            for cam in list(subs):
+                if cam not in active:
+                    subs.pop(cam).unregister()
+                    state.pop(cam, None)
+            if active:
+                state.update(sdk_offsets(active))
+            for cam in active:
+                if cam not in subs:
                     sub = rospy.Subscriber('/camera'+cam+'/point_cloud_'+TOPICS[cam],
                                            PointCloud2, receive, cam, queue_size=1, tcp_nodelay=True)
-                    subs.append((cam, sub))
+                    subs[cam] = sub
             time.sleep(2)
     finally:
-        for _,sub in subs:
+        for sub in subs.values():
             sub.unregister()
 
 
