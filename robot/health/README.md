@@ -149,3 +149,21 @@ only the drill's own child processes. This tests synchronization and
 ordering, not operating system halt, physical motor isolation, hardware
 write persistence after a power cut or recovery from a partial real halt.
 The drill is excluded from the diagnostic deployment archive.
+
+## Local LED check when electronic telemetry is unavailable
+
+Open [indicator.html](indicator.html) in a browser. It works offline and
+has no robot connection. Use only a clear view from a safe distance.
+For a manual reading, observe for several seconds and enter all four
+lamps. See [the Go1 display table, page 15](https://indrorobotics.ca/wp-content/uploads/2024/07/go1_user_manual.pdf#page=15).
+Charging patterns are different.
+
+The experimental clip reader needs a steady view for at least seven
+seconds. Mark the centers of LED1 through LED4 on the first frame.
+At the displayed image resolution the bright centers should span
+roughly 4 to 10 image pixels with dark surrounds and at least 18 pixels
+between lamps. The reader samples six seconds of local contrast and
+requires repeated transitions to classify flashing. It can miss flashes
+or mistake glare for an illuminated lamp. A recorded range describes the
+clip only. It never writes a percentage or authorizes power changes.
+Run node robot/health/test_indicator.cjs to check the classification rules.

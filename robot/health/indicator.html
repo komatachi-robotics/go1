@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:">
+<title>Go1 pack indicator</title>
+<style>
+*{box-sizing:border-box}body{margin:5vh auto;padding:0 18px;max-width:680px;background:#101b22;color:#eef6fa;font:16px/1.5 system-ui}
+small{color:#70e1cc;letter-spacing:.1em}h1,h2{line-height:1.15;margin:12px 0}
+section{padding:20px;margin:18px 0;background:#1a2934;border-radius:14px}
+p{color:#c6d6de}button,input::file-selector-button{background:#96efda;color:#10242a;padding:10px;border:none;border-radius:8px;font:bold 15px system-ui;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}#lamps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+#lamps button{background:#304657;color:white;padding:10px 0}#lamps button[data-state="1"]{background:#9df2c0;color:#14251d}
+#lamps button[data-state="F"]{background:#ffdf8f;color:#392d11}
+output{display:block;font-weight:600;margin-top:16px}input,canvas{max-width:100%}canvas{display:block;margin:10px 0;cursor:crosshair}
+</style>
+<small>GO1 / LOCAL DIAGNOSTICS</small>
+<h1>Battery indicator</h1>
+<p>Observe from a safe distance. Use only a stationary, unplugged pack with all four indicators visible. Charging uses a different pattern. Never use an estimate to authorize motion or shutdown.</p>
+<section><h2>Read the lights</h2>
+<p>Watch for several seconds. Tap each lamp to cycle through off, steady and flashing in LED1 to LED4 order.</p>
+<div id="lamps"></div><output id="manual"></output></section>
+<section><h2>Check a recording</h2>
+<p>Choose a fixed, close view lasting at least seven seconds. Mark the four lamp centers in order, including unlit lamps. The clip stays on this device.</p>
+<input type="file" id="clip" accept="video/*">
+<video hidden muted playsinline></video><canvas width="0" height="0"></canvas>
+<button disabled id="run">Read clip</button> <button disabled id="reset">Clear marks</button>
+<output id="result">No recording selected</output>
+<p>Experimental. Glare, camera movement, missed flashes and obscured lights can give incorrect ranges. Verify the pattern visually.</p></section>
+<script>
+function estimate(pattern) {
+  const i = ['F000','1000','1F00','1100','11F0','1110','111F','1111'].indexOf(pattern)
+  return i < 0 ? null : i*12.5+'–'+(i+1)*12.5+'%'
+}
+
+function classify(frames) {
+  if (frames.length < 36 || frames.at(-1)[0]-frames[0][0] < 5.8) return null
+  let pattern = ''
+  for (let col=1; col<=4; col++) {
+    let last, previous, changes=0, edge
+    for (const row of frames) {
+      const t=row[0], v=row[col]
+      if (!Number.isFinite(t) || !Number.isFinite(v) ||
+          (last!==undefined && (t<=last || t-last>0.25))) return null
+      last=t
+      // Local brightness contrast against a ring around the lamp.
+      if (v>20 && v<60) return null
+      const state = v>=60 ? '1' : '0'
+      if (previous!==undefined && state!==previous) {
+        if (edge!==undefined && t-edge<0.14) return null
+        edge=t
+        changes++
+      }
+      previous=state
+    }
+    if (changes && changes<4) return null
+    pattern += changes ? 'F' : previous
+  }
+  return estimate(pattern) ? pattern : null
+}
+</script>
+<script>
+const get=id=>document.getElementById(id)
+const lamps=get('lamps'), video=document.querySelector('video'), canvas=document.querySelector('canvas')
+const ctx=canvas.getContext('2d',{willReadFrequently:true})
+const clip=get('clip'), run=get('run'), reset=get('reset'), result=get('result')
+const names={'0':'Off','1':'Steady',F:'Flashing'}
+function describe(p) {
+  return estimate(p) ? estimate(p)+' estimated · '+p : 'Unknown · check visibility and LED order'
+}
+function refresh() {
+  const p=Array.from(lamps.children,b=>b.dataset.state).join('')
+  get('manual').textContent='Manual observation · '+describe(p)
+}
+for (let i=1;i<=4;i++) {
+  const b=document.createElement('button')
+  b.onclick=()=>{
+    b.dataset.state=({'0':'1','1':'F',F:'0'})[b.dataset.state] || '0'
+    b.innerHTML='LED '+i+'<br>'+names[b.dataset.state]
+    refresh()
+  }
+  lamps.append(b)
+  b.click()
+}
+let points=[], frames=[], url, active=false, ticket, timeout
+function stop(message) {
+  active=false
+  clearTimeout(timeout)
+  if(ticket!==undefined) video.cancelVideoFrameCallback(ticket)
+  video.pause()
+  run.disabled=true
+  reset.disabled=video.readyState<2
+  result.textContent=message
+}
+function draw(mark) {
+  ctx.drawImage(video,0,0,canvas.width,canvas.height)
+  if (mark) points.forEach(([x,y],i)=>{
+    ctx.strokeStyle='#ff537b'
+    ctx.lineWidth=2
+    ctx.beginPath()
+    ctx.arc(x,y,7,0,2*Math.PI)
+    ctx.stroke()
+    ctx.fillStyle='white'
+    ctx.font='bold 16px system-ui'
+    ctx.fillText(i+1,x+8,y)
+  })
+}
+function clearMarks() {
+  stop('Mark LED 1')
+  points=[]
+  if(video.currentTime>0) video.currentTime=0
+  draw(true)
+}
+reset.onclick=clearMarks
+clip.onchange=()=>{
+  stop('Loading clip…')
+  reset.disabled=true
+  canvas.width=0
+  points=[]
+  if(url) URL.revokeObjectURL(url)
+  if(!clip.files.length) return stop('No recording selected')
+  url=URL.createObjectURL(clip.files[0])
+  video.src=url
+}
+video.onerror=()=>stop('Unknown · unreadable clip')
+video.onloadeddata=()=>{
+  canvas.width=Math.min(1920,video.videoWidth)
+  canvas.height=Math.round(canvas.width*video.videoHeight/video.videoWidth)
+  clearMarks()
+}
+video.onseeked=()=>{if(!active) draw(true)}
+canvas.onclick=e=>{
+  if(active || points.length===4 || video.readyState<2) return
+  const r=canvas.getBoundingClientRect()
+  const x=Math.round((e.clientX-r.left)*canvas.width/r.width)
+  const y=Math.round((e.clientY-r.top)*canvas.height/r.height)
+  if(Math.min(x,y,canvas.width-x,canvas.height-y)<10 ||
+      points.some(([a,b])=>Math.hypot(x-a,y-b)<18)){
+    result.textContent='Choose a closer view with separated lamps away from the border'
+    return
+  }
+  points.push([x,y])
+  draw(true)
+  run.disabled=points.length!==4
+  result.textContent=run.disabled?'Mark LED '+(points.length+1):'Ready'
+}
+function contrast([x,y]) {
+  const pixels=ctx.getImageData(x-9,y-9,19,19).data
+  let center=0,ring=0,n=0
+  for(let i=0;i<361;i++){
+    const d=(i%19-9)**2+(Math.floor(i/19)-9)**2
+    const light=Math.max(pixels[4*i],pixels[4*i+1],pixels[4*i+2])
+    if(d<=2) center+=light
+    if(d>=49 && d<=81){ring+=light;n++}
+  }
+  return center/9-ring/n
+}
+function frame(_,meta) {
+  if(!active) return
+  draw(false)
+  frames.push([meta.mediaTime,...points.map(contrast)])
+  if(meta.mediaTime-frames[0][0]>=6) return stop('Recorded clip · '+describe(classify(frames)))
+  ticket=video.requestVideoFrameCallback(frame)
+}
+video.onended=()=>{if(active) stop('Unknown · clip ended early')}
+run.onclick=()=>{
+  if(!video.requestVideoFrameCallback) return stop('Use a browser with video frame support')
+  active=true
+  frames=[]
+  run.disabled=reset.disabled=true
+  result.textContent='Reading six seconds of video…'
+  timeout=setTimeout(()=>stop('Unknown · playback stalled'),12000)
+  ticket=video.requestVideoFrameCallback(frame)
+  video.play().catch(()=>stop('Unknown · playback failed'))
+}
+</script></html>
