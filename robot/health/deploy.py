@@ -3,6 +3,7 @@ import hashlib
 from pathlib import Path
 from install_file import install
 import subprocess
+from recover import verify
 
 root = Path.home()
 pi = (root/'go1/front-v1/cloud_maps.py').exists()
@@ -11,7 +12,9 @@ base = 'go1/health-v1/'
 front = 'go1/front-v1/'
 folder = root/base
 folder.mkdir(mode=0o700,exist_ok=True)
-files = {base+'health.py':'health.py', units+'health.service':'komatachi-health.service'}
+files = {units+'health.service':'komatachi-health.service'}
+for name in ('power.py','install_file.py','recover.py','status.py','health.py'):
+    files[base+name] = name
 checks = {}
 
 if pi:
@@ -54,3 +57,13 @@ if pi:
     manifest += '13bd961accf0b52774953c7f8c05a927b4dcb06dccc27ed0c0be1b7380a07d66  go1/releases/cloud-check-v3/cloud_map\n'
 put(folder/'health.sha256',manifest.encode())
 subprocess.check_call(['sha256sum','-c',str(folder/'health.sha256')],cwd=str(root))
+
+for group in (['health','clouds'] if pi else ['health','clock','aligned']):
+    verify(root,group,provision=True)
+    guard = root/(units+group+'.service.d/20-recover.conf')
+    guard.parent.mkdir(mode=0o700,exist_ok=True)
+    config = ('[Service]\nExecStartPre=/usr/bin/python3 -B %h/go1/health-v1/recover.py '
+              +group+'\n').encode()
+    if guard.exists() and guard.read_bytes() != config:
+        raise ValueError('unexpected local service customization')
+    put(guard,config)

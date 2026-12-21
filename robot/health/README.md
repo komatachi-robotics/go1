@@ -42,3 +42,45 @@ brief gap in aligned copies. Original camera nodes keep ownership.
 The audio server on nano13 was stopped separately for this boot with
 operator consent. No startup entries were edited. This package never
 stops or starts audio.
+
+## Startup checks
+
+The health service and the existing diagnostic camera services now run
+recover.py before starting. Each checks only its own fixed list of files.
+The health group covers health.py and power.py. Nano groups cover sync.py
+and aligned.py. The Pi clouds group covers cloud_maps.py, cloud_check.py
+and the deployed cloud_map worker. Verified copies live beside the
+monitor in ~/go1/health-v1. No service starts a motor process.
+
+Only absent or zero-byte files can be repaired. The hook checks the
+whole group and required backup hashes before writing. It refuses to
+overwrite nonempty differences and stops startup on an invalid backup.
+It does not repair units, the manifest, the hook itself, replay fixtures,
+vendor software or the operating system. Same-device copies cannot
+recover from a failed storage device. The separate LabWired archives
+include diagnostic service files and the Pi and head Nano replay inputs
+listed in their manifests. Keep those archives private.
+
+On the Pi, a disposable RAM directory was used to remove one file and
+truncate another. The hook restored both, the hashes matched and the
+isolated health sampler produced a fresh snapshot. The deployed service
+pre-start checks were also verified. This is a process and file recovery
+test. No hardware power interruption or robot reboot was performed.
+
+## Battery observability
+
+Run python3 -B ~/go1/health-v1/status.py on each host to read its snapshot.
+Battery status is independent of the issues list. Unknown means the
+monitor has no valid charge reading. The current four boards have no
+configured battery source. The Pi LCM sample carried only terrain_height
+and range_merged. A regulator alarm cannot provide pack capacity.
+
+The optional GO1_PACK_SUPPLY variable selects a verified Linux power_supply
+device by name. It must represent the robot pack, report type Battery,
+present 1 and capacity 0 through 100. No device is selected automatically.
+The advisory threshold of 25 percent is a software default. Confirmation
+requires three consecutive samples no more than 15 seconds apart.
+Stale status is unknown. Tests use synthetic inputs. This code never
+initiates shutdown. A verified charge source and independent confirmation
+that the robot can safely lose computer power remain prerequisites for
+any automated shutdown design.

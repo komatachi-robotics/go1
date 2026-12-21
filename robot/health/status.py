@@ -21,7 +21,10 @@ def report(snapshot, now):
     for key in ('drops','errors'):
         if any(value is None or value > 0 for value in row[key]):
             faults.append('eth0 '+key+' or unknown')
-    return dict(sample=row, age_s=round(age,1), issues=faults,
+    battery = snapshot.get('battery_status','unknown') if 0 <= age < 25 else 'unknown'
+    if battery.startswith('low'):
+        faults.append('low battery')
+    return dict(sample=row, age_s=round(age,1), issues=faults, battery_status=battery,
                 failed_hashes=snapshot['failed_hashes'])
 
 

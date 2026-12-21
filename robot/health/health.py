@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import time
+from power import capacity, advisory
 
 HOME = Path.home()
 NET = Path('/sys/class/net/eth0/statistics')
@@ -62,7 +63,7 @@ def sample(old, new):
                swap_used_MiB=(mem['SwapTotal']-mem['SwapFree'])//1024,
                disk_free_MiB=disk.f_bavail*disk.f_frsize//1048576,
                zone0_C=None if temp is None else temp/1000.,
-               battery_pct=None)
+               battery_pct=capacity())
     if (HOME/'go1/front-v1/camera.env').exists():
         try:
             expiry = float((HOME/'go1/front-v1/clock').read_text().split()[1])
@@ -87,6 +88,7 @@ def main():
         history.append(sample(old,new))
         old = new
         pending.write_text(json.dumps(dict(history=list(history), failed_hashes=bad,
+                                           battery_status=advisory(list(history)[-3:]),
                                            checked_s=check_at-300), allow_nan=False))
         os.replace(str(pending),str(current))
 

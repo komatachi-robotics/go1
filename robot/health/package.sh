@@ -3,7 +3,7 @@
 set -euo pipefail
 dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT
-cp robot/health/{health.py,deploy.py,install_file.py,komatachi-health.service} \
+cp robot/health/{health.py,power.py,recover.py,status.py,deploy.py,install_file.py,komatachi-health.service} \
    robot/stereo/{sync.py,aligned.py,sync.service,aligned.service,cloud_maps.service,cloud_maps.py} \
    tools/cloud_check.py "$dir/"
 cd "$dir"
