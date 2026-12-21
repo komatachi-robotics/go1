@@ -40,7 +40,7 @@ Four layers. Each lower layer is faster, simpler and has the last word on safety
  MCU .10            motor board        motor current loops
 ```
 
-Perception runs beside this: the Nanos turn stereo camera frames into depth points, `go1-terrain` turns points into a height map, and the policy reads the height map.
+In the [terrain experiment](docs/terrain-training.md), simulated depth feeds the Rust height map and a separate PPO policy. The deployed walking policy has no depth input.
 
 There are two ways to move the robot, never both at once:
 
@@ -143,9 +143,9 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | Low-level link on a Go1 Pro: `LowState` decode (820-byte packet), one-joint position control of hip, thigh and calf with `go1-low` (robot on a stand, `Legged_sport` stopped) | Tested on the robot |
 | `go1-core` on the Pi: real-time timing, one-joint swings from a 50 Hz client on the Mac, brake 100 ms after the last target | Tested on the robot (on a stand) |
 | `go1-core` safety layer: limits, soft start, timeouts, latched faults | Unit tests |
-| `go1-terrain` height map | Unit tests with synthetic points |
+| `go1-terrain` height map | Unit tests and simulated depth projection (see terrain experiment) |
 | `go1-core`, all 12 joints on a stand: to a stand pose in 3 s, hold 3 s, back, brake. Pose within 0.22 rad (calves sag under their own weight at Kp 30), highest torque 7.8 N.m, no fault, worst wake-up 42 us | Tested on the robot |
-| A locomotion policy | **Not tested yet** |
+| Locomotion | Walk-these-ways tested on the floor. Terrain PPO tested only in simulation. |
 
 ## Safety
 

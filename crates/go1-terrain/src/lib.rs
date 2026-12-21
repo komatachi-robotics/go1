@@ -8,6 +8,8 @@
 //! Frames: x forward, y left, z up. Points given to `insert` are in the sensor frame;
 //! `Pose` maps sensor to odometry frame.
 
+pub mod depth;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Pose {
     /// Row-major rotation, sensor to odometry frame.
