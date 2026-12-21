@@ -34,3 +34,19 @@ class Profiles(unittest.TestCase):
             data['calibration'][key] = value
             with self.assertRaises(ValueError):
                 profiles.profile(2,data)
+
+    def test_native_pair(self):
+        import check_native
+        import cv2
+        from unittest.mock import Mock
+        original = profiles.profile(2,fixture())
+        raw = check_native.fixture(original)
+        pair = Mock()
+        pair.read_bytes.return_value = cv2.imencode('.jpg',raw)[1].tobytes()
+        fitted = profiles.profile(2,fixture(),pair)
+        self.assertEqual(len(fitted),len(original))
+        self.assertEqual(fitted[:8],original[:8])
+        for bad in (b'',b'bad',cv2.imencode('.jpg',raw[:200])[1].tobytes()):
+            pair.read_bytes.return_value = bad
+            with self.assertRaisesRegex(ValueError,'invalid calibration pair'):
+                profiles.profile(2,fixture(),pair)

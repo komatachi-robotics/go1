@@ -10,8 +10,8 @@ allow one pass without a second point array or a moving fusion grid.
 The general odometry-aware `HeightMap` is unchanged.
 
 The three Nano builds of the standalone camera reader were staged in
-temporary storage. All devices were queried read-only. The existing camera
-processes still own them. The new reader has no motor, network, ROS or
+temporary storage. Only the chin camera was temporarily taken over for live tests.
+The original readers own all five cameras again. The new reader has no motor, network, ROS or
 Unitree SDK dependency. It uses Linux V4L2, OpenCV for image decoding
 and calibration map conversion, and ARM NEON for stereo. It depends on
 private per-camera calibration and the existing Jetson OS and drivers.
@@ -60,14 +60,46 @@ synthetic plane checks placed 98.3–99.5% of central pixels within 10 mm
 of the generated depth. This tests internal geometry consistency only.
 The Pi and Mac produced identical camera-relative Rust grids from all
 eight replay frames. Physical accuracy, exposure synchronization,
-occlusions in motion and live capture with this new binary remain unverified.
+occlusions in motion and live capture on the other four cameras remain unverified.
+
+## Live chin commissioning on Nano 13
+
+Two ten-second runs of our direct reader in the same scene gave these
+results. The second used a vertical correction fitted on the first
+run's sample 30, so both exposure and geometry changed.
+
+| Setting | Frames including startup | Steady FPS | Timestamp to depth median / p95 ms | Median nonzero depth |
+|---|---:|---:|---:|---:|
+| Auto, factory geometry | 192 | 21.40 | 59.35 / 69.21 | 53.65% |
+| Fixed, fitted geometry | 269 | 29.99 | 43.78 / 52.15 | 52.25% |
+
+Each run discarded one initial buffer and then had contiguous sequences.
+The fixed run averaged 26.9 FPS including startup. Its maximum gap after
+startup was 36.05 ms. Median / p95 computation took 10.88 / 19.48 ms.
+Age starts at the V4L2 monotonic timestamp and ends before transport.
+On the held-out auto sample 120, median absolute vertical correspondence
+error fell from 0.78 to 0.22 output pixels. With the fitted profile,
+the two auto samples had 55–56% coverage and the three fixed samples
+52–53%. Coverage alone cannot establish distance accuracy.
+
+Alternating replay of the three fixed samples gave median JPEG-to-depth
+times of 17.89 ms for OpenCV and 9.80 ms for NEON. Depth matched exactly
+on these pairs and 64 synthetic cases. The three camera-relative Rust
+grids matched byte for byte between Pi and Mac.
+
+For each live test a separate temporary supervisor restored the original
+chin executable. It now runs under a transient user unit until reboot.
+We checked shared-memory updates, restored exposure controls and unchanged
+front reader PID. No boot changes were made. A permanent switch still
+needs compatible output, stale-frame handling, measured targets and
+validation across lighting conditions. Keep the obstacle readers in place.
 
 ## Reproduction
 
 Build profiles locally using the verified private catalog from
-`robot/stereo/catalog.py`. Supply full 1856 × 800 side-by-side JPEG fit
+`robot/stereo/catalog.py`. Supply 1856 × 800 or native 928 × 400 side-by-side JPEG fit
 pairs as camera1.jpg through camera5.jpg. The front fit is required.
-The four other views used factory geometry only for these checks.
+The chin fit is optional. The side and rear views used factory geometry.
 Never commit calibration data, hardware serials or camera images.
 
 ```sh
@@ -106,3 +138,19 @@ It checks monotonic timestamps and drops frames older than 150 ms.
 Its raw output has no timestamps or transforms. Keep it disconnected
 from obstacle and motion inputs. No process takeover or startup change
 is part of this test.
+
+For an already idle chin sensor on this particular Nano, use an empty
+private directory (mode 0700). The helper requires automatic exposure
+at entry, selects UVC exposure 7200 and gain 255 for this scene, and
+attempts restoration on exit including capture errors. It cannot
+recover from a hard kill or power loss. It never stops a reader.
+The measurement writes up to three private JPEG pairs and a CSV.
+Keep them outside the checkout. Run the report on the host with NumPy.
+
+```sh
+python3 "$SOURCE/chin_measure.py" "$BIN/native" "$PROFILES/camera2.map" > capture.csv 2> run.log
+python3 "$SOURCE/report_chin.py" < capture.csv
+```
+
+Check run.log for startup drops and restoration errors. The report
+counts gaps only between accepted frames.

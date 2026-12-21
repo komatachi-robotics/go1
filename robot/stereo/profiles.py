@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import sys
 
+import cv2 as cv
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'tools'))
@@ -41,8 +42,14 @@ def profile(index, record, fit=None):
     correction = None
     if fit is not None:
         jpeg = np.frombuffer(fit.read_bytes(),dtype=np.uint8)
-        q,delta = tracks(*rectifier(eyes,464,400,200)(jpeg))
-        correction = fit_vertical((q-[231.5,199.5])/200,delta[:,1])
+        raw = cv.imdecode(jpeg,cv.IMREAD_GRAYSCALE) if jpeg.size else None
+        if raw is None or raw.shape not in ((400,928),(800,1856)):
+            raise ValueError('invalid calibration pair')
+        # Fit at the output resolution when the input is a native V4L2
+        # sample. rectify_map expresses the vertical shift at focal 200.
+        w,h,f,scale = (232,200,110,2) if raw.shape==(400,928) else (464,400,200,1)
+        q,delta = tracks(*rectifier(eyes,w,h,f,scale=scale)(jpeg))
+        correction = fit_vertical((q-[(w-1)/2,(h-1)/2])/f,delta[:,1]*(200./f))
     for eye,shift in zip(eyes,(correction,None)):
         planes = rectify_map(eye,232,200,110,2,shift)
         for plane,limit in zip(planes,(464,400)):

@@ -73,9 +73,18 @@ struct Camera {
         fmt.type=type;
         request(VIDIOC_G_FMT,&fmt);
         auto &pix=fmt.fmt.pix;
-        if (capture && (pix.width!=928 || pix.height!=400 || pix.pixelformat!=V4L2_PIX_FMT_MJPEG)) {
+        if (capture) {
             pix.width=928; pix.height=400; pix.pixelformat=V4L2_PIX_FMT_MJPEG;
+            pix.field=V4L2_FIELD_ANY;
             request(VIDIOC_S_FMT,&fmt);
+            v4l2_streamparm rate{};
+            rate.type=type;
+            rate.parm.capture.timeperframe={1,30};
+            request(VIDIOC_S_PARM,&rate);
+            auto interval=rate.parm.capture.timeperframe;
+            check(interval.numerator && interval.denominator==30*interval.numerator,
+                  "expected 30 fps");
+
         }
         check(pix.width==928 && pix.height==400 && pix.pixelformat==V4L2_PIX_FMT_MJPEG,
               "expected 928x400 MJPEG");
@@ -129,7 +138,7 @@ struct Depth {
 };
 
 int main(int argc,char** argv) try {
-    check(argc==4,"usage: native --probe|--replay|--trial ID cameraN.map");
+    check(argc==4,"usage: native --probe|--replay|--trial|--measure ID cameraN.map");
     std::string mode=argv[1],id=argv[2];
     check(id.size()==1 && id[0]>='1' && id[0]<='5',"bad camera id");
     int index=id[0]-'1';
@@ -141,21 +150,29 @@ int main(int argc,char** argv) try {
         depth.emit(depth.decode(input.data(),std::cin.gcount()));
         return 0;
     }
-    check(mode=="--trial" || mode=="--probe","bad mode");
+    const bool measure=mode=="--measure";
+    check(measure || mode=="--trial" || mode=="--probe","bad mode");
     Camera cam;
-    cam.open_port(ports[index],mode=="--trial");
+    cam.open_port(ports[index],mode!="--probe");
     if (mode=="--probe") return 0;
     alarm(15); // Also bound a stalled output pipe in the short commissioning run.
     cam.start();
     auto until=Clock::now()+std::chrono::seconds(10);
     int64_t previous=0;
     unsigned frames=0, dropped=0;
+    if (measure) std::cout<<"sequence,capture_us,ready_us,compute_us,valid_pixels\n";
     while (Clock::now()<until) {
         pollfd f{cam.fd,POLLIN,0};
-        check(poll(&f,1,1000)>0 && (f.revents&POLLIN),"capture timeout");
+        int rc=poll(&f,1,previous?1000:3500);
+        if (rc<0 && errno==EINTR) continue;
+        if (rc<0) throw std::system_error(errno,std::generic_category(),"poll");
+        check(rc>0,"capture timeout");
+        check(f.revents&POLLIN,"camera not readable");
         auto b=cam.buffer();
         cam.request(VIDIOC_DQBUF,&b);
         check(b.index<cam.count && b.bytesused<=cam.maps[b.index].length,"camera buffer bounds");
+        if (!frames && !dropped)
+            std::cerr<<"first buffer "<<b.bytesused<<" bytes, flags "<<b.flags<<", sequence "<<b.sequence<<"\n";
         check((b.flags&V4L2_BUF_FLAG_TIMESTAMP_MASK)==V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC,
               "camera clock not monotonic");
         const int64_t us=int64_t(b.timestamp.tv_sec)*1000000+b.timestamp.tv_usec;
@@ -168,8 +185,26 @@ int main(int argc,char** argv) try {
         bool emitted=false;
         if (!(b.flags&V4L2_BUF_FLAG_ERROR) && us>previous && fresh()) {
             previous=us;
+            auto start=Clock::now();
             auto& z=depth.decode(cam.maps[b.index].address,b.bytesused);
-            if (fresh()) { depth.emit(z); emitted=true; }
+            if (fresh()) {
+                if (measure) {
+                    auto compute=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
+                    timespec ts{};
+                    check(clock_gettime(CLOCK_MONOTONIC,&ts)==0,"missing clock");
+                    int64_t ready=int64_t(ts.tv_sec)*1000000+ts.tv_nsec/1000;
+                    std::cout<<b.sequence<<","<<us<<","<<ready<<","<<compute<<","<<cv::countNonZero(z)<<"\n";
+                    // Only the explicit commissioning mode records calibration pairs.
+                    if (frames==30 || frames==120 || frames==220) {
+                        auto path="sample-"+std::to_string(frames)+".jpg";
+                        int file=open(path.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+                        check(file>=0,"cannot create exclusive calibration sample");
+                        auto bytes=write(file,cam.maps[b.index].address,b.bytesused);
+                        check(close(file)==0 && bytes==b.bytesused,"short sample write");
+                    }
+                } else depth.emit(z);
+                emitted=true;
+            }
         }
         cam.request(VIDIOC_QBUF,&b);
         if (emitted) ++frames; else ++dropped;

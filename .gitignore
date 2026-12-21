@@ -3,3 +3,6 @@ target/
 api_token
 __pycache__/
 .DS_Store
+camera[1-5].map
+profile.map
+capture.csv
