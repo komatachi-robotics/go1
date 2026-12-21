@@ -29,6 +29,27 @@ pub enum Fault {
     Speed = 3,      // a joint moves faster than a healthy motor can
     BadTarget = 4,  // NaN or infinity in a target
     StateLost = 5,  // the motor board stopped answering
+    InvalidState = 6,
+    TargetLost = 7,
+    Conflict = 8,
+    Replay = 9,
+    Disarmed = 10,
+    LoopStall = 11,
+    StartupPose = 12,
+}
+
+/// Envelope for the settled MuJoCo lying fixture only. This cannot establish
+/// encoder zero, contact with a real floor or the absence of other controllers.
+pub fn startup_pose(st: &LowState) -> bool {
+    st.rpy[..2].iter().all(|v| v.abs() < 0.1)
+        && st.quat[1].hypot(st.quat[2]) < 0.05
+        && st.gyro.iter().all(|v| v.abs() < 0.15)
+        && st.motors.iter().all(|m| m.dq.abs() < 0.3)
+        && st.motors.chunks_exact(3).all(|leg| {
+            leg[0].q.abs() < 0.5
+                && (1.0..=1.45).contains(&leg[1].q)
+                && (-2.9..=-2.6).contains(&leg[2].q)
+        })
 }
 
 pub struct Limits {
@@ -58,10 +79,35 @@ impl Safety {
     pub fn mode(&self) -> CoreMode { self.mode }
     pub fn fault(&self) -> Fault { self.fault }
 
-    fn trip(&mut self, f: Fault) -> LowCmd {
+    pub fn trip(&mut self, f: Fault) -> LowCmd {
+        if self.mode == CoreMode::Fault { return brake(); }
         self.fault = f;
         self.mode = CoreMode::Fault;
         brake()
+    }
+
+    pub fn state_fault(&self, st: &LowState) -> Option<Fault> {
+        let norm: f32 = st.quat.iter().map(|q| q*q).sum();
+        if !(1..=100).contains(&st.soc) || !(0.95..=1.05).contains(&norm)
+            || !st.rpy.iter().chain(&st.gyro).chain(&st.accel).all(|x| x.is_finite())
+            || st.motors.iter().any(|m| !m.q.is_finite() || !m.dq.is_finite() || !m.tau.is_finite())
+            || st.motors.iter().all(|m| m.q == 0.0) {
+            return Some(Fault::InvalidState);
+        }
+        // Check both representations. Inverted quaternions can fool asin-based tilt checks.
+        let up = 1.0 - 2.0 * (st.quat[1].powi(2) + st.quat[2].powi(2)) / norm;
+        if up < self.limits.tilt_rad.cos() || st.rpy[0].abs() > self.limits.tilt_rad || st.rpy[1].abs() > self.limits.tilt_rad {
+            return Some(Fault::Tilt);
+        }
+        for m in &st.motors {
+            if m.temperature >= self.limits.temp_c {
+                return Some(Fault::Hot);
+            }
+            if m.dq.abs() > self.limits.speed {
+                return Some(Fault::Speed);
+            }
+        }
+        None
     }
 
     /// One tick. `state` None means no fresh state for too long. `target_age_ms` is the age of `targets`.
@@ -73,25 +119,15 @@ impl Safety {
             // Without state we know nothing. Brake if we were driving; stay limp if we were not.
             return if self.mode == CoreMode::Passive { LowCmd::default() } else { self.trip(Fault::StateLost) };
         };
-        if st.rpy[0].abs() > self.limits.tilt_rad || st.rpy[1].abs() > self.limits.tilt_rad {
-            return self.trip(Fault::Tilt);
-        }
-        for m in &st.motors {
-            if m.temperature >= self.limits.temp_c {
-                return self.trip(Fault::Hot);
-            }
-            if m.dq.abs() > self.limits.speed {
-                return self.trip(Fault::Speed);
-            }
-        }
+        if let Some(fault) = self.state_fault(st) { return self.trip(fault); }
         let Some((t, _)) = targets.filter(|(_, age)| *age <= TARGET_TIMEOUT_MS) else {
             // No fresh target: brake after active driving, else stay limp.
             if self.mode == CoreMode::Active {
-                self.mode = CoreMode::Damping;
+                return self.trip(Fault::TargetLost);
             }
-            return if self.mode == CoreMode::Damping { brake() } else { LowCmd::default() };
+            return LowCmd::default();
         };
-        if t.joints.iter().any(|j| !(j.q.is_finite() && j.dq.is_finite() && j.tau.is_finite() && j.kp.is_finite() && j.kd.is_finite())) {
+        if !t.is_finite() {
             return self.trip(Fault::BadTarget);
         }
         if self.mode != CoreMode::Active {
@@ -123,7 +159,7 @@ impl Safety {
     }
 }
 
-/// Velocity damping on all joints: the robot sinks slowly, it does not drop.
+/// Request velocity damping. This cannot guarantee physical stopping or support.
 pub fn brake() -> LowCmd {
     let mut c = LowCmd::default();
     for m in &mut c.motors {
@@ -143,6 +179,8 @@ mod tests {
         let mut b = vec![0u8; 820];
         b[0] = 0xFE;
         b[1] = 0xEF;
+        b[22..26].copy_from_slice(&1f32.to_le_bytes());
+        b[718] = 90;
         for i in 0..JOINTS {
             let o = 75 + i * 32;
             b[o + 1..o + 5].copy_from_slice(&q[i % 3].to_le_bytes());
@@ -198,15 +236,36 @@ mod tests {
     }
 
     #[test]
-    fn stale_target_brakes_and_fresh_target_resumes() {
+    fn stale_target_latches_even_after_fresh_target() {
         let mut s = Safety::new(500.0);
         let st = state(STAND);
         let t = targets(STAND, 40.0);
         s.step(Some(&st), Some((&t, 0)));
         let c = s.step(Some(&st), Some((&t, TARGET_TIMEOUT_MS + 1)));
-        assert_eq!((s.mode(), c.motors[5].kp, c.motors[5].kd), (CoreMode::Damping, 0.0, KD_BRAKE));
+        assert_eq!((s.mode(), c.motors[5].kp, c.motors[5].kd), (CoreMode::Fault, 0.0, KD_BRAKE));
         s.step(Some(&st), Some((&t, 0)));
-        assert_eq!(s.mode(), CoreMode::Active);
+        assert_eq!(s.fault(), Fault::TargetLost);
+    }
+
+    #[test]
+    fn invalid_measurements_latch() {
+        let t = targets(STAND, 40.0);
+        for case in 0..7 {
+            let mut s = Safety::new(500.0);
+            let mut st = state(STAND);
+            match case {
+                0 => st.quat = [0.; 4],
+                1 => st.quat = [0., 1., 0., 0.],
+                2 => st.rpy[1] = f32::NAN,
+                3 => st.motors[7].q = f32::INFINITY,
+                4 => st.soc = 0,
+                5 => st.gyro[0] = f32::NAN,
+                _ => st = state([0.; 3]),
+            }
+            assert_eq!(s.step(Some(&st), Some((&t, 0))), brake());
+            assert_eq!(s.step(Some(&state(STAND)), Some((&t, 0))), brake());
+            assert_eq!(s.mode(), CoreMode::Fault);
+        }
     }
 
     #[test]

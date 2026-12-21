@@ -70,3 +70,70 @@ A delayed kill script cannot prevent the first motion.
    observations. Keep the floor test blocked until those results are reviewed.
 
 No hardware release or automatic rearming mechanism is provided here.
+
+## Follow-up audit of the December 20 archives
+
+The primary Pi sport log records a connection from the Mac on port 8090,
+disconnection, then a Pi-local client on 8091 followed by an SDK trigger.
+The triggerSport log identifies its local port as 8091. The first recorded
+mode 6 and 2 commands appear later, after a new client connection. Mode 2
+also appears with zero velocity. These events predate the collision.
+They distinguish enabling the SDK from requesting locomotion. They do
+not identify the incident sender or establish which commands were accepted.
+
+The primary and backup Pi trees both list sportMode and triggerSport.
+The three Nano startup lists include camera and person-tracking software.
+A list is incomplete evidence of what actually ran. The present boot media
+and collision-day logs were unavailable. Preserve the Pi's .startlog,
+.startlog_bak, sportMode/log and triggerSport/log before another boot,
+along with existing packet captures, service logs and boot configuration.
+Review a read-only copy with a qualified technician. No installation or
+power cycle is part of this audit.
+
+The following commands read offline files. No archive member is executed.
+
+```sh
+python3 tools/audit_boot.py /path/to/backup/*.tar.gz
+python3 tools/check_boot_review.py /path/to/backup/pi.tar.gz
+python3 tools/passive_state.py --audit < recording.pcap
+```
+
+The review check compares both archived launch lists to the candidate,
+which selects zero applications under the observed word-splitting rule.
+It cannot prove that the candidate works on current storage. The packet
+audit reports the observed source address and port for recognizable
+commands. It includes IDLE and flags invalid startup samples. Source
+addresses do not establish operator identity. Packets sent locally on
+the Pi may be absent from an Ethernet capture.
+
+## Simulation interlocks
+
+The simulation harness answers one process-specific challenge on the
+core's standard input and holds the pipe open. The challenge prevents
+reuse across restarts. It is neither authentication nor human approval.
+The core requires 250 ms of fresh simulated state in the folded fixture
+pose and a first target within five seconds of qualification. The pose
+envelope is specific to MuJoCo. It cannot certify real encoder alignment.
+
+A second client, malformed target, sequence discontinuity, invalid state,
+supervisor loss, stop packet or timeout latches a fault. A new valid packet
+cannot clear it. A duplicate board tick does not refresh the 50 ms state
+watchdog. Target timeout is 100 ms. The policy server requires a passive
+first command and a separate stand request, and stops on a 300 ms command
+timeout. Its stop packet shares the same CPU and transport as other
+commands. If the core itself stalls it can only react after it runs again.
+Damping commands do not guarantee that the robot will stop or stay upright.
+
+Run the additional checks on the isolated simulation host after the debug
+build described above.
+
+```sh
+cargo build --offline --release -p go1-core -p go1-policy
+python3 tools/test_faults.py -v
+bash tools/sim_test.sh 'vx=0.2 secs=3'
+```
+
+Set PY to the MuJoCo Python interpreter and MENAGERIE to the unitree_go1
+model directory. The fault tests use a fake board on loopback. The pose
+tests substitute the recorded joint angles into synthetic telemetry.
+None of these checks exercise the stock firmware or actual actuators.

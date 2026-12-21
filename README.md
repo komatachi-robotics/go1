@@ -44,7 +44,7 @@ Four layers. Each lower layer is faster, simpler and has the last word on safety
 
 In the [terrain experiment](docs/terrain-training.md), simulated depth feeds the Rust height map and a separate PPO policy. The deployed walking policy has no depth input.
 
-There are two ways to move the robot, never both at once:
+The historical hardware architecture had two mutually exclusive control paths. Both remain disabled in this checkout.
 
 - **Unitree gaits**: `go1d` talks to Unitree's `Legged_sport` on the Pi. Walk, turn, built-in tricks.
 - **Joint level**: `go1-core` talks to the motor board. `Legged_sport` must be stopped. This is the path for learned policies (jumps, steps).
@@ -53,7 +53,7 @@ Design rules:
 
 - **The real-time loop is one thread with no locks and no allocation.** It sleeps to absolute deadlines, runs at FIFO priority 80 with locked memory on a CPU core that the kernel keeps free (`isolcpus`), on the Pi's PREEMPT_RT kernel.
 - **Fixed binary packets between layers.** No parser, no discovery, no broker. One packet each way per tick. Four computers on one switch do not need more.
-- **Each layer times out the layer above.** No target for 100 ms: `go1-core` brakes the joints. No command: `go1d` stops the walk.
+- **Each layer times out the layer above.** The simulated core latches a damping request after 100 ms without a target. The simulated policy server stops after 300 ms without a command.
 - **A policy cannot reach the motors directly.** `go1-core` clamps angle, gain and torque, limits target speed, starts softly, and latches a braked stop on tilt, motor heat, joint overspeed, a non-finite number or a lost motor link.
 
 ### Measured on the robot

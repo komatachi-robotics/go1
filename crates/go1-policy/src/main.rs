@@ -11,7 +11,7 @@
 //!      GO1_POLICY_LISTEN (serve; default 127.0.0.1:8011).
 
 use go1_policy::{gravity, load, yaw, MAX_YAW, Command, Controller, Gait, HeadingHold, Sensors, DEFAULT_Q, DT, KD, KP};
-use go1_proto::core::{CoreState, JointTarget, Targets, SUBSCRIBE_MAGIC};
+use go1_proto::core::{CoreState, JointTarget, Targets, STOP_MAGIC, SUBSCRIBE_MAGIC};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
@@ -103,11 +103,11 @@ fn run(args: &[String]) {
         }
         let t = t0.elapsed().as_secs_f32();
         let g = gravity(last.quat);
-        let tilt = (g[0] * g[0] + g[1] * g[1]).sqrt().asin();
+        let tilt = (-g[2]).clamp(-1.0, 1.0).acos();
         max_tilt = max_tilt.max(tilt);
         if last.fault != 0 { stop = Some(format!("go1-core fault {}", last.fault)); break; }
         if last_rx.elapsed() > Duration::from_millis(60) { stop = Some("state from go1-core is stale".into()); break; }
-        if tilt > 0.8 { stop = Some(format!("tilt {tilt:.2} rad")); break; }
+        if !tilt.is_finite() || tilt > 0.8 { stop = Some(format!("tilt {tilt:.2} rad")); break; }
         if t >= t_done { break; }
 
         let started = Instant::now();
@@ -134,13 +134,14 @@ fn run(args: &[String]) {
     }
     println!("worst compute per step {worst_us:.0} us; max tilt {max_tilt:.2} rad; end mode {} fault {}", last.mode, last.fault);
     if let Some(why) = stop {
+        let _ = sock.send(&STOP_MAGIC);
         fail(&format!("stopped at {:.1} s: {why}; go1-core brakes", t0.elapsed().as_secs_f32()));
     }
 }
 
 /// Lying pose, robot order: legs folded under the body (calf at go1-core's limit).
 const LIE_Q: [f32; 12] = [-0.1, 1.2, -2.7, 0.1, 1.2, -2.7, -0.1, 1.2, -2.7, 0.1, 1.2, -2.7];
-/// A walk command older than this counts as "stand".
+/// Loss of the high-level command stream latches Stopped.
 const CMD_STALE: Duration = Duration::from_millis(300);
 
 fn rpy(q: [f32; 4]) -> [f32; 3] {
@@ -193,32 +194,50 @@ fn serve() {
         while let Ok(n) = sock.recv(&mut b) {
             if let Some(s) = CoreState::decode(&b[..n]) { last = Some(s); last_rx = Instant::now(); }
         }
-        while let Ok((n, from)) = api.recv_from(&mut b) {
-            if let Some(c) = PolicyCmd::decode(&b[..n]) { cmd = c; cmd_at = Some(Instant::now()); client = Some(from); }
+        // Never allow queued packets to conceal an expired command stream.
+        if cmd_at.is_some_and(|t| t.elapsed() > CMD_STALE) { phase = Phase::Stopped; }
+        for _ in 0..32 {
+            let Ok((n, from)) = api.recv_from(&mut b) else { break };
+            let Some(c) = PolicyCmd::decode(&b[..n]) else { phase = Phase::Stopped; break };
+            if client.is_some_and(|owner| owner != from)
+                || c.seq != cmd.seq.wrapping_add(1)
+                || (client.is_none() && c.action != Action::Passive)
+                || (phase == Phase::Passive && c.action == Action::Walk)
+                || (last.is_none() && c.action != Action::Passive) {
+                phase = Phase::Stopped;
+                break;
+            }
+            cmd = c;
+            cmd_at = Some(Instant::now());
+            client = Some(from);
         }
         let Some(st) = last else { continue };
-        let stale_cmd = cmd_at.map_or(true, |t| t.elapsed() > CMD_STALE);
-        let action = match cmd.action { Action::Walk if stale_cmd => Action::Stand, a => a };
+        let action = cmd.action;
+        if st.fault != 0 || last_rx.elapsed() > Duration::from_millis(60) {
+            phase = Phase::Stopped;
+        }
 
         // Safety while driving.
         if !matches!(phase, Phase::Passive | Phase::Stopped) {
             let g = gravity(st.quat);
-            let tilt = (g[0] * g[0] + g[1] * g[1]).sqrt().asin();
+            let tilt = (-g[2]).clamp(-1.0, 1.0).acos();
             let why = if st.fault != 0 { format!("go1-core fault {}", st.fault) }
                 else if last_rx.elapsed() > Duration::from_millis(60) { "state from go1-core is stale".into() }
-                else if tilt > 0.8 { format!("tilt {tilt:.2} rad") } else { String::new() };
+                else if !tilt.is_finite() || tilt > 0.8 { format!("tilt {tilt:.2} rad") } else { String::new() };
             if !why.is_empty() { eprintln!("go1-policy: stopped: {why}; go1-core brakes"); phase = Phase::Stopped; }
         }
 
         // Transitions.
         let q_now = st.q;
-        match phase {
-            Phase::Passive | Phase::Stopped => {}
-            _ if action == Action::Passive && phase != Phase::Walking => { phase = Phase::Passive; blend = None; }
-            _ => {}
+        if action == Action::Passive && phase != Phase::Passive {
+            phase = Phase::Stopped;
+        }
+        if phase == Phase::Stopped {
+            // Software stop only. The core retains its own target timeout.
+            let _ = sock.send(&STOP_MAGIC);
         }
         match (phase, action) {
-            (Phase::Passive, Action::Stand | Action::Walk) => { blend = Some(Blend::new(q_now, DEFAULT_Q, 3.0)); phase = Phase::StandingUp; }
+            (Phase::Passive, Action::Stand) => { blend = Some(Blend::new(q_now, DEFAULT_Q, 3.0)); phase = Phase::StandingUp; }
             (Phase::StandingUp | Phase::Standing, Action::LieDown) => {
                 let from = blend.as_ref().map_or(DEFAULT_Q, |b| b.at().0);
                 blend = Some(Blend::new(from, LIE_Q, 3.0)); phase = Phase::LyingDown;
@@ -232,7 +251,6 @@ fn serve() {
                     settle = None;
                     match a {
                         Action::LieDown => { blend = Some(Blend::new(q_now, LIE_Q, 3.0)); phase = Phase::LyingDown; }
-                        Action::Passive => { phase = Phase::Passive; blend = None; }
                         _ => { blend = Some(Blend::new(q_now, DEFAULT_Q, 0.5)); phase = Phase::StandingUp; }
                     }
                 }

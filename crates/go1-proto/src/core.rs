@@ -5,6 +5,7 @@ use crate::low::JOINTS;
 
 pub const CORE_PORT: u16 = 8010;
 pub const TARGET_MAGIC: [u8; 4] = *b"G1LC";
+pub const STOP_MAGIC: [u8; 4] = *b"G1ST";
 pub const SUBSCRIBE_MAGIC: [u8; 4] = *b"G1SB";
 pub const STATE_MAGIC: [u8; 4] = *b"G1LS";
 pub const TARGET_LEN: usize = 8 + JOINTS * 20;
@@ -36,6 +37,10 @@ fn get(b: &[u8], o: &mut usize) -> f32 {
 }
 
 impl Targets {
+    pub fn is_finite(&self) -> bool {
+        self.joints.iter().all(|j| [j.q, j.dq, j.tau, j.kp, j.kd].iter().all(|v| v.is_finite()))
+    }
+
     pub fn encode(&self) -> [u8; TARGET_LEN] {
         let mut b = [0u8; TARGET_LEN];
         b[..4].copy_from_slice(&TARGET_MAGIC);

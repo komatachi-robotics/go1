@@ -9,8 +9,10 @@
 //! Environment: GO1_MCU (192.168.123.10:8007), GO1_CORE_LISTEN (0.0.0.0:8010), GO1_CORE_HZ (500),
 //!              GO1_CORE_RT (1: FIFO priority 80 + memory lock), GO1_CORE_CPU (pin to this CPU).
 
-use go1_core::Safety;
-use go1_proto::core::{CoreState, Targets, CORE_PORT, SUBSCRIBE_MAGIC};
+mod permit;
+
+use go1_core::{startup_pose, Fault, Safety, TARGET_TIMEOUT_MS};
+use go1_proto::core::{CoreMode, CoreState, Targets, CORE_PORT, STOP_MAGIC, SUBSCRIBE_MAGIC};
 use go1_proto::low::LowState;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
@@ -52,6 +54,7 @@ fn sleep_until(start: Instant, ns: u64, _: &()) {
 fn main() {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
     let hz: u64 = env("GO1_CORE_HZ", "500").parse().expect("GO1_CORE_HZ");
+    assert_eq!(hz, 500, "only the tested 500 Hz simulation rate is supported");
     let period_ns = 1_000_000_000 / hz;
     let target = env("GO1_MCU", "192.168.123.10:8007");
     let listen = env("GO1_CORE_LISTEN", &format!("127.0.0.1:{CORE_PORT}"));
@@ -62,17 +65,21 @@ fn main() {
     let api = UdpSocket::bind(listen).expect("bind listen");
     api.set_nonblocking(true).unwrap();
 
+    permit::start();
     let rt = if env("GO1_CORE_RT", "1") == "1" { realtime(env("GO1_CORE_CPU", "").parse().ok()) } else { "off".into() };
     eprintln!("go1-core: {hz} Hz, real-time: {rt}");
 
     let mut safety = Safety::new(hz as f32);
     let mut buf = [0u8; 2048];
     let mut state: Option<LowState> = None;
-    let mut state_tick = 0u64;
+    let mut last_state = Instant::now();
+    let mut steady_since = last_state;
+    let mut last_loop = last_state;
+    let mut armed_since = None;
     let mut targets: Option<Targets> = None;
-    let mut target_tick = 0u64;
+    let mut last_target = Instant::now();
     let mut client: Option<(SocketAddr, u64)> = None;
-    let state_timeout = hz / 20; // 50 ms
+    let state_timeout = Duration::from_millis(50);
     let client_timeout = hz; // 1 s
 
     #[cfg(target_os = "linux")]
@@ -91,33 +98,96 @@ fn main() {
         sum_ns += lateness;
         if lateness > 200_000 { late += 1; }
 
-        // Newest motor state (drain the socket; keep only the last packet).
-        while let Ok(n) = mcu.recv(&mut buf) {
-            if let Some(s) = LowState::decode(&buf[..n]) {
-                state = Some(s);
-                state_tick = tick;
-                rx += 1;
-            }
+        // Check real elapsed time BEFORE reading queued packets. A backlog must
+        // never hide a lost stream or a controller stall.
+        let now = Instant::now();
+        if now.duration_since(last_loop) > state_timeout && armed_since.is_some() {
+            safety.trip(Fault::LoopStall);
         }
-        // Newest policy target; any valid packet also registers the sender for state packets.
-        while let Ok((n, from)) = api.recv_from(&mut buf) {
-            if let Some(t) = Targets::decode(&buf[..n]) {
-                targets = Some(t);
-                target_tick = tick;
-                client = Some((from, tick));
-            } else if n >= 4 && buf[..4] == SUBSCRIBE_MAGIC {
-                client = Some((from, tick));
-            }
+        last_loop = now;
+        if now.duration_since(last_state) > state_timeout {
+            steady_since = now;
+            if armed_since.is_some() { safety.trip(Fault::StateLost); }
+        }
+        if targets.is_some() && now.duration_since(last_target) > Duration::from_millis(TARGET_TIMEOUT_MS.into()) {
+            safety.trip(Fault::TargetLost);
         }
 
-        let fresh = state.as_ref().filter(|_| tick - state_tick <= state_timeout);
-        let age_ms = ((tick - target_tick) * 1000 / hz).min(u32::MAX as u64) as u32;
+        // Bound work per tick and validate each frame, including intermediate
+        // samples that would otherwise be hidden by a newer healthy sample.
+        for _ in 0..32 {
+            let Ok(n) = mcu.recv(&mut buf) else { break };
+            let Some(s) = LowState::decode(&buf[..n]).filter(|_| matches!(n, 807 | 820) && buf[2] == 0xff) else {
+                safety.trip(Fault::InvalidState);
+                break;
+            };
+            if let Some(old) = &state {
+                let delta = s.tick.wrapping_sub(old.tick);
+                if delta == 0 { continue; } // duplicate cannot refresh the watchdog
+                if delta >= 1 << 31 { safety.trip(Fault::Replay); break; }
+            } else {
+                steady_since = now;
+            }
+            if let Some(fault) = safety.state_fault(&s) { safety.trip(fault); break; }
+            if targets.is_none() && !startup_pose(&s) {
+                steady_since = now;
+                if armed_since.is_some() { safety.trip(Fault::StartupPose); }
+            }
+            state = Some(s);
+            last_state = now;
+            rx += 1;
+        }
+        let fresh = state.as_ref().filter(|_| now.duration_since(last_state) <= state_timeout);
+        if permit::open() && fresh.is_some() && now.duration_since(steady_since) >= Duration::from_millis(250) {
+            armed_since.get_or_insert(now);
+        }
+        if armed_since.is_some() && !permit::open() { safety.trip(Fault::Disarmed); }
+        if targets.is_none() && armed_since.is_some_and(|t| now.duration_since(t) > Duration::from_secs(5)) {
+            safety.trip(Fault::Disarmed);
+        }
+        for _ in 0..32 {
+            let Ok((n, from)) = api.recv_from(&mut buf) else { break };
+            if buf[..n] == STOP_MAGIC {
+                safety.trip(Fault::Disarmed);
+                break;
+            }
+            if client.is_some_and(|(owner, _)| owner != from) {
+                safety.trip(Fault::Conflict);
+                break;
+            }
+            if buf[..n] == SUBSCRIBE_MAGIC {
+                client = Some((from, tick));
+                continue;
+            }
+            let Some(t) = Targets::decode(&buf[..n]) else {
+                safety.trip(Fault::BadTarget);
+                break;
+            };
+            if fresh.is_some_and(|s| !startup_pose(s)) && targets.is_none() {
+                safety.trip(Fault::StartupPose);
+                break;
+            }
+            if client.is_none() || armed_since.is_none() || !permit::open() {
+                safety.trip(Fault::Disarmed);
+                break;
+            }
+            if t.seq != targets.map_or(1, |prev| prev.seq.wrapping_add(1)) {
+                safety.trip(Fault::Replay);
+                break;
+            }
+            if !t.is_finite() { safety.trip(Fault::BadTarget); break; }
+            targets = Some(t);
+            last_target = now;
+            client = Some((from, tick));
+        }
+        let age_ms = last_target.elapsed().as_millis().min(u32::MAX as u128) as u32;
         let cmd = safety.step(fresh, targets.as_ref().map(|t| (t, age_ms)));
         let _ = mcu.send(&cmd.encode());
 
         if let (Some((addr, seen)), Some(s)) = (client, state.as_ref()) {
             if tick - seen > client_timeout {
-                client = None;
+                // Keep the original owner for this process lifetime.
+                if safety.mode() == CoreMode::Active { safety.trip(Fault::Conflict); }
             } else {
                 let mut out = CoreState {
                     tick: tick as u32, mode: safety.mode() as u8, fault: safety.fault() as u8, soc: s.soc,

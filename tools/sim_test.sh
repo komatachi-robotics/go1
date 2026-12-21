@@ -6,16 +6,20 @@ set -u
 export GO1_SIM=1
 PY=${PY:-python3}; M=${MENAGERIE:?set MENAGERIE to mujoco_menagerie/unitree_go1}/scene.xml; OUT=${OUT:-/tmp/go1-sim}
 mkdir -p "$OUT"; root=$(cd "$(dirname "$0")/.." && pwd)
-i=0
+i=0; jobs_to_wait=()
 for args in "$@"; do
   i=$((i + 1)); port=$((18000 + i * 10)); secs=$(echo "$args" | sed -n 's/.*secs=\([0-9.]*\).*/\1/p'); secs=${secs:-6}
   (
     SIM_PORT=$port SIM_LOG="$OUT/$i.csv" "$PY" -I "$root/tools/sim_mcu.py" "$M" $(echo "$secs + 14" | bc) > "$OUT/$i.sim" 2>&1 &
+    board=$!
     sleep 1.5
-    GO1_MCU=127.0.0.1:$port GO1_CORE_LISTEN=127.0.0.1:$((port + 1)) GO1_CORE_RT=0 "${CARGO_TARGET_DIR:-$root/target}/release/go1-core" > "$OUT/$i.core" 2>&1 &
-    core=$!; sleep 0.5
-    GO1_POLICY="$root/models/wtw.bin" GO1_CORE=127.0.0.1:$((port + 1)) "${CARGO_TARGET_DIR:-$root/target}/release/go1-policy" run $args secs=$secs > "$OUT/$i.run" 2>&1
-    kill $core; wait
+    "$PY" -I "$root/tools/sim_session.py" "$port" $args secs="$secs" > "$OUT/$i.run" 2> "$OUT/$i.core" || {
+      cat "$OUT/$i.core" >&2
+      kill "$board" 2>/dev/null || true
+      wait "$board"
+      exit 1
+    }
+    wait "$board" || exit 1
     "$PY" -I - "$OUT/$i.csv" "$secs" "$args" <<'PYEOF'
 import sys, csv, math
 rows = [r for r in csv.DictReader(open(sys.argv[1]))]; secs = float(sys.argv[2])
@@ -30,8 +34,11 @@ c, s = math.cos(yaw[a]), math.sin(yaw[a])
 fwd, side = c * dx + s * dy, -s * dx + c * dy
 fell = min(z[a:b + 1]) < 0.15
 print(f"{sys.argv[3]:28s} forward {fwd/dt:+.2f} m/s  side {side/dt:+.2f} m/s  yaw {dyaw/dt:+.2f} rad/s  height {min(z[a:b+1]):.2f}-{max(z[a:b+1]):.2f} m  {'FELL' if fell else 'ok'}")
+sys.exit(int(fell))
 PYEOF
-    tail -1 "$OUT/$i.run" | grep -E "stopped|fault [1-9]" || true
   ) &
+  jobs_to_wait+=("$!")
 done
-wait
+result=0
+for job in "${jobs_to_wait[@]}"; do wait "$job" || result=1; done
+exit "$result"

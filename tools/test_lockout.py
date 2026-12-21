@@ -55,6 +55,22 @@ class Lockout(unittest.TestCase):
             self.assertEqual(state["joints"], [i/8 for i in range(12)])
             self.assertEqual(state["battery"], 91)
 
+    def test_audit_distinguishes_idle_and_movement(self):
+        for mode, speed in [(0, 0.), (2, .5)]:
+            data = bytearray(self.capture()[:40+42+129])
+            struct.pack_into("<II", data, 32, 171, 171)
+            struct.pack_into("!H", data, 56, 157)
+            data[66:74] = bytes([192, 168, 123, 162, 192, 168, 123, 161])
+            struct.pack_into("!HHH", data, 74, 8090, 8082, 137)
+            data[82+22] = mode
+            struct.pack_into("<3f", data, 82+53, speed, 0., 0.)
+            self.assertEqual(list(frames(io.BytesIO(data))), [])
+            event, = frames(io.BytesIO(data), audit=True)
+            self.assertEqual(event["source"], "192.168.123.162:8090")
+            self.assertEqual((event["mode"], event["velocity"][0]), (mode, speed))
+        event, = frames(io.BytesIO(self.capture(zero=True)), audit=True)
+        self.assertEqual(event["kind"], "invalid_state")
+
     def test_no_invented_state(self):
         self.assertEqual(list(frames(io.BytesIO(self.capture(port=3000)))), [])
         for bad in [b"", self.capture(zero=True), self.capture()[:-1]]:
