@@ -182,3 +182,37 @@ two-second measurement window. The 20 mm test threshold is a regression
 check for this scene. The 2 m/s request achieved 1.52 m/s forward with
 0.13 m/s lateral drift. The turning case also translated. Neither result
 is suitable for estimating real-world clearance or stopping distance.
+
+## Collision log recovered on the next boot
+
+This supersedes the earlier availability notes. A read-only SSH copy at
+24 seconds of uptime preserved the preceding sportMode/log, triggerSport/log,
+.startlog_bak, active start list, update script and keeper before the new
+sport process opened its log. The current .startlog was missing then.
+The raw files are held locally outside Git. No high-level or joint-level
+requests were used on this boot.
+
+The preceding sport log records the Mac client on 8090 disconnecting,
+then the Pi client on 8091 connecting immediately before SDK activation.
+A local 8084 connection and another Mac connection and disconnection
+follow. The controller specifically attributes its transition to trotting
+to a small margin. The next line reports unavailable obstacle range data.
+Later it reports an overheat-related switch to damping. The log does not
+specify which component, measured temperature, or whether the detection
+was correct. Do not equate this with a confirmed battery fault.
+
+No mode request or velocity command is identified in that log. The event
+order supports a controller-initiated balance response as a hypothesis.
+It does not explain the underlying margin condition or exclude other inputs.
+
+On the subsequent boot the Pi independently triggered the SDK at about
+42 seconds with no Mac control traffic. At 61 seconds appTransit owned
+8083 and 8084, connected to the stock controller's 8082 and 8010.
+Socket ownership on this boot cannot identify the contents of prior
+packets. No trotting transition was recorded in the samples through 61
+seconds. That is not proof of physical rest.
+
+The live primary startup list still includes sportMode, triggerSport,
+appTransit and utrack. No startup or motor configuration was changed.
+Retain the hardware lockout. Include the thermal event, collision damage,
+startup stance, balance state and missing range data in the service review.
