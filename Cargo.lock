@@ -431,6 +431,7 @@ name = "go1-agent"
 version = "0.2.0"
 dependencies = [
  "anthropic",
+ "go1-proto",
  "schemars",
  "serde",
  "serde_json",
@@ -488,6 +489,7 @@ version = "0.2.0"
 name = "go1ctl"
 version = "0.2.0"
 dependencies = [
+ "go1-proto",
  "serde_json",
 ]
 

@@ -1,3 +1,4 @@
+raise SystemExit("Go1 hardware locked out: this tool can transmit control commands")
 """Acceptance test: FORCE_STAND with a small body pitch, in place. Then back to level."""
 import os, socket, sys, time
 sys.path.insert(0, os.environ.get("FREE_DOG_SDK", "../free-dog-sdk"))

@@ -3,6 +3,7 @@
 # Usage: tools/sim_test.sh "vx=0.5" "gait=pronk vx=0.3" ...   Needs MuJoCo (pip install mujoco) and
 # MuJoCo Menagerie's unitree_go1. Env: PY (python with mujoco), MENAGERIE (path to unitree_go1), OUT (log dir).
 set -u
+export GO1_SIM=1
 PY=${PY:-python3}; M=${MENAGERIE:?set MENAGERIE to mujoco_menagerie/unitree_go1}/scene.xml; OUT=${OUT:-/tmp/go1-sim}
 mkdir -p "$OUT"; root=$(cd "$(dirname "$0")/.." && pwd)
 i=0
@@ -11,9 +12,9 @@ for args in "$@"; do
   (
     SIM_PORT=$port SIM_LOG="$OUT/$i.csv" "$PY" -I "$root/tools/sim_mcu.py" "$M" $(echo "$secs + 14" | bc) > "$OUT/$i.sim" 2>&1 &
     sleep 1.5
-    GO1_MCU=127.0.0.1:$port GO1_CORE_LISTEN=127.0.0.1:$((port + 1)) GO1_CORE_RT=0 "$root/target/release/go1-core" > "$OUT/$i.core" 2>&1 &
+    GO1_MCU=127.0.0.1:$port GO1_CORE_LISTEN=127.0.0.1:$((port + 1)) GO1_CORE_RT=0 "${CARGO_TARGET_DIR:-$root/target}/release/go1-core" > "$OUT/$i.core" 2>&1 &
     core=$!; sleep 0.5
-    GO1_POLICY="$root/models/wtw.bin" GO1_CORE=127.0.0.1:$((port + 1)) "$root/target/release/go1-policy" run $args secs=$secs > "$OUT/$i.run" 2>&1
+    GO1_POLICY="$root/models/wtw.bin" GO1_CORE=127.0.0.1:$((port + 1)) "${CARGO_TARGET_DIR:-$root/target}/release/go1-policy" run $args secs=$secs > "$OUT/$i.run" 2>&1
     kill $core; wait
     "$PY" -I - "$OUT/$i.csv" "$secs" "$args" <<'PYEOF'
 import sys, csv, math

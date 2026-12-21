@@ -14,8 +14,9 @@ fn main() {
     let listen = args.next().unwrap_or_else(|| "127.0.0.1:8082".into());
     let robot: SocketAddr = args.next().unwrap_or_else(|| "192.168.123.161:8082".into()).parse().expect("robot address");
 
+    go1_proto::lockout::simulation(&[&listen, &robot.to_string()]);
     let front = UdpSocket::bind(&listen).expect("bind listen address");
-    let back = UdpSocket::bind("0.0.0.0:0").expect("bind robot-side socket");
+    let back = UdpSocket::bind("127.0.0.1:0").expect("bind robot-side socket");
     let client: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
     eprintln!("go1-relay: {listen} -> {robot}");
 

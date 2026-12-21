@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+raise SystemExit("Go1 hardware locked out: this tool can transmit control commands")
 """Go1 HTTP API. Runs next to the unitree_ros driver (ROS 2 Humble) on the robot.
 All motion is bounded: speed limits, max duration, automatic stop when a move ends."""
 import json, math, os, threading, time, urllib.request

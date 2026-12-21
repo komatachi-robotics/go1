@@ -3,6 +3,7 @@
 //! Non-Edu robots (Air/Pro) ignore motion commands unless the CRC has Unitree's
 //! "encrypted" form. Edu robots accept it too, so we always send it.
 
+pub mod lockout;
 pub mod core;
 pub mod policy;
 pub mod low;

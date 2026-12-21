@@ -175,6 +175,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
     let api = Api { host: env("GO1_API", "192.168.123.15:8000"), token: env("GO1_API_TOKEN", "") };
+    go1_proto::lockout::simulation(&[&api.host]);
     let camera = env("GO1_CAMERA", "face");
     let max_steps: usize = env("GO1_AGENT_MAX_STEPS", "20").parse().unwrap_or(20);
     let client = Client::from_env()?;

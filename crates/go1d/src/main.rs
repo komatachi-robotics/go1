@@ -3,7 +3,7 @@
 //! One thread speaks the Unitree high-level UDP protocol at a fixed rate.
 //! One thread serves a small HTTP API. All motion is bounded: speed limits,
 //! a maximum duration, and an automatic stop when a move ends.
-//! The daemon is passive at start: it reads state and moves nothing until asked.
+//! Hardware locked out. The original sport backend transmits IDLE even at startup.
 //!
 //! Backends (GO1_BACKEND): "sport" (default) drives Unitree's own controller over the high-level protocol;
 //! "policy" drives `go1-policy serve` (learned policy through go1-core) at GO1_POLICY_ADDR (127.0.0.1:8011).
@@ -34,7 +34,7 @@ const LOOP_HZ: u64 = 200;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Goal {
-    Passive,                    // send IDLE: read state only
+    Passive,                    // legacy sport backend transmits IDLE, not receive-only
     Stand,                      // stand up and hold
     Move { cmd: HighCmd, until: Instant },
     LieDown { since: Instant }, // stand down, then motors off (damping)
@@ -243,9 +243,11 @@ fn respond(req: tiny_http::Request, code: u16, body: Value) {
 
 fn main() {
     let robot = env("GO1_ROBOT", "192.168.123.161:8082");
-    let listen = env("GO1_LISTEN", "0.0.0.0:8000");
+    let listen = env("GO1_LISTEN", "127.0.0.1:8000");
+    go1_proto::lockout::simulation(&[&listen]);
     let token = env("GO1_API_TOKEN", "");
     // GO1_CAMERAS="face=http://192.168.123.13:8780/face.jpg,left=http://..."
+    if !env("GO1_CAMERAS", "").is_empty() { panic!("Go1 hardware locked out: simulation images only"); }
     let cameras: Vec<(String, String)> = env("GO1_CAMERAS", "")
         .split(',')
         .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))

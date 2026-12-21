@@ -1,5 +1,7 @@
 # go1
 
+**Hardware locked out after a startup collision.** Keep the robot powered off. This checkout supports simulation only. Read the [incident and release criteria](docs/incident-lockout.md). Existing installations can still move on boot.
+
 Full control of a Unitree Go1 (Air, Pro, Edu) from your own software. By Komatachi Robotics.
 
 The Go1 is a discontinued robot with old onboard computers and a closed controller. This repository has the tools and the notes that open it: a control daemon in Rust, a ROS 2 Humble setup, camera access, and network setup for remote work.
@@ -71,18 +73,15 @@ A Go1 Air or Pro answers state requests from the official SDK, so the link looks
 
 `go1d` always sends the encrypted form. For the ROS 2 driver, `go1-relay` rewrites the CRC between the driver and the robot.
 
-## go1d
+## go1d simulation
 
-```
-make test
-make arm          # needs zig and: cargo install cargo-zigbuild
-scp target/aarch64-unknown-linux-gnu/release/go1d unitree@192.168.123.15:
-```
+Use an isolated machine with no forwarding to a controller. The commands below
+use the simulated HTTP daemon and a local client.
 
-Run on the robot:
-
-```
-GO1_API_TOKEN=<secret> GO1_CAMERAS="face=http://192.168.123.13:8780/face.jpg" ./go1d
+```sh
+GO1_SIM=1 GO1_LISTEN=127.0.0.1:8017 go1d
+# In another terminal
+GO1_SIM=1 GO1_API=127.0.0.1:8017 go1ctl state
 ```
 
 | Endpoint | Function |
@@ -93,15 +92,11 @@ GO1_API_TOKEN=<secret> GO1_CAMERAS="face=http://192.168.123.13:8780/face.jpg" ./
 | `POST /move` | `{"vx":0.2,"vy":0,"yaw":0,"duration":1.5}`; limited speed and duration; stops by itself |
 | `POST /stop` | Stop a move; does not make a lying robot stand up |
 | `POST /lie_down` | Lie down, then motors off |
-| `POST /passive` | Send no motion commands; read state only |
+| `POST /passive` | Return to the passive goal. The historical sport backend still transmits IDLE |
 
-The daemon is passive at start. It moves nothing until a request tells it to.
-
-From a shell: `go1ctl state`, `go1ctl stand`, `go1ctl move 0.2 0 0 1.5`, `go1ctl camera face out.jpg`.
-
-Settings are environment variables: `GO1_ROBOT` (default `192.168.123.161:8082`), `GO1_LISTEN` (default `0.0.0.0:8000`), `GO1_API_TOKEN`, `GO1_CAMERAS`.
-
-**The robot serves one client at a time.** While one program talks to port 8082, all others get no answer. Run one daemon and let everything else use its API.
+The API stop endpoint can request a standing posture. It cannot provide
+independent emergency stopping. For offline packet analysis see
+[receive-only diagnostics](docs/incident-lockout.md).
 
 ## go1-agent: see and drive
 
@@ -109,7 +104,7 @@ Settings are environment variables: `GO1_ROBOT` (default `192.168.123.161:8082`)
 
 ```sh
 ant auth login            # or set ANTHROPIC_API_KEY
-GO1_API=192.168.123.15:8000 GO1_API_TOKEN=... go1-agent "walk to the red rug and stop in front of it"
+GO1_SIM=1 GO1_API=127.0.0.1:8017 GO1_API_TOKEN=... go1-agent "walk to the red rug and stop in front of it"
 ```
 
 To try it with no robot, start the daemon in simulation (state follows the commands, the camera returns one fixed JPEG):

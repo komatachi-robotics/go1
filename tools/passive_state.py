@@ -1,0 +1,67 @@
+"""Decode existing Ethernet PCAP from stdin. No sockets, commands or polling.
+
+Accept classic PCAP with microsecond timestamps. Use a receive-only mirror
+or an offline capture. Data are diagnostic only and never authorize motion.
+"""
+import json
+import math
+import struct
+import sys
+
+
+def decode(frame):
+    # Untagged Ethernet, IPv4 without options, unfragmented UDP.
+    if (len(frame) < 42 or frame[12:15] != b"\x08\x00\x45"
+            or frame[23] != 17 or int.from_bytes(frame[20:22], "big") & 0x3fff):
+        return None
+    size = int.from_bytes(frame[16:18], "big")
+    port, _, length = struct.unpack_from("!HHH", frame, 34)
+    if size != length + 20 or len(frame) < 14 + size:
+        return None
+    b = frame[42:14+size]
+    if b[:2] != b"\xfe\xef":
+        return None
+    source = frame[26:30]
+    if source == bytes([192, 168, 123, 161]) and port == 8082 and len(b) == 1087:
+        stride, soc, mode = 38, b[838], b[885]
+    elif source == bytes([192, 168, 123, 10]) and port == 8007 and len(b) in (807, 820):
+        stride, soc, mode = 32, b[718], None
+    else:
+        return None
+    q = [struct.unpack_from("<f", b, 76+i*stride)[0] for i in range(12)]
+    rpy = list(struct.unpack_from("<3f", b, 62))
+    if not 0 < soc <= 100 or not any(q) or not all(map(math.isfinite, q+rpy)):
+        raise ValueError("invalid or uninitialized telemetry")
+    return dict(mode=mode, battery=soc, joints=q, rpy=rpy)
+
+
+def frames(stream):
+    header = stream.read(24)
+    order = {b"\xd4\xc3\xb2\xa1": "<", b"\xa1\xb2\xc3\xd4": ">"}.get(header[:4])
+    if not order or len(header) != 24 or struct.unpack_from(order+"I", header, 20)[0] != 1:
+        raise ValueError("expected classic Ethernet PCAP")
+    while True:
+        record = stream.read(16)
+        if not record:
+            return
+        sec, us, n, original = struct.unpack(order+"IIII", record)
+        if n > 65535 or n != original or us >= 1000000:
+            raise ValueError("invalid or truncated capture")
+        data = stream.read(n)
+        if len(data) != n:
+            raise ValueError("incomplete frame")
+        state = decode(data)
+        if state is not None:
+            yield dict(capture_us=sec*1000000+us, **state)
+
+
+if __name__ == "__main__":
+    count = 0
+    try:
+        for state in frames(sys.stdin.buffer):
+            print(json.dumps(state), flush=True)
+            count += 1
+    except (ValueError, struct.error) as error:
+        sys.exit(str(error))
+    if not count:
+        sys.exit("No supported state packets. Unknown robot state.")

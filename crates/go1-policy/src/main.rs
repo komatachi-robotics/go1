@@ -66,7 +66,8 @@ fn run(args: &[String]) {
     let (cmd, secs) = parse(args);
     let mut ctl = controller();
     let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
-    let sock = UdpSocket::bind("0.0.0.0:0").expect("bind");
+    go1_proto::lockout::simulation(&[&core]);
+    let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
     sock.connect(&core).expect("connect");
     sock.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
     let mut b = [0u8; 512];
@@ -163,9 +164,11 @@ fn serve() {
     let mut ctl = controller();
     let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
     let listen = std::env::var("GO1_POLICY_LISTEN").unwrap_or_else(|_| "127.0.0.1:8011".into());
-    let sock = UdpSocket::bind("0.0.0.0:0").expect("bind");
+    go1_proto::lockout::simulation(&[&core]);
+    let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
     sock.connect(&core).expect("connect");
     sock.set_nonblocking(true).unwrap();
+    go1_proto::lockout::simulation(&[&listen]);
     let api = UdpSocket::bind(&listen).unwrap_or_else(|e| fail(&format!("bind {listen}: {e}")));
     api.set_nonblocking(true).unwrap();
     println!("go1-policy serve: commands on udp {listen}, go1-core at {core}");

@@ -1,4 +1,5 @@
 #!/bin/sh
+echo "Go1 hardware locked out" >&2; exit 78
 # Start the Go1 ROS 2 driver + HTTP API in Docker on this Nano. The robot STANDS UP.
 # Usage: sudo sh api_start.sh   (token is read from /home/unitree/go1/api_token)
 docker rm -f go1-driver >/dev/null 2>&1

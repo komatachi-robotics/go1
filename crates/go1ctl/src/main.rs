@@ -13,6 +13,7 @@ use std::time::Duration;
 
 fn request(method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Vec<u8>), String> {
     let host = std::env::var("GO1_API").unwrap_or_else(|_| "192.168.123.15:8000".into());
+    go1_proto::lockout::simulation(&[&host]);
     let token = std::env::var("GO1_API_TOKEN").unwrap_or_default();
     let addr = host.parse().map_err(|_| format!("GO1_API must be ip:port, got {host}"))?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| format!("cannot reach go1d at {host}: {e}"))?;

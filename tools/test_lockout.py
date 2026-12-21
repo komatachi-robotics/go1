@@ -1,0 +1,66 @@
+"""Offline regression checks. Build the workspace in debug mode first."""
+import io
+import os
+from pathlib import Path
+import struct
+import subprocess
+import unittest
+
+from passive_state import frames
+
+
+class Lockout(unittest.TestCase):
+    def test_review_list_has_no_launchable_words(self):
+        # The backed-up startup script splits words, even inside comments.
+        words = Path("pi/startlist.review-only").read_text().split()
+        self.assertIn("#sportMode", words)
+        self.assertIn("#triggerSport", words)
+        self.assertTrue(all(w.startswith("#") and w[1:].isalnum() for w in words))
+
+    def test_commands_refused(self):
+        target = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug"
+        # Deliberately use only loopback, even if a future regression removes a guard.
+        env = dict(PATH=os.environ["PATH"], GO1_MCU="127.0.0.1:19801",
+                   GO1_CORE="127.0.0.1:19802", GO1_API="127.0.0.1:19803",
+                   GO1_ROBOT="127.0.0.1:19804")
+        for cmd in ["go1d", "go1-core", "go1-policy run", "go1-policy serve",
+                    "go1-low probe", "go1-relay 127.0.0.1:19805 127.0.0.1:19804",
+                    "go1ctl state", "go1-agent inspect"]:
+            with self.subTest(cmd=cmd):
+                binary, *args = cmd.split()
+                result = subprocess.run([target/binary, *args], env=env, timeout=4,
+                                        capture_output=True)
+                self.assertEqual(result.returncode, 78, result.stderr)
+                self.assertIn(b"locked out", result.stderr)
+
+    def capture(self, low=False, zero=False, port=None):
+        n = 820 if low else 1087
+        frame = bytearray(42+n)
+        frame[12:15] = b"\x08\x00\x45"
+        frame[23] = 17
+        frame[26:30] = bytes([192, 168, 123, 10 if low else 161])
+        struct.pack_into("!H", frame, 16, n+28)
+        struct.pack_into("!HHH", frame, 34, port or (8007 if low else 8082), 9000, n+8)
+        frame[42:44] = b"\xfe\xef"
+        if not zero:
+            frame[42+(718 if low else 838)] = 91
+            for i in range(12):
+                struct.pack_into("<f", frame, 42+76+i*(32 if low else 38), i/8)
+        return (struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
+                + struct.pack("<IIII", 1, 2, len(frame), len(frame)) + frame)
+
+    def test_both_motor_layouts(self):
+        for low in (True, False):
+            state, = frames(io.BytesIO(self.capture(low)))
+            self.assertEqual(state["joints"], [i/8 for i in range(12)])
+            self.assertEqual(state["battery"], 91)
+
+    def test_no_invented_state(self):
+        self.assertEqual(list(frames(io.BytesIO(self.capture(port=3000)))), [])
+        for bad in [b"", self.capture(zero=True), self.capture()[:-1]]:
+            with self.assertRaises(ValueError):
+                list(frames(io.BytesIO(bad)))
+
+
+if __name__ == "__main__":
+    unittest.main()

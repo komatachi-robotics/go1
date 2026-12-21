@@ -16,7 +16,8 @@ const KD: f32 = 1.0;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mcu = std::env::var("GO1_MCU").unwrap_or_else(|_| "192.168.123.10:8007".into());
-    let sock = UdpSocket::bind("0.0.0.0:0").expect("bind");
+    go1_proto::lockout::simulation(&[&mcu]);
+    let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
     sock.connect(&mcu).expect("connect");
     sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
     let mut buf = [0u8; 2048];
@@ -93,7 +94,8 @@ fn main() {
             let joint: usize = args.get(1).and_then(|s| s.parse().ok()).filter(|j| *j < 12).expect("joint 0..11");
             let amp: f32 = args.get(2).and_then(|s| s.parse::<f32>().ok()).expect("amplitude in rad").clamp(-MAX_SWING, MAX_SWING);
             let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
-            let sock = UdpSocket::bind("0.0.0.0:0").expect("bind");
+            go1_proto::lockout::simulation(&[&core]);
+            let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
             sock.connect(&core).expect("connect");
             sock.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
             let mut b = [0u8; 512];
@@ -139,7 +141,8 @@ fn main() {
             use go1_proto::core::{CoreState, JointTarget, Targets, SUBSCRIBE_MAGIC};
             const POSE: [f32; 12] = [-0.1, 0.8, -1.5, 0.1, 0.8, -1.5, -0.1, 1.0, -1.5, 0.1, 1.0, -1.5];
             let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
-            let sock = UdpSocket::bind("0.0.0.0:0").expect("bind");
+            go1_proto::lockout::simulation(&[&core]);
+            let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
             sock.connect(&core).expect("connect");
             sock.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
             let mut b = [0u8; 512];

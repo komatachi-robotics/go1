@@ -53,10 +53,13 @@ fn main() {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
     let hz: u64 = env("GO1_CORE_HZ", "500").parse().expect("GO1_CORE_HZ");
     let period_ns = 1_000_000_000 / hz;
-    let mcu = UdpSocket::bind("0.0.0.0:0").expect("bind");
-    mcu.connect(env("GO1_MCU", "192.168.123.10:8007")).expect("connect");
+    let target = env("GO1_MCU", "192.168.123.10:8007");
+    let listen = env("GO1_CORE_LISTEN", &format!("127.0.0.1:{CORE_PORT}"));
+    go1_proto::lockout::simulation(&[&target, &listen]);
+    let mcu = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    mcu.connect(target).expect("connect");
     mcu.set_nonblocking(true).unwrap();
-    let api = UdpSocket::bind(env("GO1_CORE_LISTEN", &format!("0.0.0.0:{CORE_PORT}"))).expect("bind listen");
+    let api = UdpSocket::bind(listen).expect("bind listen");
     api.set_nonblocking(true).unwrap();
 
     let rt = if env("GO1_CORE_RT", "1") == "1" { realtime(env("GO1_CORE_CPU", "").parse().ok()) } else { "off".into() };
