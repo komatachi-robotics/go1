@@ -216,3 +216,25 @@ The live primary startup list still includes sportMode, triggerSport,
 appTransit and utrack. No startup or motor configuration was changed.
 Retain the hardware lockout. Include the thermal event, collision damage,
 startup stance, balance state and missing range data in the service review.
+
+## Future-boot containment applied on the Pi
+
+After the operator reported standing on the subsequent boot, both Pi
+start lists were backed up, atomically replaced and independently read
+back over SSH. Each now selects only roscore, configNetwork and 07obstacle.
+The last entry launches LCM and obstacle processing, including traversal
+and avoidance nodes. It is not a verified motor isolation mechanism.
+The earlier empty review fixture is separate from these live lists.
+
+Neither list selects sportMode (which launches the keeper), triggerSport,
+appTransit or utrack. Programming, the tunnel, dependency updates and the
+web monitor are also absent. Stock remote and app behavior may be unavailable
+after restart. No controller was killed and no reboot was issued. The change
+only affects later processing of these lists. No motor command or state
+probe was used. The existing session remains capable of motion.
+
+The originals are in /home/pi/go1-before-boot-lockout-kgitj5uc and were
+copied to the external evidence directory outside Git with the replacements.
+Both original hashes matched the pre-edit files. No powered startup test
+was performed. Treat physical motor inhibition as unverified. Keep the
+hardware lockout and all commissioning conditions in force.
