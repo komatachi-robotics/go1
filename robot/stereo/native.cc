@@ -1,5 +1,6 @@
 // Linux USB stereo reader. No camera SDK, ROS, network service or command output.
 #include "fast_bm.hpp"
+#include "capture_clock.hpp"
 #include "sampling.hpp"
 #include <opencv2/imgcodecs.hpp>
 #include <arpa/inet.h>
@@ -138,7 +139,13 @@ struct Depth {
 };
 
 int main(int argc,char** argv) try {
-    check(argc==4,"usage: native --probe|--replay|--trial|--measure ID cameraN.map");
+    CaptureClock timing;
+    if (argc==3 && std::string(argv[1])=="--clock") {
+        std::cout<<timing.read(CaptureClock::micros(CLOCK_MONOTONIC),argv[2])<<"\n";
+        return 0;
+    }
+    const bool timed=argc==5 && std::string(argv[1])=="--timed";
+    check(argc==4 || timed,"usage: native MODE ID cameraN.map [clock for --timed]");
     std::string mode=argv[1],id=argv[2];
     check(id.size()==1 && id[0]>='1' && id[0]<='5',"bad camera id");
     int index=id[0]-'1';
@@ -151,7 +158,8 @@ int main(int argc,char** argv) try {
         return 0;
     }
     const bool measure=mode=="--measure";
-    check(measure || mode=="--trial" || mode=="--probe","bad mode");
+    check(timed || measure || mode=="--trial" || mode=="--probe","bad mode");
+    if (timed) timing.read(CaptureClock::micros(CLOCK_MONOTONIC),argv[4]);
     Camera cam;
     cam.open_port(ports[index],mode!="--probe");
     if (mode=="--probe") return 0;
@@ -202,7 +210,17 @@ int main(int argc,char** argv) try {
                         auto bytes=write(file,cam.maps[b.index].address,b.bytesused);
                         check(close(file)==0 && bytes==b.bytesused,"short sample write");
                     }
-                } else depth.emit(z);
+                } else {
+                    if (timed) {
+                        // LE header, version 1. Do not pipe this into a raw depth worker.
+                        const int64_t stamp=timing.read(us,argv[4]);
+                        uint32_t header[4]={0x3144544bU,uint32_t(index+1),b.sequence,92800};
+                        std::cout.write(reinterpret_cast<const char*>(header),sizeof(header));
+                        std::cout.write(reinterpret_cast<const char*>(&us),sizeof(us));
+                        std::cout.write(reinterpret_cast<const char*>(&stamp),sizeof(stamp));
+                    }
+                    depth.emit(z);
+                }
                 emitted=true;
             }
         }

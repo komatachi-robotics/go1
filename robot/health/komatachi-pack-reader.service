@@ -1,0 +1,12 @@
+[Unit]
+Description=Read-only external VE.Direct battery monitor
+ConditionPathExists=%h/.config/komatachi/pack.env
+
+[Service]
+EnvironmentFile=%h/.config/komatachi/pack.env
+ExecStart=/usr/bin/python3 -IB %h/go1/health-v1/vedirect.py ${GO1_USB_MONITOR} ${GO1_MONITOR_PID} ${GO1_READER_PACK_ID}
+NoNewPrivileges=yes
+UMask=0077
+Nice=10
+Restart=on-failure
+RestartSec=10

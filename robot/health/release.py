@@ -70,6 +70,23 @@ def health():
     return json.loads(path.read_text())
 
 
+def rail(now):
+    try:
+        path = Path(os.environ['XDG_RUNTIME_DIR'])/'komatachi-pack-watch.json'
+        data = json.loads(path.read_text())
+        if not 0 <= now-data['sample_s'] <= 3:
+            return 'stale'
+        if data['supply']=='undervoltage':
+            return 'undervoltage'
+        if data['supply']=='normal':
+            if data['stable'] is not True:
+                return 'settling'
+            return 'normal' if data['block_updates'] is False else 'normal/blocked'
+    except (OSError,ValueError,TypeError,KeyError):
+        pass
+    return 'unknown'
+
+
 def restart(names):
     units = ['komatachi-health.service']
     if any(n in CAMERA for n in names):
@@ -166,8 +183,11 @@ def run(root, role, action, sources, expected):
                 or not 0 < expiry-now <= 71):
             raise ValueError('invalid clock')
     gate = maintenance(snap['history'],now) if pi else None
+    supply = rail(now) if pi else None
+    if gate=='ready' and supply!='normal':
+        gate = 'power-watch-blocked'
     if action=='plan':
-        return dict(revision=sha(before),changes=changes,gate=gate,
+        return dict(revision=sha(before),changes=changes,gate=gate,supply=supply,
                     messages=row.get('bms_messages'),clock=row.get('clock_valid'),
                     pct=row.get('battery_pct') if gate not in (None,'unknown') else None)
     if expected!=sha(before) or (pi and gate!='ready'):

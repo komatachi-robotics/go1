@@ -26,6 +26,7 @@ trusted wrappers with the first line below. Omit it for SSH aliases.
 
 ```sh
 export GO1_TRANSPORT="$HOME/go1/tools"
+make go1-watchdog
 make go1-check
 make go1-watch
 make go1-update GO1_HOST=nano15
@@ -68,6 +69,20 @@ in that journal. It can run when routine health or battery checks are
 unavailable. It refuses unknown file changes. Inspect the result with
 go1-check. Backups share the onboard disk. An SSH failure can leave
 an uncertain result. Verify before retrying.
+
+## Pi supply watchdog
+
+`make go1-watchdog` starts a transient user unit for the current boot.
+It copies two verified source files into the user runtime directory.
+Repeating the command reports the active instance. It installs no boot
+entry. It reads the [Linux Raspberry Pi undervoltage alarm](https://docs.kernel.org/hwmon/raspberrypi-hwmon.html)
+and the existing health snapshot once per second. It writes one atomic
+runtime file and logs changes in state. An absent, expired (over three
+seconds), or negative readiness report blocks routine fleet releases.
+After startup or a supply alarm the input must read normal for 30 seconds.
+That interval is a software maintenance margin. A healthy regulated
+supply says nothing about remaining pack capacity. This observer issues
+no commands to devices, power services or motors.
 
 ## Legacy installation and recovery
 
@@ -185,6 +200,39 @@ F and an unlit lamp is 0. Determine flashing over time. A single still
 image can be ambiguous. All dark and invalid patterns return unknown.
 The result is a charge interval and cannot trigger the drill.
 
+## External monitor driver
+
+`vedirect.py` is an optional Linux adapter for the
+[Victron VE.Direct TEXT protocol](https://www.victronenergy.com/upload/documents/VE.Direct-Protocol-3.34.pdf).
+It supports the product IDs listed in PRODUCTS. No native Go1 battery
+protocol or electrical compatibility is implied. No such monitor was
+present on this Pi. Do not connect this software to a robot controller
+port or attach a serial adapter to pack terminals.
+
+On a bench with an independently installed and calibrated monitor,
+use a dedicated USB serial device under /dev/serial/by-id. The reader
+uses 19200 baud, 8N1, no flow control, no application writes and a
+bounded checksum parser. It expects one live PID block per second
+with SOC in per mille, V, I, Alarm and AR. It rounds charge down to
+whole percent. It withholds the first valid block, invalidates on
+checksum or alarm errors, and clears valid status after missing data.
+The Linux receipt timestamp and sequence cannot detect a monitor
+replaying cached measurements. An adapter serial ID identifies the
+interface only. The operator must independently verify the actual
+pack and compare readings across charge levels before integration.
+
+For an isolated bench session install the reader in ~/go1/health-v1/
+and its supplied unit in ~/.config/systemd/user/. Create a private
+~/.config/komatachi/pack.env with GO1_USB_MONITOR (absolute by-id
+path), GO1_MONITOR_PID (hex product ID), and GO1_READER_PACK_ID
+(verified pack label). Run `systemctl --user daemon-reload` then
+`systemctl --user start komatachi-pack-reader.service`. Check the
+runtime snapshot before separately configuring the health sampler
+with the matching GO1_READER_PACK_ID. Do not run two snapshot writers.
+The reader is excluded from automatic fleet updates. The provided
+unit has no boot enablement. Synthetic serial data belongs only in a
+private test directory and must never feed a production gate.
+
 ## Offline shutdown drills
 
 Run the following on an isolated Linux test machine.
@@ -235,3 +283,10 @@ same verified file or restore the previous build using the same script
 with ~/go1/health-v1/backup-OLD_DIGEST as PATH. The normal health package
 preserves the installed version. Check [the benchmark](../../docs/native-stereo.md)
 before changing the accepted builds.
+
+For a Linux integration check, `python3 -B robot/health/serial_drill.py`
+creates a private runtime directory and pseudo-terminal. It exercises
+the external reader, health sampler and power watchdog with synthetic
+23% readings followed by silence. It verifies the block remains in
+place during low charge and after loss of telemetry. The watchdog
+still reads the host's real supply alarm if present.

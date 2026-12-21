@@ -66,7 +66,7 @@ class Update(unittest.TestCase):
         (self.root/r.MANIFEST).write_bytes(self.orig)
         now = time.monotonic()
         self.snap = dict(history=readings(now),checked_s=now,failed_hashes=[])
-        for name,fn in [('health',Mock(return_value=self.snap)),('restart',Mock())]:
+        for name,fn in [('rail',Mock(return_value='normal')),('health',Mock(return_value=self.snap)),('restart',Mock())]:
             ctx = patch.object(r,name,fn)
             ctx.start()
             self.addCleanup(ctx.stop)

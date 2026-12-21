@@ -154,3 +154,31 @@ python3 "$SOURCE/report_chin.py" < capture.csv
 
 Check run.log for startup drops and restoration errors. The report
 counts gaps only between accepted frames.
+
+## Timestamped diagnostic pipe
+
+The opt-in ten-second mode is `native --timed ID cameraN.map CLOCK`
+on an idle, identified camera. CLOCK is the Nano front-v1 clock file
+from sync.py. Use `native --clock CLOCK` to test the time conversion
+without opening any camera. A missing, malformed or older than 23 s
+offset, a clock sampling interval over 1 ms, a correction step above
+5 ms or a non-advancing translated time stops output. The 23 s limit
+assumes sync.py writes its expiry as sample time plus 70 s.
+No system clock is adjusted. This estimates capture time in Pi wall
+time from the V4L2 monotonic timestamp. It cannot synchronize exposure
+triggers or determine the sensor's internal delay.
+
+Each frame has a 32-byte little-endian header (`<4sIIIqq`) with magic
+KTD1, camera ID, sequence, byte count, Nano monotonic capture microseconds
+and Pi epoch microseconds followed by 92,800 bytes of axial depth.
+Use `python3 -B timed_depth.py ID` on the Pi to check the receiving
+camera and time sequence before extracting raw depth for diagnostics.
+It rejects data over 200 ms old or more than 5 ms ahead. It does not
+publish, actuate or enforce freshness downstream. No output must be
+treated as missing data. Raw consumers cannot ingest the header.
+
+All three Nanos passed clock conversion tests and produced identical
+native executable hashes. Replay of one fixture per port matched the
+previous depth output. A transport test used replay depth and separately
+generated current timestamps for each of the five IDs. The Pi accepted
+all five records. This did not test a live timed camera takeover.

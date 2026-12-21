@@ -52,6 +52,8 @@ def rollout(call, action, host=None):
         plans = dict(zip(HOSTS,pool.map(call,HOSTS)))
     for name,p in plans.items():
         state = ('battery '+p['gate']+' messages='+str(p['messages']) if name=='pi' else 'clock valid')
+        if p.get('supply'):
+            state += ' Pi_supply='+p['supply']
         if p.get('pct') is not None:
             state += ' '+str(p['pct'])+'%'
         print(name,p['revision'][:12],state,'changes',','.join(p['changes']) or 'none',flush=True)

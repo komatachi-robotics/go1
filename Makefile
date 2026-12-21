@@ -26,3 +26,6 @@ go1-rollback:
 	$(FLEET) rollback
 go1-recover:
 	$(FLEET) recover
+.PHONY: go1-watchdog
+go1-watchdog:
+	bash robot/health/watch_install.sh
