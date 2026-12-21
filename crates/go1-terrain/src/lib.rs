@@ -70,6 +70,12 @@ impl HeightMap {
         }
     }
 
+    /// Forget all heights between independent frames, retaining scan buffers.
+    /// insert advances the generation before reading any scratch cells.
+    pub fn clear(&mut self) {
+        self.h.fill(f32::NAN);
+    }
+
     pub fn cells(&self) -> usize { self.n }
     pub fn resolution(&self) -> f32 { self.res }
 
