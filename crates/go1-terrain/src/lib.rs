@@ -188,12 +188,15 @@ impl HeightMap {
     /// from the lowest x. 0 = unknown, 1..=255 = height from -1.27 m to +1.27 m relative
     /// to `ref_z`, in steps of 1 cm.
     pub fn encode_u8(&self, ref_z: f32, out: &mut Vec<u8>) {
-        let n = self.n as i32;
         out.clear();
         out.reserve(self.h.len());
-        for cx in self.ox..self.ox + n {
-            for cy in self.oy..self.oy + n {
-                let h = self.h[(cx.rem_euclid(n) * n + cy.rem_euclid(n)) as usize];
+        let n = self.n as i32;
+        if n == 0 { return; }
+        let x = self.ox.rem_euclid(n) as usize;
+        let y = self.oy.rem_euclid(n) as usize;
+        let (before, after) = self.h.split_at(x * self.n);
+        for row in after.chunks_exact(self.n).chain(before.chunks_exact(self.n)) {
+            for &h in row[y..].iter().chain(&row[..y]) {
                 out.push(if h.is_nan() { 0 } else { (((h - ref_z) * 100.0).round().clamp(-127.0, 127.0) + 128.0) as u8 });
             }
         }
@@ -308,6 +311,27 @@ mod tests {
         m.insert(&[[0.5, 0.0, 0.0]], &ID);
         m.insert(&[[0.5, 0.0, 0.2]], &ID);
         assert!((m.height(0.5, 0.0) - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ring_matches_signed_modulo_across_shifts() {
+        for n in [1i32, 5, 6, 80] {
+            let mut m = HeightMap::new(n as f32, 1.);
+            let mut bytes = Vec::new();
+            for (x,y) in [(0,0), (-1,2), (3,-4), (-121,-83), (125,66)] {
+                m.recenter(x as f32, y as f32);
+                for (i,h) in m.h.iter_mut().enumerate() { *h = (i % 100) as f32 / 100.; }
+                m.encode_u8(0., &mut bytes);
+                for dx in 0..n {
+                    for dy in 0..n {
+                        let (u,v) = (m.ox + dx, m.oy + dy);
+                        let i = (u.rem_euclid(n)*n + v.rem_euclid(n)) as usize;
+                        assert_eq!(m.idx(u,v), Some(i));
+                        assert_eq!(bytes[(dx*n+dy) as usize], 128 + (i % 100) as u8);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

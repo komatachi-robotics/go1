@@ -13,7 +13,7 @@ mod permit;
 
 use go1_core::{startup_pose, Fault, Safety, TARGET_TIMEOUT_MS};
 use go1_proto::core::{CoreMode, CoreState, Targets, CORE_PORT, STOP_MAGIC, SUBSCRIBE_MAGIC};
-use go1_proto::low::LowState;
+use go1_proto::low::{LowCmd, LowState};
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
@@ -89,6 +89,10 @@ fn main() {
     let start = Instant::now();
     let (mut late, mut worst_ns, mut rx, mut last_report, mut sum_ns) = (0u64, 0u64, 0u64, 0u64, 0u64);
 
+    // Passive and latched fault outputs are constant. Keep the full
+    // safety step on every tick, including transitions into a fault.
+    let passive = LowCmd::default().encode();
+    let brake = go1_core::brake().encode();
     let mut tick = 0u64;
     loop {
         tick += 1;
@@ -183,7 +187,16 @@ fn main() {
         }
         let age_ms = last_target.elapsed().as_millis().min(u32::MAX as u128) as u32;
         let cmd = safety.step(fresh, targets.as_ref().map(|t| (t, age_ms)));
-        let _ = mcu.send(&cmd.encode());
+        let encoded;
+        let packet = match safety.mode() {
+            CoreMode::Passive if cmd == LowCmd::default() => &passive,
+            CoreMode::Fault if cmd == go1_core::brake() => &brake,
+            _ => {
+                encoded = cmd.encode();
+                &encoded
+            }
+        };
+        let _ = mcu.send(packet);
 
         if let (Some((addr, seen)), Some(s)) = (client, state.as_ref()) {
             if tick - seen > client_timeout {

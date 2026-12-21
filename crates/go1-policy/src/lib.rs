@@ -22,7 +22,7 @@ pub const DEFAULT_Q: [f32; 12] = [-0.1, 0.8, -1.5, 0.1, 0.8, -1.5, -0.1, 1.0, -1
 const MAP: [usize; 12] = [3, 4, 5, 0, 1, 2, 9, 10, 11, 6, 7, 8];
 const CMD_SCALE: [f32; 15] = [2.0, 2.0, 0.25, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.15, 0.3, 0.3, 1.0, 1.0, 1.0];
 
-/// Dense layer stack. Weights are stored as IEEE half floats, row-major: half the memory traffic
+/// Dense layer stack. Weights are stored as IEEE half floats, in groups of four rows on ARM64: half the memory traffic
 /// of f32, which is what limits the Pi (7 MB of weights per step against a 1 MB L2 cache).
 pub struct Mlp {
     layers: Vec<(usize, usize, Vec<u16>, Vec<f32>)>,
@@ -73,6 +73,24 @@ fn dot(w: &[u16], x: &[f32]) -> f32 {
     }
 }
 
+// Interleave four rows in 16-element blocks for consecutive NEON loads.
+// The final partial block remains row-major. Leftover rows stay unchanged.
+#[cfg(target_arch = "aarch64")]
+fn pack_weights(w: &mut [u16], n: usize) {
+    let mut scratch = vec![0; 4 * n];
+    for group in w.chunks_exact_mut(4 * n) {
+        let mut start = 0;
+        for i in (0..n).step_by(16) {
+            let len = (n - i).min(16);
+            for row in group.chunks_exact(n) {
+                scratch[start..start + len].copy_from_slice(&row[i..i+len]);
+                start += len;
+            }
+        }
+        group.copy_from_slice(&scratch);
+    }
+}
+
 /// Keep the same reduction order within each row. Processing rows together
 /// shares activation loads without changing the fused multiply-add sequence.
 #[cfg(target_arch = "aarch64")]
@@ -93,7 +111,7 @@ unsafe fn dot_rows<const ROWS: usize>(w: &[u16], x: &[f32]) -> [f32; ROWS] {
         let xb = x.as_ptr().add(k * 16);
         let chunk = [vld1q_f32(xb), vld1q_f32(xb.add(4)), vld1q_f32(xb.add(8)), vld1q_f32(xb.add(12))];
         for row in 0..ROWS {
-            let wp = w.as_ptr().add(row * n + k * 16);
+            let wp = w.as_ptr().add((k * ROWS + row) * 16);
             let (h0, h1) = (vld1q_u16(wp), vld1q_u16(wp.add(8)));
             let (a0, a1, a2, a3): (float32x4_t, float32x4_t, float32x4_t, float32x4_t);
             asm!(
@@ -115,7 +133,9 @@ unsafe fn dot_rows<const ROWS: usize>(w: &[u16], x: &[f32]) -> [f32; ROWS] {
     std::array::from_fn(|r| {
         let a = acc[r];
         let mut t = vaddvq_f32(vaddq_f32(vaddq_f32(a[0], a[1]), vaddq_f32(a[2], a[3])));
-        for i in n / 16 * 16..n { t += h2f(w[r*n+i]) * x[i]; }
+        let tail = n % 16;
+        let base = (n - tail) * ROWS + r * tail;
+        for i in 0..tail { t += h2f(w[base+i]) * x[n-tail+i]; }
         t
     })
 }
@@ -182,6 +202,8 @@ pub fn load(bytes: &[u8]) -> Result<(Mlp, Mlp), String> {
             }
             w.push(f2h(v));
         }
+        #[cfg(target_arch = "aarch64")]
+        pack_weights(&mut w, i);
         let bias: Vec<_> = values.collect();
         if bias.iter().any(|v| !v.is_finite()) { return Err("invalid bias".into()); }
         layers.push((o, i, w, bias));
@@ -308,7 +330,7 @@ pub struct Controller {
     body: Mlp,
     pub cmd: Command,
     hist: Vec<f32>,
-    input: Vec<f32>,
+    start: usize,
     actions: [f32; 12],
     last_actions: [f32; 12],
     gait_index: f32,
@@ -322,7 +344,7 @@ impl Controller {
         let width = adapt.layers.iter().chain(&body.layers).map(|l| l.0).max().unwrap();
         Controller {
             adapt, body, cmd: Command::default(),
-            hist: vec![0.0; HIST_LEN], input: vec![0.0; HIST_LEN + 2],
+            hist: vec![0.0; 2 * HIST_LEN + 2], start: 0,
             actions: [0.0; 12], last_actions: [0.0; 12], gait_index: 0.0, clock: [0.0; 4],
             s1: Vec::with_capacity(width), s2: Vec::with_capacity(width),
         }
@@ -330,6 +352,7 @@ impl Controller {
 
     pub fn reset(&mut self) {
         self.hist.fill(0.0);
+        self.start = 0;
         self.actions = [0.0; 12];
         self.last_actions = [0.0; 12];
         self.gait_index = 0.0;
@@ -354,11 +377,18 @@ impl Controller {
 
     /// Runs the networks on a full history. Returns (latent, raw action).
     pub fn infer(&mut self, hist: &[f32]) -> ([f32; 2], [f32; 12]) {
+        // Standalone inference must not alter the streaming history.
+        let mut input = [0.; HIST_LEN + 2];
+        input[..HIST_LEN].copy_from_slice(hist);
+        Self::evaluate(&self.adapt, &self.body, &mut input, &mut self.s1, &mut self.s2)
+    }
+
+    fn evaluate(adapt: &Mlp, body: &Mlp, input: &mut [f32], s1: &mut Vec<f32>,
+                s2: &mut Vec<f32>) -> ([f32; 2], [f32; 12]) {
         let (mut lat, mut act) = ([0f32; 2], [0f32; 12]);
-        self.adapt.forward(hist, &mut lat, &mut self.s1, &mut self.s2);
-        self.input[..HIST_LEN].copy_from_slice(hist);
-        self.input[HIST_LEN..].copy_from_slice(&lat);
-        self.body.forward(&self.input, &mut act, &mut self.s1, &mut self.s2);
+        adapt.forward(&input[..HIST_LEN], &mut lat, s1, s2);
+        input[HIST_LEN..].copy_from_slice(&lat);
+        body.forward(input, &mut act, s1, s2);
         (lat, act)
     }
 
@@ -372,11 +402,16 @@ impl Controller {
     pub fn try_step(&mut self, s: &Sensors) -> Option<[f32; 12]> {
         let o = self.observation(s);
         if !o.iter().all(|v| v.is_finite()) { return None; }
-        self.hist.copy_within(OBS.., 0);
-        self.hist[HIST_LEN - OBS..].copy_from_slice(&o);
-        let hist = std::mem::take(&mut self.hist);
-        let (latent, raw) = self.infer(&hist);
-        self.hist = hist;
+        // Advance a contiguous window. The next observation overwrites
+        // the previous two latent values. Compact only once per 30 steps.
+        self.start += OBS;
+        if self.start > HIST_LEN {
+            self.hist.copy_within(self.start..2 * HIST_LEN, OBS);
+            self.start = OBS;
+        }
+        let input = &mut self.hist[self.start..self.start + HIST_LEN + 2];
+        input[HIST_LEN - OBS..HIST_LEN].copy_from_slice(&o);
+        let (latent, raw) = Self::evaluate(&self.adapt, &self.body, input, &mut self.s1, &mut self.s2);
         if !latent.iter().chain(&raw).all(|v| v.is_finite()) { return None; }
         self.last_actions = self.actions;
         let mut q = DEFAULT_Q;
@@ -449,6 +484,27 @@ mod tests {
     }
 
     #[test]
+    fn streaming_matches_shifted_history_across_wraps_and_reset() {
+        let mut c = controller();
+        let mut history = vec![0.; HIST_LEN];
+        let mut s = Sensors { quat: [1., 0., 0., 0.], q: DEFAULT_Q, dq: [0.; 12] };
+        for step in 0..3 * HIST {
+            if step == 2 * HIST + 4 {
+                c.reset();
+                history.fill(0.);
+            }
+            s.dq[step % 12] = (step as f32 * 0.23).sin();
+            history.copy_within(OBS.., 0);
+            history[HIST_LEN - OBS..].copy_from_slice(&c.observation(&s));
+            let (lat, act) = c.infer(&history);
+            c.step(&s);
+            assert_eq!(&c.hist[c.start..c.start + HIST_LEN], &history);
+            assert_eq!(&c.hist[c.start + HIST_LEN..c.start + HIST_LEN + 2], &lat);
+            assert_eq!(c.actions, act.map(|v| v.clamp(-CLIP_ACTIONS, CLIP_ACTIONS)));
+        }
+    }
+
+    #[test]
     fn gravity_upright_and_rolled() {
         assert_eq!(gravity([1.0, 0.0, 0.0, 0.0]), [0.0, 0.0, -1.0]);
         let h = std::f32::consts::FRAC_PI_4; // 90 degrees roll about x
@@ -494,7 +550,9 @@ mod tests {
         for n in [1, 15, 16, 17, 128, 256, 512, HIST_LEN, HIST_LEN + 2] {
             let w: Vec<_> = (0..4*n).map(|i| f2h((i as f32 * 0.123).sin())).collect();
             let x: Vec<_> = (0..n).map(|i| (i as f32 * 0.83).cos()).collect();
-            let grouped = unsafe { dot_rows::<4>(&w, &x) };
+            let mut packed = w.clone();
+            pack_weights(&mut packed, n);
+            let grouped = unsafe { dot_rows::<4>(&packed, &x) };
             for (row, got) in w.chunks_exact(n).zip(grouped) {
                 assert_eq!(got.to_bits(), dot(row, &x).to_bits(), "width {n}");
             }

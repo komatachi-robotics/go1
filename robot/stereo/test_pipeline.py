@@ -10,10 +10,19 @@ import depth_audit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 import range_audit
+import live_compare
 from bench_map import Frame
 
 
 class Pipeline(unittest.TestCase):
+    def test_live_raster_keeps_nearest_and_rejects_outside(self):
+        points = np.array([[.78,.01,.0536], [.68,.01,.0536], [.31,.01,.0536],
+                           [1.50,.01,.0536], [.78,1.,.0536], [.78,.01,-1.]])
+        for order in (points, points[::-1]):
+            z = live_compare.raster(order)
+            self.assertEqual(z[100,116], 400)
+            self.assertEqual(np.count_nonzero(z), 1)
+
     def test_range_filters(self):
         points = np.array([[.33, -.18, -.30], [.6, -.22, -.125], [.7, .3, 0]], dtype='<f4')
         for cam, value in [('face', .4253), ('left', .2174), ('right', .1374)]:
