@@ -3,7 +3,8 @@ import hashlib
 from pathlib import Path
 from install_file import install
 import subprocess
-from recover import verify
+from recover import verify, CLOUD
+from upgrade_cloud import OLD, NEW
 
 root = Path.home()
 pi = (root/'go1/front-v1/cloud_maps.py').exists()
@@ -18,6 +19,9 @@ for name in ('power.py','install_file.py','recover.py','status.py','health.py'):
 checks = {}
 
 if pi:
+    worker_hash = hashlib.sha256((root/CLOUD).read_bytes()).hexdigest()
+    if worker_hash not in (OLD,NEW):
+        raise ValueError('unexpected Pi worker')
     checks = {front+'cloud_maps.py':'cloud_maps.py',front+'cloud_check.py':'cloud_check.py',
               units+'clouds.service':'cloud_maps.service'}
 else:
@@ -60,7 +64,7 @@ checks.update(files)
 manifest = ''.join(digest(Path(src).read_bytes())+'  '+name+'\n'
                    for name,src in sorted(checks.items()))
 if pi:
-    manifest += '13bd961accf0b52774953c7f8c05a927b4dcb06dccc27ed0c0be1b7380a07d66  go1/releases/cloud-check-v3/cloud_map\n'
+    manifest += worker_hash+'  '+CLOUD+'\n'
 put(folder/'health.sha256',manifest.encode())
 subprocess.check_call(['sha256sum','-c',str(folder/'health.sha256')],cwd=str(root))
 

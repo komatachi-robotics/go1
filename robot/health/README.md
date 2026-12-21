@@ -167,3 +167,17 @@ requires repeated transitions to classify flashing. It can miss flashes
 or mistake glare for an illuminated lamp. A recorded range describes the
 clip only. It never writes a percentage or authorizes power changes.
 Run node robot/health/test_indicator.cjs to check the classification rules.
+
+## Diagnostic mapper upgrade
+
+The ARM64 cloud worker has two accepted builds, pinned in upgrade_cloud.py.
+This separate maintenance script requires the matching install_file.py
+and recover.py beside it. On the Pi run `python3 -B upgrade_cloud.py PATH`
+with the tested executable. It preserves a recovery copy for each digest,
+replaces the worker and updates its two checksum manifests. Restart only
+komatachi-clouds.service in the user session and verify its child digest.
+An interrupted switch can leave disagreeing manifests. Repeat with the
+same verified file or restore the previous build using the same script
+with ~/go1/health-v1/backup-OLD_DIGEST as PATH. The normal health package
+preserves the installed version. Check [the benchmark](../../docs/native-stereo.md)
+before changing the accepted builds.
