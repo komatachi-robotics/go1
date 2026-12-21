@@ -48,6 +48,24 @@ class Front(unittest.TestCase):
         self.assertEqual(sync.next_delay(1., 1.012, 20.),2)
         self.assertGreater(sync.BACKOFF_SECONDS,20)
 
+    def test_refresh_failure_removes_valid_offset(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder)/'offset')
+            observed = []
+            def tick(delay):
+                observed.append(Path(path).exists())
+                if len(observed) == 3:
+                    raise RuntimeError('done')
+            with patch.object(sync.sys,'argv',['sync.py','--watch']), \
+                    patch.dict(os.environ,XDG_RUNTIME_DIR=folder), \
+                    patch.object(sync,'ram_clock',return_value=path), \
+                    patch.object(sync,'sample',side_effect=[(.001,1.),(.001,1.),OSError('lost')]), \
+                    patch.object(sync.time,'sleep',side_effect=tick), \
+                    self.assertRaisesRegex(RuntimeError,'done'):
+                sync.main()
+            self.assertEqual(observed,[False,True,False])
+
     def test_alignment(self):
         self.assertAlmostEqual(aligned.aligned(110., 10., 50., 100.05), 150.)
         for t, applied, delta in [(111., 10., 50.), (109., 10., 50.), (110., None, 50.),

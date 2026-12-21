@@ -18,7 +18,61 @@ Battery percentage is unavailable on these hosts. No active telemetry
 requests, shutdown automation or motor commands are part of this monitor.
 Health status cannot determine whether the robot is safe to operate.
 
-## Installation and recovery
+## Routine updates on the four existing boards
+
+Run from a trusted checkout. SSH aliases pi, nano13, nano14 and nano15
+must have verified host keys. On the existing operator Mac use the
+trusted wrappers with the first line below. Omit it for SSH aliases.
+
+```sh
+export GO1_TRANSPORT="$HOME/go1/tools"
+make go1-check
+make go1-watch
+make go1-update GO1_HOST=nano15
+make go1-update
+make go1-rollback GO1_HOST=nano15
+```
+
+These are separate operations. Check is read-only and returns a failure
+when a release is blocked. Watch repeats it every ten seconds until
+interrupted. Restart watch after changing local code. Review the
+reported differences before an update. The updater uses the checkout
+including uncommitted changes. It updates only health.py, power.py,
+status.py and the Nano sync.py and aligned.py adapters. The Pi cloud
+worker, unit configuration, vendor readers and boot settings stay in place.
+
+One low reading (25% or below) blocks new updates immediately. A
+missing, stale, duplicated or unverified reading also blocks updates.
+Three consecutive independent readings at 30% or higher are required
+to resume. The 25% threshold follows the existing advisory and the
+five-point recovery margin is a software maintenance choice. These
+are not manufacturer shutdown limits. The Pi currently lacks an
+independent pack feed. MQTT alone cannot open the gate. The gate
+does not stop an in-progress transaction, running workloads or motors.
+The Pi sampler logs changes to the gate after installation.
+
+The updater checks all four hosts, then rechecks the Pi before each
+changed board in order nano15, nano14, nano13, pi. It verifies checksums,
+board role, startup guards, clock validity, snapshot age and available
+space. It serializes local transactions with an advisory lock, saves both
+versions by digest, journals the change, then restarts only affected
+diagnostic services and waits for fresh health and active units.
+A failed switch attempts to restore that board. Earlier successful
+boards remain updated. A rerun skips unchanged files. Rollback swaps
+the last two versions on one board and requires a healthy preflight.
+
+If an interrupted write leaves a pending journal, verify stable power
+and run `make go1-recover GO1_HOST=nano15` for the affected host.
+This explicit repair only restores the pre-transaction files recorded
+in that journal. It can run when routine health or battery checks are
+unavailable. It refuses unknown file changes. Inspect the result with
+go1-check. Backups share the onboard disk. An SSH failure can leave
+an uncertain result. Verify before retrying.
+
+## Legacy installation and recovery
+
+The original bootstrap below predates the battery gate and journal.
+Keep it out of routine updates.
 
 The scripts assume the existing front-v1 layout and verified Unitree
 host identities. Run only on an identified Go1 diagnostic host. The

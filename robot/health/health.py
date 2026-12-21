@@ -4,8 +4,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import time
-from power import capacity, advisory, BatteryFeed, IndependentPack
+from power import capacity, advisory, maintenance, BatteryFeed, IndependentPack
 
 HOME = Path.home()
 NET = Path('/sys/class/net/eth0/statistics')
@@ -88,6 +89,7 @@ def main():
             feed.start()
         except (ImportError, OSError, ValueError):
             feed.reset('unavailable')
+    previous = None
     old = counters()
     check_at = 0
     while True:
@@ -106,8 +108,13 @@ def main():
             row.update(battery_pct=soc,bms_feed=state,bms_messages=count,bms_received_s=stamp)
         history.append(row)
         old = new
+        recent = list(history)[-3:]
+        gate = maintenance(recent,time.monotonic()) if pack or feed else 'no_reader'
+        if gate != previous:
+            print('battery maintenance gate',gate,file=sys.stderr,flush=True)
+            previous = gate
         pending.write_text(json.dumps(dict(history=list(history), failed_hashes=bad,
-                                           battery_status=advisory(list(history)[-3:]),
+                                           battery_status=advisory(recent), maintenance=gate,
                                            checked_s=check_at-300), allow_nan=False))
         os.replace(str(pending),str(current))
 

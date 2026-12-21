@@ -153,3 +153,30 @@ class IndependentPack:
             return pct
         except (OSError,ValueError,TypeError,KeyError,OverflowError,RecursionError):
             return None
+
+
+def maintenance(rows, now):
+    """Gate optional work only. Reject the first low reading, recover conservatively."""
+    if not rows:
+        return 'unknown'
+    recent = rows[-3:]
+    previous = None
+    for row in reversed(recent):
+        pct = row.get('battery_pct')
+        stamp = row.get('bms_received_s')
+        sample = row.get('uptime_s')
+        if (type(pct) is not int or not 0 <= pct <= 100
+                or type(stamp) not in (int,float) or type(sample) not in (int,float)
+                or not -.1 <= sample-stamp <= 5.1
+                or not 0 <= now-stamp <= 15):
+            return 'unknown'
+        if previous is not None and not 0 < previous-stamp <= 15:
+            return 'unknown'
+        if pct <= 25:
+            return 'low' if previous is None else 'recovering'
+        if row.get('bms_feed') != 'independent':
+            return 'unverified'
+        if pct < 30:
+            return 'reserve'
+        previous = now = stamp
+    return 'ready' if len(recent) == 3 else 'recovering'

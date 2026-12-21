@@ -31,7 +31,10 @@ def report(snapshot, now):
         row['battery_pct'] = None
     if battery.startswith('low'):
         faults.append('low battery')
-    return dict(sample=row, age_s=round(age,1), issues=faults, battery_status=battery,
+    gate = snapshot.get('maintenance','unknown')
+    if battery == 'unknown' and gate != 'no_reader':
+        gate = 'unknown'
+    return dict(maintenance=gate,sample=row, age_s=round(age,1), issues=faults, battery_status=battery,
                 failed_hashes=snapshot['failed_hashes'])
 
 

@@ -62,12 +62,18 @@ def ram_clock(runtime):
     return path
 
 
+def invalidate(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
 def main():
     watch = '--watch' in sys.argv
     if watch:
         path = ram_clock(os.environ['XDG_RUNTIME_DIR'])
-        if os.path.exists(path):
-            os.unlink(path)
+        invalidate(path)
     previous = None
     last_sample = 0.
     while True:
@@ -84,12 +90,12 @@ def main():
                     f.write('%.9f %.6f\n' % (offset, expiry))
                 os.replace(path+'.new', path)
             else:
-                if os.path.exists(path):
-                    os.unlink(path)
+                invalidate(path)
             previous, last_sample = offset, now
         except (ValueError, OSError) as exc:
             if not watch:
                 raise
+            invalidate(path)
             previous = None
             delay = BACKOFF_SECONDS
             print(exc, file=sys.stderr)

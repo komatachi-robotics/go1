@@ -12,3 +12,17 @@ image: arm
 	docker build -f ros2/Dockerfile -t go1-ros2:humble .
 
 .PHONY: test arm image
+
+# Read-only unless an explicit diagnostic rollout is requested.
+FLEET = python3 -B robot/health/fleet.py $(if $(GO1_TRANSPORT),--transport-dir "$(GO1_TRANSPORT)") $(if $(GO1_HOST),--host "$(GO1_HOST)")
+.PHONY: go1-check go1-watch go1-update go1-rollback go1-recover
+go1-check:
+	$(FLEET) plan
+go1-watch:
+	$(FLEET) watch
+go1-update:
+	$(FLEET) apply
+go1-rollback:
+	$(FLEET) rollback
+go1-recover:
+	$(FLEET) recover
