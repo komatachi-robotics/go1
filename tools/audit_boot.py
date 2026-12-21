@@ -11,7 +11,7 @@ import re
 import tarfile
 
 
-def audit(path):
+def audit(path, *, autostart_root=False):
     lists = {}
     evidence = {}
     with tarfile.open(path, "r|*") as archive:
@@ -19,7 +19,8 @@ def audit(path):
             if not entry.isfile():
                 continue
             match = re.fullmatch(r"(?:\./)?home/(pi|unitree)/(Unitree|bk_Unitree)/autostart/(.+)",
-                                 entry.name)
+                                 "home/pi/Unitree/autostart/" + entry.name.removeprefix("./")
+                                 if autostart_root else entry.name)
             if not match:
                 continue
             user, tree, name = match.groups()
@@ -44,6 +45,9 @@ def audit(path):
             elif name == "sportMode/log":
                 info["sdk_triggers"] = data.count("SDK trigger detected")
                 info["locomotion_events"] = data.count("changed to LOCOMOTION")
+                info["trotting_margin"] = data.count("To TROTTING due to Margin too small")
+                info["no_obstacle_range"] = data.count("No available obstacle range data")
+                info["hot_damp"] = data.count("[Hot Damp]")
                 info["mode_sequence"] = re.findall(r"Trigger CMD\]: MODE (\d+)", data)[:40]
             else:
                 info["sport_mentions"] = data.lower().count("sport")
@@ -55,4 +59,7 @@ def audit(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", nargs="+", type=Path)
-    print(json.dumps([audit(p) for p in parser.parse_args().archive], indent=2))
+    parser.add_argument("--autostart-root", action="store_true",
+                        help="archive starts inside /home/pi/Unitree/autostart")
+    args = parser.parse_args()
+    print(json.dumps([audit(p, autostart_root=args.autostart_root) for p in args.archive], indent=2))

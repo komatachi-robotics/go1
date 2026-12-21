@@ -5,6 +5,10 @@ from pathlib import Path
 import struct
 import subprocess
 import unittest
+import tarfile
+import tempfile
+
+from audit_boot import audit
 
 from passive_state import frames
 
@@ -16,6 +20,26 @@ class Lockout(unittest.TestCase):
         self.assertIn("#sportMode", words)
         self.assertIn("#triggerSport", words)
         self.assertTrue(all(w.startswith("#") and w[1:].isalnum() for w in words))
+
+    def test_incident_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"boot.tar"
+            with tarfile.open(path, "w") as archive:
+                for name, data in [
+                    (".startlist.sh", b"sportMode triggerSport"),
+                    ("sportMode/log", b"SDK trigger detected\nTo TROTTING due to Margin too small\n"
+                     b"No available obstacle range data !\n[Hot Damp]\n"),
+                ]:
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(data)
+                    archive.addfile(entry, io.BytesIO(data))
+            with self.assertRaises(ValueError):
+                audit(path)
+            report = audit(path, autostart_root=True)
+            self.assertTrue(report["blocked"])
+            log = report["evidence"]["sportMode/log"]
+            for key in ("sdk_triggers", "trotting_margin", "no_obstacle_range", "hot_damp"):
+                self.assertEqual(log[key], 1)
 
     def test_commands_refused(self):
         target = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug"
@@ -70,6 +94,21 @@ class Lockout(unittest.TestCase):
             self.assertEqual((event["mode"], event["velocity"][0]), (mode, speed))
         event, = frames(io.BytesIO(self.capture(zero=True)), audit=True)
         self.assertEqual(event["kind"], "invalid_state")
+
+    def test_motor_temperatures_and_imu(self):
+        for low in (True, False):
+            data = bytearray(self.capture(low))
+            base = 40 + 42
+            for i in range(12):
+                data[base+75+(23+32*i if low else 29+38*i)] = 36+i
+            struct.pack_into("<6f", data, base+38, 1, 2, 3, 4, 5, 6)
+            event, = frames(io.BytesIO(data))
+            self.assertEqual(event["motor_c"], list(range(36, 48)))
+            self.assertEqual(event["gyro"], [1, 2, 3])
+            self.assertEqual(event["accel"], [4, 5, 6])
+            struct.pack_into("<f", data, base+38, float("nan"))
+            with self.assertRaises(ValueError):
+                list(frames(io.BytesIO(data)))
 
     def test_no_invented_state(self):
         self.assertEqual(list(frames(io.BytesIO(self.capture(port=3000)))), [])

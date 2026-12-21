@@ -90,6 +90,7 @@ impl HeightMap {
         let n = self.n as i32;
         let nox = (x * self.inv_res).floor() as i32 - n / 2;
         let noy = (y * self.inv_res).floor() as i32 - n / 2;
+        if (nox, noy) == (self.ox, self.oy) { return; }
         if (nox - self.ox).abs() >= n || (noy - self.oy).abs() >= n {
             self.h.fill(f32::NAN);
         } else {
@@ -108,28 +109,53 @@ impl HeightMap {
 
     /// Add one scan. Each cell takes the highest point of the scan, then blends it into the map.
     pub fn insert(&mut self, points: &[[f32; 3]], pose: &Pose) {
-        self.scan_no = self.scan_no.wrapping_add(1).max(1);
+        if points.is_empty() { return; }
+        if self.scan_no == u32::MAX {
+            self.seen.fill(0);
+            self.scan_no = 0;
+        }
+        self.scan_no += 1;
+        if points.len() <= 128 {
+            self.fuse::<128>(points, pose);
+        } else {
+            self.fuse::<0>(points, pose);
+        }
+    }
+
+    // Small scans keep a bounded list of affected cells on the stack. For
+    // dense scans the compiler eliminates the list and its bookkeeping.
+    fn fuse<const N: usize>(&mut self, points: &[[f32; 3]], pose: &Pose) {
+        let mut touched = [0usize; N];
+        let mut count = 0;
         let z_max = pose.t[2] + self.max_above_sensor;
         for p in points {
             let w = pose.apply(p);
-            if !(w[2] <= z_max) {
+            if !(w[2] <= z_max) || !w[2].is_finite() {
                 continue; // also rejects NaN
             }
             let cx = (w[0] * self.inv_res).floor() as i32;
             let cy = (w[1] * self.inv_res).floor() as i32;
             let Some(i) = self.idx(cx, cy) else { continue };
             if self.seen[i] != self.scan_no {
+                if N != 0 {
+                    touched[count] = i;
+                    count += 1;
+                }
                 self.seen[i] = self.scan_no;
                 self.scan[i] = w[2];
             } else if w[2] > self.scan[i] {
                 self.scan[i] = w[2];
             }
         }
-        let (blend, no) = (self.blend, self.scan_no);
-        for i in 0..self.h.len() {
-            if self.seen[i] == no {
-                let old = self.h[i];
-                self.h[i] = if old.is_nan() { self.scan[i] } else { old + blend * (self.scan[i] - old) };
+        let mut blend_cell = |i: usize| {
+            let old = self.h[i];
+            self.h[i] = if old.is_nan() { self.scan[i] } else { old + self.blend * (self.scan[i] - old) };
+        };
+        if N != 0 {
+            for &i in &touched[..count] { blend_cell(i); }
+        } else {
+            for (i, &seen) in self.seen.iter().enumerate() {
+                if seen == self.scan_no { blend_cell(i); }
             }
         }
     }
@@ -244,6 +270,30 @@ mod tests {
         assert!(m.height(0.6, 0.0).is_nan());
         m.recenter(0.0, 0.0);
         assert!(m.height(0.6, 0.0).is_nan()); // left the window: forgotten
+    }
+
+    #[test]
+    fn sparse_scans_ignore_invalid_points_and_blend_once() {
+        let mut m = HeightMap::new(3.2, 0.04);
+        m.insert(&[[0., 0., f32::NEG_INFINITY]], &ID);
+        assert!(m.height(0., 0.).is_nan());
+        m.insert(&[[0., 0., 0.]], &ID);
+        m.insert(&[[0., 0., 0.1], [0., 0., 0.2], [0., 0., 0.15]], &ID);
+        m.insert(&[], &ID);
+        assert_eq!(m.height(0., 0.), 0.1);
+        m.insert(&[[0., 0., 0.]], &ID);
+        assert_eq!(m.height(0., 0.), 0.05);
+    }
+
+    #[test]
+    fn dense_and_sparse_agree_across_scan_counter_wrap() {
+        let mut m = HeightMap::new(3.2, 0.04);
+        m.insert(&[[0., 0., 0.2]], &ID);
+        m.scan_no = u32::MAX;
+        m.insert(&[[0., 0., 0.]; 129], &ID);
+        assert_eq!(m.height(0., 0.), 0.1);
+        m.insert(&[[0., 0., 0.2]; 128], &ID);
+        assert_eq!(m.height(0., 0.), 0.15);
     }
 
     #[test]

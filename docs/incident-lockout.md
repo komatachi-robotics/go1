@@ -238,3 +238,45 @@ copied to the external evidence directory outside Git with the replacements.
 Both original hashes matched the pre-edit files. No powered startup test
 was performed. Treat physical motor inhibition as unverified. Keep the
 hardware lockout and all commissioning conditions in force.
+
+## Observations after the next startup
+
+Both saved startup lists matched the containment copies. At 66 seconds
+of uptime the Pi showed ROS and obstacle nodes, no sport controller or
+keeper, and no matching motion sockets. At about 155 seconds the sport
+process check was still negative. An eight-second passive sample on eth0
+and loopback found zero matching IPv4 UDP packets with the protocol header
+on ports 8007 or 8082. The sample cannot establish posture, temperature,
+battery charge or motor inhibition. No state request was sent.
+
+For the incident archive rooted inside the autostart directory, run
+`python3 tools/audit_boot.py --autostart-root pi-boot.tar`. The sport log
+records the Pi port 8091 connection, SDK trigger, a transition to trotting
+attributed by the controller to insufficient margin, missing obstacle
+range data and later thermal damping. The log does not identify a causal
+command. The duplicate-tick fault found in the separate Rust simulator
+is not evidence that this code was controlling the robot at the time.
+
+## Offline performance checks
+
+Five alternating release benchmark runs on the Mac against c98e0f3,
+using the same example harnesses in both builds. Values are medians
+of per-run batch medians. Reproduce with Cargo's release profile.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Full LowCmd encoding | 1185 ns | 249 ns |
+| Stationary 80 by 80 map, 64 points | 4683 ns | 170 ns |
+| Stationary 80 by 80 map, 6400 points | 17781 ns | 16122 ns |
+
+```sh
+cargo run --offline --release -p go1-proto --example bench_encode
+cargo run --offline --release -p go1-terrain --example bench_map
+```
+
+The checksum tables cost 7 KiB more static storage. Small scans use a
+bounded list of 128 cell indices on the stack. The terrain benchmark
+includes recentering at an unchanged origin. Neither benchmark measures
+Pi timing or full-loop latency. In non-real-time MuJoCo the stationary
+run had 9.5 mm excursion and a worst reported wake delay of 6.823 ms.
+The 0.3 m/s run averaged 0.28 m/s forward and 0.03 m/s lateral.

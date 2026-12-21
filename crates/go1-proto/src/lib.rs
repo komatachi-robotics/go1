@@ -57,7 +57,7 @@ impl HighCmd {
 }
 
 /// CRC-32/MPEG-2 table (polynomial 0x04C11DB7, MSB first), built at compile time.
-const CRC_TABLE: [u32; 256] = {
+const CRC_TABLE: [[u32; 256]; 8] = {
     let mut t = [0u32; 256];
     let mut i = 0;
     while i < 256 {
@@ -70,16 +70,37 @@ const CRC_TABLE: [u32; 256] = {
         t[i] = c;
         i += 1;
     }
-    t
+    // Slice k is the contribution of a byte followed by k zero bytes.
+    let mut slices = [t; 8];
+    let mut k = 1;
+    while k < 8 {
+        let mut i = 0;
+        while i < 256 {
+            let c = slices[k - 1][i];
+            slices[k][i] = (c << 8) ^ t[(c >> 24) as usize];
+            i += 1;
+        }
+        k += 1;
+    }
+    slices
 };
 
 /// Unitree CRC32: CRC-32/MPEG-2 over little-endian 32-bit words, each word fed MSB first, no final XOR.
 pub fn crc32_words(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
-    for w in data.chunks_exact(4) {
-        for &byte in &[w[3], w[2], w[1], w[0]] {
-            crc = (crc << 8) ^ CRC_TABLE[((crc >> 24) as u8 ^ byte) as usize];
-        }
+    // Process two little-endian words in parallel. Ignore any partial word.
+    let mut pairs = data.chunks_exact(8);
+    for pair in &mut pairs {
+        let [a, b, c, d] = (crc ^ u32::from_le_bytes(pair[..4].try_into().unwrap())).to_le_bytes();
+        crc = CRC_TABLE[4][a as usize] ^ CRC_TABLE[5][b as usize]
+            ^ CRC_TABLE[6][c as usize] ^ CRC_TABLE[7][d as usize]
+            ^ CRC_TABLE[0][pair[4] as usize] ^ CRC_TABLE[1][pair[5] as usize]
+            ^ CRC_TABLE[2][pair[6] as usize] ^ CRC_TABLE[3][pair[7] as usize];
+    }
+    if let Some(word) = pairs.remainder().get(..4) {
+        let [a, b, c, d] = (crc ^ u32::from_le_bytes(word.try_into().unwrap())).to_le_bytes();
+        crc = CRC_TABLE[0][a as usize] ^ CRC_TABLE[1][b as usize]
+            ^ CRC_TABLE[2][c as usize] ^ CRC_TABLE[3][d as usize];
     }
     crc
 }
@@ -237,6 +258,14 @@ mod tests {
                 *b = x as u8;
             }
             assert_eq!(crc32_words(&data), crc32_words_bitwise(&data), "round {round}");
+        }
+    }
+
+    #[test]
+    fn crc_matches_all_prefixes_through_low_cmd() {
+        let data: [u8; low::LOW_CMD_LEN] = std::array::from_fn(|i| (i * 157 + i / 7) as u8);
+        for len in 0..=data.len() {
+            assert_eq!(crc32_words(&data[..len]), crc32_words_bitwise(&data[..len]), "len {len}");
         }
     }
 

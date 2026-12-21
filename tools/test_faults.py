@@ -191,6 +191,13 @@ class FaultTests(unittest.TestCase):
             self.proc.send_signal(signal.SIGCONT)
         self.latched(11)
 
+    def test_hot_duplicate_tick(self):
+        self.start_active()
+        self.frame[75+23] = 90
+        self.pump(.01, frozen=True)
+        self.frame[75+23] = 30
+        self.latched(2)
+
     def test_invalid_sensor(self):
         self.start_active()
         struct.pack_into("<f", self.frame, 76, float("nan"))

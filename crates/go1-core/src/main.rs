@@ -121,6 +121,8 @@ fn main() {
                 safety.trip(Fault::InvalidState);
                 break;
             };
+            // Even a repeated tick can carry a new fault. Never refresh freshness on duplicates.
+            if let Some(fault) = safety.state_fault(&s) { safety.trip(fault); break; }
             if let Some(old) = &state {
                 let delta = s.tick.wrapping_sub(old.tick);
                 if delta == 0 { continue; } // duplicate cannot refresh the watchdog
@@ -128,7 +130,6 @@ fn main() {
             } else {
                 steady_since = now;
             }
-            if let Some(fault) = safety.state_fault(&s) { safety.trip(fault); break; }
             if targets.is_none() && !startup_pose(&s) {
                 steady_since = now;
                 if armed_since.is_some() { safety.trip(Fault::StartupPose); }

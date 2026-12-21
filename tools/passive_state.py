@@ -10,6 +10,12 @@ import struct
 import sys
 
 
+# One unpack per motor array, with signed temperatures at offsets 23/29.
+MOTORS = {32: struct.Struct("<" + "xf18xb8x"*12),
+          38: struct.Struct("<" + "xf24xb8x"*12)}
+IMU = struct.Struct("<9f")
+
+
 def decode(frame, audit=False):
     # Untagged Ethernet, IPv4 without options, unfragmented UDP.
     if (len(frame) < 42 or frame[12:15] != b"\x08\x00\x45"
@@ -39,13 +45,15 @@ def decode(frame, audit=False):
         stride, soc, mode = 32, b[718], None
     else:
         return None
-    q = [struct.unpack_from("<f", b, 76+i*stride)[0] for i in range(12)]
-    rpy = list(struct.unpack_from("<3f", b, 62))
-    if not 0 < soc <= 100 or not any(q) or not all(map(math.isfinite, q+rpy)):
+    motors = MOTORS[stride].unpack_from(b, 75)
+    q = list(motors[::2])
+    imu = IMU.unpack_from(b, 38)
+    if not 0 < soc <= 100 or not any(q) or not all(map(math.isfinite, q)) or not all(map(math.isfinite, imu)):
         if audit:
             return dict(kind="invalid_state", source=peer)
         raise ValueError("invalid or uninitialized telemetry")
-    state = dict(mode=mode, battery=soc, joints=q, rpy=rpy)
+    state = dict(mode=mode, battery=soc, joints=q, motor_c=list(motors[1::2]),
+                 gyro=list(imu[:3]), accel=list(imu[3:6]), rpy=list(imu[6:]))
     if audit:
         state.update(kind="state", source=peer)
     return state
