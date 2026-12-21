@@ -1,0 +1,16 @@
+[Unit]
+Description=Read-only Go1 supply and pack watchdog
+After=komatachi-health.service
+
+[Service]
+WorkingDirectory=%h/go1/pack-watch-v1
+ExecStartPre=/usr/bin/sha256sum --quiet -c SHA256SUMS
+ExecStart=/usr/bin/python3 -EsB watchdog.py
+NoNewPrivileges=yes
+Nice=15
+UMask=0077
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

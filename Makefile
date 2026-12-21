@@ -29,3 +29,6 @@ go1-recover:
 .PHONY: go1-watchdog
 go1-watchdog:
 	bash robot/health/watch_install.sh
+.PHONY: go1-watchdog-install
+go1-watchdog-install:
+	bash robot/health/watch_install.sh persist

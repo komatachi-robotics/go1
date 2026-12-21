@@ -38,3 +38,17 @@ class PowerWatch(unittest.TestCase):
             self.assertEqual(read(140,101,True),('normal/blocked',101))
             snapshot.unlink()
             self.assertTrue(observe(root,root,141,101)[0]['block_updates'])
+
+    def test_persistent_observer_pins(self):
+        import hashlib
+        base = Path(__file__).resolve().parent
+        installer = (base/'persist_watch.sh').read_text()
+        names = ('power.py','watchdog.py','komatachi-pack-watch.service')
+        for name in names:
+            digest = hashlib.sha256((base/name).read_bytes()).hexdigest()
+            self.assertIn(digest+'  '+name+'\n',installer)
+        service = (base/names[-1]).read_text().splitlines()
+        self.assertEqual([s for s in service if s.startswith('Exec')],[
+            'ExecStartPre=/usr/bin/sha256sum --quiet -c SHA256SUMS',
+            'ExecStart=/usr/bin/python3 -EsB watchdog.py'])
+        self.assertIn('WantedBy=default.target',service)

@@ -72,10 +72,22 @@ an uncertain result. Verify before retrying.
 
 ## Pi supply watchdog
 
-`make go1-watchdog` starts a transient user unit for the current boot.
-It copies two verified source files into the user runtime directory.
-Repeating the command reports the active instance. It installs no boot
-entry. It reads the [Linux Raspberry Pi undervoltage alarm](https://docs.kernel.org/hwmon/raspberrypi-hwmon.html)
+`make go1-watchdog-install` provisions the pinned read-only observer
+as a persistent Pi user service. It verifies source hashes, checks the
+Pi supply alarm and refuses to replace different files. It only adds
+the observer and its checksum preflight. It can be installed when pack
+telemetry is missing so that monitoring survives a restart. It does
+not release the fleet update gate or start any pack, camera or motor
+driver. It is enabled for the Pi user session, so it depends on that
+session starting. Verify after startup using `make go1-check` or
+`systemctl --user status komatachi-pack-watch.service` on the Pi.
+To disable this observer use `systemctl --user disable --now
+komatachi-pack-watch.service` on the Pi. Routine updates then remain
+blocked.
+
+`make go1-watchdog` reports an active instance. On a Pi without the
+installed unit it starts a temporary copy in RAM for the current boot.
+The observer reads the [Linux Raspberry Pi undervoltage alarm](https://docs.kernel.org/hwmon/raspberrypi-hwmon.html)
 and the existing health snapshot once per second. It writes one atomic
 runtime file and logs changes in state. An absent, expired (over three
 seconds), or negative readiness report blocks routine fleet releases.
