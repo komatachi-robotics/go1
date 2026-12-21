@@ -47,7 +47,7 @@ fn main() {
                 println!("head: {:02x?}", &buf[..last_len.min(24)]);
             }
             if let Some(s) = last {
-                println!("rpy {:?} soc {} tick {} feet {:?}", s.rpy, s.soc, s.tick, s.foot_force);
+                println!("rpy {:?} soc {} tick {} feet {:?}", s.rpy, s.battery.soc, s.tick, s.foot_force);
                 for (i, m) in s.motors.iter().enumerate() {
                     println!("joint {i:2}: q {:+.3} dq {:+.3} tau {:+.2} temp {}", m.q, m.dq, m.tau, m.temperature);
                 }

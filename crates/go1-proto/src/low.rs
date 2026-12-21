@@ -82,7 +82,7 @@ pub struct LowState {
     pub accel: [f32; 3],
     pub rpy: [f32; 3],
     pub motors: [MotorState; JOINTS],
-    pub soc: u8,
+    pub battery: crate::bms::Battery,
     pub foot_force: [i16; 4],
     pub tick: u32,
     pub remote: [u8; 40],
@@ -97,9 +97,10 @@ impl LowState {
         if b.len() < LOW_STATE_LEN || b[0] != 0xFE || b[1] != 0xEF {
             return None;
         }
+        let battery = crate::bms::Battery::from_low(b[715..739].try_into().ok()?);
         let mut s = LowState {
             quat: [0.0; 4], gyro: [0.0; 3], accel: [0.0; 3], rpy: [0.0; 3],
-            motors: [MotorState::default(); JOINTS], soc: 0, foot_force: [0; 4], tick: 0, remote: [0; 40],
+            motors: [MotorState::default(); JOINTS], battery, foot_force: [0; 4], tick: 0, remote: [0; 40],
         };
         for i in 0..4 {
             s.quat[i] = f(b, 22 + i * 4);
@@ -118,7 +119,6 @@ impl LowState {
                 temperature: b[o + 23] as i8,
             };
         }
-        s.soc = b[718];
         for i in 0..4 {
             s.foot_force[i] = i16::from_le_bytes([b[739 + i * 2], b[740 + i * 2]]);
         }

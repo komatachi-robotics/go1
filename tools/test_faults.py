@@ -1,4 +1,5 @@
 """Inject faults against release binaries using a fake board on loopback only."""
+import json
 import os
 from pathlib import Path
 import select
@@ -28,6 +29,8 @@ def target(seq):
 
 class FaultTests(unittest.TestCase):
     def setUp(self):
+        self.bms = udp()
+        self.addCleanup(self.bms.close)
         self.board, self.client, self.other = udp(), udp(), udp()
         for sock in (self.board, self.client, self.other):
             self.addCleanup(sock.close)
@@ -46,6 +49,7 @@ class FaultTests(unittest.TestCase):
 
     def launch(self):
         env = dict(os.environ, GO1_SIM="1", GO1_CORE_RT="0",
+                   GO1_SIM_BMS=endpoint(self.bms.getsockname()),
                    GO1_MCU=endpoint(self.board.getsockname()), GO1_CORE_LISTEN=endpoint(self.addr))
         self.proc = subprocess.Popen([BIN/"go1-core"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, env=env)
@@ -101,6 +105,29 @@ class FaultTests(unittest.TestCase):
         self.send(target(2))
         self.assertEqual(self.pump(.025), [(0, 0, 48)]*12)
         self.assertEqual(self.status, (3, code))
+
+    def test_battery_without_control_client(self):
+        struct.pack_into("<4BiH4b10B", self.frame, 715, 1, 2, 1, 21, -1234, 88,
+                         -1, 22, 23, 24, 110, 111, 112, 113, 114, 115, 0, 0, 0, 0)
+        self.assertEqual(self.pump(.66), [(0, 0, 0)]*12)
+        reports = [json.loads(self.bms.recv(1024)) for _ in range(3)]
+        self.assertEqual([r["status"] for r in reports], ["low_unconfirmed"]*2+["low"])
+        for r in reports:
+            self.assertTrue(r["simulation"])
+            self.assertEqual(r["soc"], 21)
+            self.assertEqual(r["current_ma"], -1234)
+            self.assertEqual(r["pack_mv"], 21600)
+            self.assertEqual(r["temps_c"], [-1, 22, 23, 24])
+        self.pump(.22, frozen=True)
+        stale = json.loads(self.bms.recv(1024))
+        self.assertEqual(stale["status"], "unknown")
+        self.assertIsNone(stale["soc"])
+        self.frame[718] = 90
+        self.pump(.20)
+        self.assertEqual(json.loads(self.bms.recv(1024))["status"], "above_threshold")
+        self.frame[729] = 0
+        self.pump(.20)
+        self.assertEqual(json.loads(self.bms.recv(1024))["status"], "unknown")
 
     def test_cold_start(self):
         self.send(b"G1SB")

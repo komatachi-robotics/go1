@@ -88,7 +88,7 @@ impl Safety {
 
     pub fn state_fault(&self, st: &LowState) -> Option<Fault> {
         let norm: f32 = st.quat.iter().map(|q| q*q).sum();
-        if !(1..=100).contains(&st.soc) || !(0.95..=1.05).contains(&norm)
+        if !(1..=100).contains(&st.battery.soc) || !(0.95..=1.05).contains(&norm)
             || !st.rpy.iter().chain(&st.gyro).chain(&st.accel).all(|x| x.is_finite())
             || st.motors.iter().any(|m| !m.q.is_finite() || !m.dq.is_finite() || !m.tau.is_finite())
             || st.motors.iter().all(|m| m.q == 0.0) {
@@ -258,7 +258,7 @@ mod tests {
                 1 => st.quat = [0., 1., 0., 0.],
                 2 => st.rpy[1] = f32::NAN,
                 3 => st.motors[7].q = f32::INFINITY,
-                4 => st.soc = 0,
+                4 => st.battery.soc = 0,
                 5 => st.gyro[0] = f32::NAN,
                 _ => st = state([0.; 3]),
             }

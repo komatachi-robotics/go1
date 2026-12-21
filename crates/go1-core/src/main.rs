@@ -9,6 +9,7 @@
 //! Environment: GO1_MCU (192.168.123.10:8007), GO1_CORE_LISTEN (0.0.0.0:8010), GO1_CORE_HZ (500),
 //!              GO1_CORE_RT (1: FIFO priority 80 + memory lock), GO1_CORE_CPU (pin to this CPU).
 
+mod battery;
 mod permit;
 
 use go1_core::{startup_pose, Fault, Safety, TARGET_TIMEOUT_MS};
@@ -65,6 +66,7 @@ fn main() {
     let api = UdpSocket::bind(listen).expect("bind listen");
     api.set_nonblocking(true).unwrap();
 
+    let mut battery = battery::Monitor::configured();
     permit::start();
     let rt = if env("GO1_CORE_RT", "1") == "1" { realtime(env("GO1_CORE_CPU", "").parse().ok()) } else { "off".into() };
     eprintln!("go1-core: {hz} Hz, real-time: {rt}");
@@ -204,7 +206,7 @@ fn main() {
                 if safety.mode() == CoreMode::Active { safety.trip(Fault::Conflict); }
             } else {
                 let mut out = CoreState {
-                    tick: tick as u32, mode: safety.mode() as u8, fault: safety.fault() as u8, soc: s.soc,
+                    tick: tick as u32, mode: safety.mode() as u8, fault: safety.fault() as u8, soc: s.battery.soc,
                     last_seq: targets.map_or(0, |t| t.seq), quat: s.quat, gyro: s.gyro, accel: s.accel,
                     q: [0.0; 12], dq: [0.0; 12], tau: [0.0; 12], feet: s.foot_force,
                 };
@@ -215,6 +217,11 @@ fn main() {
                 }
                 let _ = api.send_to(&out.encode(), addr);
             }
+        }
+
+        if let Some(monitor) = &mut battery {
+            let valid = fresh.filter(|_| safety.fault() == Fault::None);
+            monitor.update(now, valid);
         }
 
         if tick - last_report >= hz * 5 {

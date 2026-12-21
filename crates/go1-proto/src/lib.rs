@@ -3,6 +3,7 @@
 //! Non-Edu robots (Air/Pro) ignore motion commands unless the CRC has Unitree's
 //! "encrypted" form. Edu robots accept it too, so we always send it.
 
+pub mod bms;
 pub mod lockout;
 pub mod core;
 pub mod policy;
@@ -191,10 +192,7 @@ impl HighState {
                 Motor { q: f(b, o + 1), dq: f(b, o + 5), tau: f(b, o + 13), temperature: b[o + 29] as i8 }
             })
             .collect();
-        let mut cell_mv = [0u16; 10];
-        for (i, c) in cell_mv.iter_mut().enumerate() {
-            *c = u16::from_le_bytes([b[BMS + 14 + 2 * i], b[BMS + 15 + 2 * i]]);
-        }
+        let battery = bms::Battery::from_expanded(b[BMS..BMS+34].try_into().ok()?);
         let mut foot_force = [0i16; 4];
         for (i, v) in foot_force.iter_mut().enumerate() {
             *v = i16::from_le_bytes([b[869 + 2 * i], b[870 + 2 * i]]);
@@ -204,10 +202,10 @@ impl HighState {
             accel: f3(b, 50),
             rpy: f3(b, 62),
             motors,
-            soc: b[BMS + 3],
-            current_ma: i32::from_le_bytes([b[BMS + 4], b[BMS + 5], b[BMS + 6], b[BMS + 7]]),
-            cycles: u16::from_le_bytes([b[BMS + 8], b[BMS + 9]]),
-            cell_mv,
+            soc: battery.soc,
+            current_ma: battery.current_ma,
+            cycles: battery.cycles,
+            cell_mv: battery.cell_mv,
             foot_force,
             mode: b[885],
             gait: b[890],

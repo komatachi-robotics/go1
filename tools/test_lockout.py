@@ -57,6 +57,16 @@ class Lockout(unittest.TestCase):
                 self.assertEqual(result.returncode, 78, result.stderr)
                 self.assertIn(b"locked out", result.stderr)
 
+    def test_simulation_battery_rejects_non_loopback(self):
+        target = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug"
+        env = dict(PATH=os.environ["PATH"], GO1_SIM="1", GO1_MCU="127.0.0.1:19801",
+                   GO1_CORE_LISTEN="127.0.0.1:19802", GO1_SIM_BMS="192.0.2.1:19803")
+        # A valid local control endpoint ensures only the battery guard can reject.
+        result = subprocess.run([target/"go1-core"], env=env, timeout=3,
+                                capture_output=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.returncode, 78, result.stderr)
+        self.assertNotIn(b"SIM-", result.stdout)
+
     def capture(self, low=False, zero=False, port=None):
         n = 820 if low else 1087
         frame = bytearray(42+n)

@@ -67,7 +67,9 @@ def state():
         struct.pack_into("<ff", b, o + 1, d.qpos[7 + i], d.qvel[6 + i])
         struct.pack_into("<h", b, o + 11, int(max(-32767, min(32767, round(d.ctrl[i] * 256)))))
         b[o + 23] = 35
-    b[718] = 90
+    # Synthetic six-cell fixture for the controller's BMS output.
+    struct.pack_into("<4BiH4b10B", b, 715, 1, 0, 1, 90, -1200, 10,
+                     23, 24, 24, 23, *([128]*6+[0]*4))
     struct.pack_into("<I", b, 755, tick)
     return bytes(b)
 

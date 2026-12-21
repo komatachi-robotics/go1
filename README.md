@@ -2,11 +2,12 @@
 
 **Hardware locked out after a startup collision.** Keep the robot powered off. This checkout supports simulation only. Read the [incident and release criteria](docs/incident-lockout.md). Existing installations can still move on boot.
 
-Full control of a Unitree Go1 (Air, Pro, Edu) from your own software. By Komatachi Robotics.
+An open-source Rust controller for Go1 simulation by Komatachi Robotics.
 
-The Go1 is a discontinued robot with old onboard computers and a closed controller. This repository has the tools and the notes that open it: a control daemon in Rust, a ROS 2 Humble setup, camera access, and network setup for remote work.
-
-**Status: early.** See "What is tested" below. Use it at your own risk; a legged robot can fall and break.
+The [controller guide](docs/open-controller.md) shows how to build and test
+the joint loop, learned policy and battery feedback without Unitree software.
+The real robot still uses vendor firmware and camera services. The Go1 Pro
+is the hardware investigated here. Other variants may differ.
 
 ## Contents
 
@@ -35,7 +36,7 @@ Four layers. Each lower layer is faster, simpler and has the last word on safety
  Mac / cloud        go1-agent          vision-language model, 0.2-1 Hz: "what to do"
       |  HTTP
  Nano .15           go1d               command API, limits, 200 Hz        (Unitree gaits)
-                    policy runner      learned gait, 50 Hz                (planned)
+                    policy runner      learned gait, 50 Hz                (simulation)
       |  UDP, fixed binary packets, 248 bytes down / 200 bytes up
  Pi .161            go1-core           500 Hz, real-time, safety layer    (joint level)
       |  UDP LowCmd / LowState
