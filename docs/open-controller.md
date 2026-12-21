@@ -15,7 +15,7 @@ Starting either vendor application is unnecessary for the simulation below.
 | Wire records and battery decoding | Rust `go1-proto` | Rust standard library |
 | Simulated motor board | [Python adapter](../tools/sim_mcu.py) | MuJoCo, NumPy and the Go1 Menagerie model |
 | Physical joint and battery electronics | Unitree board and pack | Firmware outside this repository |
-| Physical camera acquisition | Stock Nano processes feed diagnostic adapters | Vendor acquisition still in service. Direct stereo is experimental. |
+| Physical camera acquisition | Stock Nano processes feed diagnostic adapters | Vendor acquisition still in service. [Standalone stereo](native-stereo.md) passed replay tests on three Nanos. |
 
 The repository's [MIT license](../LICENSE) covers the project code.
 External firmware, model assets and dependencies retain their own licenses.

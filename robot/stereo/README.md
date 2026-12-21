@@ -99,3 +99,10 @@ and one or more raw depth frames. Select a patch fully inside the target.
 Review coverage alongside median signed bias and p95 absolute error.
 A missing or invalid return cannot establish free space. No reference
 measurement was available for the archived pairs.
+
+## Standalone five-camera reader
+
+See [builds, calibration, replay tests and measurements](../../docs/native-stereo.md).
+The new native reader is separate from direct.cc and the installed ROS
+camera services. compare_cloud.py compares two Rust workers on identical
+live aligned inputs without publishing or sending controller commands.
