@@ -1,0 +1,15 @@
+[Unit]
+Description=Timestamp-aligned copies of Go1 point clouds
+After=komatachi-clock.service
+Requires=komatachi-clock.service
+
+[Service]
+WorkingDirectory=%h/go1/front-v1
+EnvironmentFile=%h/go1/front-v1/camera.env
+ExecStart=/bin/bash -c 'source /opt/ros/melodic/setup.bash && export ROS_MASTER_URI=http://192.168.123.161:11311 && exec /usr/bin/python -B aligned.py $$CAMERAS'
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

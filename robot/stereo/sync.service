@@ -1,0 +1,13 @@
+[Unit]
+Description=Go1 perception clock alignment to the Pi
+
+[Service]
+WorkingDirectory=%h/go1/front-v1
+ExecStart=/usr/bin/python3 -B sync.py --watch
+Restart=on-failure
+RestartSec=20
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,39 @@
+import struct
+import unittest
+from types import SimpleNamespace as Record
+
+import numpy as np
+import aligned
+import terrain
+import sync
+
+
+class Front(unittest.TestCase):
+    def test_alignment(self):
+        self.assertAlmostEqual(aligned.aligned(110., 10., 50., 100.05), 150.)
+        for t, applied, delta in [(111., 10., 50.), (109., 10., 50.), (110., None, 50.),
+                                  (110., 10., None), (float("nan"), 10., 50.)]:
+            self.assertIsNone(aligned.aligned(t, applied, delta, 100.05))
+
+    def test_utc_decode(self):
+        self.assertEqual(sync.unpack(struct.pack('!II', sync.EPOCH+30, 2**31), 0), 30.5)
+
+    def test_freshness_and_geometry(self):
+        z = np.zeros((200,232), dtype='<u2')
+        z[0,0], z[-1,-1] = 220, 550
+        msg = Record(encoding='16UC1', is_bigendian=False, width=232, height=200,
+                     step=464, data=z.tobytes(), header=Record(frame_id='komatachi_front_optical',
+                                                            stamp=Record(to_sec=lambda: 3.)))
+        result = terrain.packet(msg, 3.05)
+        self.assertEqual(struct.unpack_from('<I', result)[0], 2)
+        np.testing.assert_allclose(np.frombuffer(result[4:], '<f4'),
+                                   [.22, .231, .199, .55, -.5775, -.4975], atol=1e-6)
+        for t in (2., 3.21):
+            self.assertRaises(ValueError, terrain.packet, msg, t)
+        for data in (b'', bytes(92800), b'\xff'*92800):
+            msg.data = data
+            self.assertRaises(ValueError, terrain.packet, msg, 3.05)
+
+
+if __name__ == '__main__':
+    unittest.main()

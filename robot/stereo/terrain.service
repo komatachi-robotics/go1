@@ -1,0 +1,9 @@
+[Unit]
+Description=Read-only front camera terrain diagnostics
+[Service]
+WorkingDirectory=%h/go1/front-v1
+Environment=OPENBLAS_NUM_THREADS=1
+ExecStart=/bin/bash -c 'source /opt/ros/kinetic/setup.bash && export ROS_MASTER_URI=http://127.0.0.1:11311 ROS_IP=192.168.123.161 && exec /usr/bin/python -B terrain.py ../releases/cloud-check-v3/cloud_map'
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=10
