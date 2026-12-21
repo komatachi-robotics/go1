@@ -4,8 +4,10 @@ The deployed path keeps the stock camera readers. Each Nano runs sync.py
 and aligned.py as user units komatachi-clock and komatachi-aligned in
 ~/go1/front-v1. camera.env supplies ROS_IP and CAMERAS (1 on nano13,
 3 4 on nano14, 5 on nano15). The Pi runs komatachi-clouds with
-cloud_check.py and the Rust cloud_map worker. Login units were tested
-in the current sessions. Cold startup has not been tested.
+cloud_check.py and the Rust cloud_map worker. After a power cycle the Pi mapper retried once after ROS time initialization
+failed. Nano alignment units retried twice each. All recovered automatically.
+A six-second sample showed 9.96–10.25 Hz with no output sequence gaps
+on the three grids.
 
 The launcher supplied truncated offsets. We subtract the argument of
 the running reader and apply an expiring Pi clock estimate on copies at
@@ -64,8 +66,16 @@ The Nano bench program reads local JPEGs only. Run bash build.sh then
 ./bench pair-*.jpg in a directory with maps.bin and the recorded pairs.
 A two-worker prototype reproduced the baseline depth hashes but had
 variable tail latency. The final implementation uses one thread, cached
-depth conversion, mapped JPEG input and reused buffers. Its synthetic
-tests passed. The connection dropped before the final replay report.
+depth conversion, mapped JPEG input and reused buffers. After power loss, the Pi and Nano staging directories contained
+empty files. We restored the affected files, flushed writes, verified
+SHA-256 hashes and rebuilt on nano13. Synthetic checks passed and all
+three standard depth frames matched both the old reader and archived
+outputs byte for byte. Two 60-frame replay runs measured 22.04 and
+20.07 ms median JPEG-to-depth time with p95 of 37.63 and 34.00 ms.
+Both p95s exceeded the 33.33 ms frame interval at 30 Hz. The second
+Pi comparison took 0.85–0.87 ms median versus 5.71–5.74 ms with the
+old mapper, with identical grids. The new capture path was not exercised
+on live hardware during this recovery.
 
 Use direct --replay with a side-by-side JPEG on stdin to produce raw
 LE16 axial depth on stdout. The offline-only --replay-near mode widens
