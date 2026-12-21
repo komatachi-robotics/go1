@@ -179,6 +179,7 @@ mod tests {
         let mut b = vec![0u8; 820];
         b[0] = 0xFE;
         b[1] = 0xEF;
+        b[2] = 0xFF;
         b[22..26].copy_from_slice(&1f32.to_le_bytes());
         b[718] = 90;
         for i in 0..JOINTS {

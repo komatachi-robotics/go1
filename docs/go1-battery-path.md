@@ -157,3 +157,58 @@ sudo systemd-run --quiet --wait --pipe -p "User=$(id -un)" -p "WorkingDirectory=
 
 On the Pi all 25 synthetic packets were decoded. The display changed
 from unknown to 23% and back to unknown after feedback stopped.
+
+## What the installed controller does before receiving state
+
+The Pi sport executable had SHA-256
+`032f817428ec3381a7629b88691982f846937cd44671546be2c2a9bc9161488d`.
+Static inspection of MiniCheetahHardwareBridge::run found the following
+sequence. The executable was never started for this check.
+
+| Observed call or comparison | Location in this build |
+|---|---|
+| Initialize a LowCmd and stage it with SetSend | 0x18ed38, 0x18ed70 |
+| Send in a startup loop | 0x18ed94 |
+| Receive and unpack LowState | 0x18ee04, 0x18ee10 |
+| Compare the 16-bit field at state offset 20 | 0x18ee14–0x18ee1c |
+| Stage and send another low-level command | 0x18ee80, 0x18eea4 |
+
+The recorded startup log contains both the wait and check-passed messages.
+The first comparison is the header's bandWidth field. It establishes
+neither valid pack data nor physical motor isolation. The installed
+library's layout puts expanded charge at byte 838 and board tick at 885.
+The compressed feedback offsets are 718 and 755 respectively.
+This traces the host implementation. The embedded board's firmware was
+not present in the inspected Pi SDK or autostart tree. The trace cannot
+establish which other requests that firmware might recognize.
+
+### Reproduce the receive-only experiment
+
+From the checkout use the trusted Pi SSH transport. The helper pins the
+SDK library, builds in RAM and runs with a private network, private devices,
+loopback endpoints and a syscall filter blocking network send calls.
+
+```sh
+ssh pi "$(cat robot/health/sdk_receive_check.sh)" < robot/health/sdk_receive_check.cc
+```
+
+The test bound a loopback peer, constructed an SDK UDP client with an
+explicit loopback destination and called Recv and GetRecv 100 times.
+The trace counted 101 receive calls including the final peer check,
+no network send attempts and no peer datagrams. The SDK reported 614
+command bytes, 807 compressed state bytes and 937 expanded state bytes.
+No SDK library is needed by our Rust controller or passive reader.
+
+The normal controller and all other Rust callers now share a single
+length and level check in LowState::decode. It accepts 807 or 820 bytes
+with the low-level feedback header. This check alone cannot determine
+whether a matching packet contains fresh or authentic battery data.
+
+### Outstanding firmware question
+
+For a Go1 Pro with the board version identifiers in robot-notes.md,
+is there a documented way to request or subscribe to BmsState while
+the motor output stage is independently inhibited, without entering
+joint-control mode or starting sport mode? Which firmware versions
+support that, and which readback confirms inhibition across communication
+loss and reboot? The installed public headers do not answer these questions.

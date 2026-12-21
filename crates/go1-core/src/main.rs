@@ -123,7 +123,7 @@ fn main() {
         // samples that would otherwise be hidden by a newer healthy sample.
         for _ in 0..32 {
             let Ok(n) = mcu.recv(&mut buf) else { break };
-            let Some(s) = LowState::decode(&buf[..n]).filter(|_| matches!(n, 807 | 820) && buf[2] == 0xff) else {
+            let Some(s) = LowState::decode(&buf[..n]) else {
                 safety.trip(Fault::InvalidState);
                 break;
             };

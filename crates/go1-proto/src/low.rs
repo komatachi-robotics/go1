@@ -94,7 +94,8 @@ fn f(b: &[u8], o: usize) -> f32 {
 
 impl LowState {
     pub fn decode(b: &[u8]) -> Option<LowState> {
-        if b.len() < LOW_STATE_LEN || b[0] != 0xFE || b[1] != 0xEF {
+        // Do not interpret setup, expanded or high-level records as compressed feedback.
+        if !matches!(b.len(), LOW_STATE_LEN | 820) || !b.starts_with(&[0xfe, 0xef, 0xff]) {
             return None;
         }
         let battery = crate::bms::Battery::from_low(b[715..739].try_into().ok()?);
@@ -134,6 +135,26 @@ mod tests {
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    #[test]
+    fn only_low_feedback_framing_can_supply_battery() {
+        let mut frame = [0u8; 1087];
+        frame[..3].copy_from_slice(&[0xfe, 0xef, 0xff]);
+        frame[718] = 23;
+        frame[729..735].fill(120);
+        for n in [LOW_STATE_LEN, 820] {
+            let bms = LowState::decode(&frame[..n]).unwrap().battery;
+            assert_eq!(bms.soc, 23);
+            assert_eq!(bms.pack_mv(), Some(23040));
+        }
+        for n in [0, 614, 806, 808, 819, 821, 937, 1087] {
+            assert!(LowState::decode(&frame[..n]).is_none(), "length {n}");
+        }
+        for level in 0..=254 {
+            frame[2] = level;
+            assert!(LowState::decode(&frame[..820]).is_none(), "level {level}");
+        }
     }
 
     /// Reference bytes from free-dog-sdk (lowCmd.buildCmd) for the same values.
