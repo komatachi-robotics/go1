@@ -78,7 +78,7 @@ impl Monitor {
             b.current_ma,
             b.cycles,
             b.temps_c,
-            &b.cell_mv[..6],
+            b.cells().unwrap_or_default(),
             b.status,
             b.version
         )

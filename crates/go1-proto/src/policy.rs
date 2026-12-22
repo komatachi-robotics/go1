@@ -18,6 +18,8 @@ pub enum Action {
     LieDown = 3,
     /// One jump from standing: `height` = rise, `vx` = length, m. Send another action before the next jump.
     Jump = 4,
+    /// After a tilt stop: one try to get up. Send another action before the next try.
+    GetUp = 5,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -32,14 +34,15 @@ pub enum Phase {
     /// Fault, stale state or tilt: stopped sending; go1-core brakes. Restart go1-core and the server to clear.
     Stopped = 5,
     Jumping = 6,
+    GettingUp = 7,
 }
 
 impl Phase {
     pub fn from_u8(v: u8) -> Phase {
-        match v { 1 => Phase::StandingUp, 2 => Phase::Standing, 3 => Phase::Walking, 4 => Phase::LyingDown, 5 => Phase::Stopped, 6 => Phase::Jumping, _ => Phase::Passive }
+        match v { 1 => Phase::StandingUp, 2 => Phase::Standing, 3 => Phase::Walking, 4 => Phase::LyingDown, 5 => Phase::Stopped, 6 => Phase::Jumping, 7 => Phase::GettingUp, _ => Phase::Passive }
     }
     pub fn name(self) -> &'static str {
-        ["passive", "standing_up", "standing", "walking", "lying_down", "stopped", "jumping"][self as usize]
+        ["passive", "standing_up", "standing", "walking", "lying_down", "stopped", "jumping", "getting_up"][self as usize]
     }
 }
 
@@ -75,7 +78,7 @@ impl PolicyCmd {
     }
     pub fn decode(b: &[u8]) -> Option<PolicyCmd> {
         if b.len() != CMD_LEN || b[..4] != CMD_MAGIC { return None; }
-        let action = match b[8] { 0 => Action::Passive, 1 => Action::Stand, 2 => Action::Walk, 3 => Action::LieDown, 4 => Action::Jump, _ => return None };
+        let action = match b[8] { 0 => Action::Passive, 1 => Action::Stand, 2 => Action::Walk, 3 => Action::LieDown, 4 => Action::Jump, 5 => Action::GetUp, _ => return None };
         let c = PolicyCmd {
             seq: u32::from_le_bytes(b[4..8].try_into().unwrap()), action, gait: b[9],
             vx: f(b, 12), vy: f(b, 16), yaw: f(b, 20), freq: f(b, 24), foot: f(b, 28), height: f(b, 32),

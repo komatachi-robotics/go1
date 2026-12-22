@@ -12,6 +12,10 @@ pub fn charge_permits_motion(soc: u8, active: bool) -> bool {
 pub const CORE_PORT: u16 = 8010;
 pub const TARGET_MAGIC: [u8; 4] = *b"G1LC";
 pub const STOP_MAGIC: [u8; 4] = *b"G1ST";
+/// Ask go1-core for one try to get up. Accepted only after a tilt stop, when the robot lies still.
+pub const RECOVER_MAGIC: [u8; 4] = *b"G1RC";
+/// Code of go1-core's `Fault::Tilt`.
+pub const TILT_FAULT: u8 = 1;
 pub const SUBSCRIBE_MAGIC: [u8; 4] = *b"G1SB";
 pub const STATE_MAGIC: [u8; 4] = *b"G1LS";
 pub const TARGET_LEN: usize = 8 + JOINTS * 20;

@@ -73,6 +73,9 @@ def state():
     struct.pack_into("<I", b, 755, tick)
     return bytes(b)
 
+if sys.platform == "darwin":  # threads that must answer at once, see go1-proto/src/lockout.rs
+    import ctypes
+    ctypes.CDLL(None).pthread_set_qos_class_self_np(0x21, 0)
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.bind(("127.0.0.1", int(os.environ.get("SIM_PORT", "8007"))))
 sock.settimeout(0.002)
@@ -90,7 +93,9 @@ t0 = time.monotonic(); sim_t = 0.0; last_print = -1; fallen = False; n_cmd = 0; 
 while sim_t < duration:
     try:
         b, peer = sock.recvfrom(2048)
-        if parse_cmd(b):
+        if b[:4] == b"PUSH" and len(b) == 28:  # test only: body speed change, m/s and rad/s
+            d.qvel[:6] += struct.unpack("<6f", b[4:]); reply = False
+        elif parse_cmd(b):
             n_cmd += 1; last_cmd = sim_t
             reply = True
         else:

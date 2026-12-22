@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import select
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -27,7 +29,8 @@ class Stack:
         http = f"127.0.0.1:{http or port + 3}"
         self.env = env = dict(
             os.environ, GO1_SIM="1", GO1_CORE_RT="0", GO1_MCU=mcu, GO1_CORE_LISTEN=core, GO1_CORE=core,
-            GO1_POLICY=str(ROOT / "models/walk.bin"), GO1_JUMP_POLICY=str(ROOT / "models/jump.bin"), GO1_POLICY_LISTEN=policy,
+            GO1_POLICY=str(ROOT / "models/walk.bin"), GO1_JUMP_POLICY=str(ROOT / "models/jump.bin"), GO1_RISE_POLICY=str(ROOT / "models/rise.bin"),
+            GO1_POLICY_LISTEN=policy,
             GO1_POLICY_ADDR=policy, GO1_BACKEND="policy", GO1_LISTEN=http, GO1_API=http, SIM_PORT=str(port), SIM_LOG=str(self.log))
         self.procs, self.logs = [], []
         try:
@@ -59,6 +62,11 @@ class Stack:
         self.procs.append(subprocess.Popen(args, env=self.env, stderr=log, **{"stdout": subprocess.DEVNULL, **kw}))
         return self.procs[-1]
 
+    def push(self, *speed):
+        """Change the speed of the simulated body: x, y, z in m/s, then roll, pitch, yaw in rad/s."""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.sendto(b"PUSH" + struct.pack("<6f", *speed), ("127.0.0.1", int(self.env["SIM_PORT"])))
+
     def text(self, name):
         return (self.tmp / f"{name}.log").read_text()
 
@@ -71,6 +79,8 @@ class Stack:
                 state = json.load(r)
         except OSError:
             return "go1d does not answer"
+        if state.get("can_get_up") and Path(self.env["GO1_RISE_POLICY"]).exists():
+            return None
         return (state["fault"] or "The control program stopped") if state.get("phase") == "stopped" else None
 
     def close(self):

@@ -59,6 +59,11 @@ pub fn startup_pose(st: &LowState) -> bool {
         })
 }
 
+/// Longest try to get up, s. The tilt limit returns after RISEN_S within 0.4 rad of upright.
+pub const RISE_LIMIT_S: f32 = 6.0;
+const RISEN_S: f32 = 0.3;
+const RISEN_COS: f32 = 0.92;
+
 pub struct Limits {
     pub tilt_rad: f32,
     pub temp_c: i8,
@@ -77,19 +82,33 @@ pub struct Safety {
     fault: Fault,
     cmd_q: [f32; JOINTS], // last commanded angle, the base of the rate limit
     active_s: f32,
+    /// Getting up after a fall: seconds so far, and seconds upright. The tilt limit is off meanwhile.
+    rising: Option<(f32, f32)>,
 }
 
 impl Safety {
     pub fn new(hz: f32) -> Safety {
-        Safety { limits: Limits::default(), dt: 1.0 / hz, mode: CoreMode::Passive, fault: Fault::None, cmd_q: [0.0; JOINTS], active_s: 0.0 }
+        Safety { limits: Limits::default(), dt: 1.0 / hz, mode: CoreMode::Passive, fault: Fault::None, cmd_q: [0.0; JOINTS], active_s: 0.0, rising: None }
     }
     pub fn mode(&self) -> CoreMode { self.mode }
     pub fn fault(&self) -> Fault { self.fault }
+
+    pub fn rising(&self) -> bool { self.rising.is_some() }
+
+    /// Allow one try to get up. Only after a tilt stop, and only when the robot lies still.
+    pub fn recover(&mut self, st: &LowState) -> bool {
+        if self.fault != Fault::Tilt || !st.gyro.iter().all(|v| v.abs() < 0.5) || !st.motors.iter().all(|m| m.dq.abs() < 1.0) {
+            return false;
+        }
+        (self.fault, self.mode, self.rising) = (Fault::None, CoreMode::Passive, Some((0.0, 0.0)));
+        true
+    }
 
     pub fn trip(&mut self, f: Fault) -> LowCmd {
         if self.mode == CoreMode::Fault { return brake(); }
         self.fault = f;
         self.mode = CoreMode::Fault;
+        self.rising = None;
         brake()
     }
 
@@ -106,7 +125,7 @@ impl Safety {
         }
         // Check both representations. Inverted quaternions can fool asin-based tilt checks.
         let up = 1.0 - 2.0 * (st.quat[1].powi(2) + st.quat[2].powi(2)) / norm;
-        if up < self.limits.tilt_rad.cos() || st.rpy[0].abs() > self.limits.tilt_rad || st.rpy[1].abs() > self.limits.tilt_rad {
+        if self.rising.is_none() && (up < self.limits.tilt_rad.cos() || st.rpy[0].abs() > self.limits.tilt_rad || st.rpy[1].abs() > self.limits.tilt_rad) {
             return Some(Fault::Tilt);
         }
         for m in &st.motors {
@@ -146,10 +165,17 @@ impl Safety {
             for (c, m) in self.cmd_q.iter_mut().zip(&st.motors) {
                 *c = m.q;
             }
-            self.active_s = 0.0;
+            // Getting up needs full joint speed at once: the policy was trained that way.
+            self.active_s = if self.rising() { SOFT_START_S } else { 0.0 };
             self.mode = CoreMode::Active;
         }
         self.active_s += self.dt;
+        if let Some((t, upright)) = self.rising {
+            let up = 1.0 - 2.0 * (st.quat[1].powi(2) + st.quat[2].powi(2));
+            let upright = if up > RISEN_COS { upright + self.dt } else { 0.0 };
+            if t > RISE_LIMIT_S { return self.trip(Fault::Tilt); }
+            self.rising = (upright < RISEN_S).then_some((t + self.dt, upright));
+        }
         let rate = if self.active_s < SOFT_START_S { RATE_SOFT } else { RATE_MAX };
         let max_step = rate * self.dt;
         let mut cmd = LowCmd::default();
@@ -331,6 +357,43 @@ mod tests {
         s.step(Some(&st), Some((&t, 0)));
         s.step(None, Some((&t, 0)));
         assert_eq!(s.fault(), Fault::StateLost);
+    }
+
+    #[test]
+    fn one_try_to_get_up_after_a_fall() {
+        let on_its_back = |s: &mut LowState| (s.quat, s.rpy) = ([0.0, 1.0, 0.0, 0.0], [3.1, 0.0, 0.0]);
+        let t = targets([0.0, 1.2, -2.0], 25.0);
+        let fallen = || {
+            let (mut s, mut st) = (Safety::new(500.0), state([0.0, 1.2, -2.0]));
+            assert!(!s.recover(&st), "only after a fall");
+            s.step(Some(&st), Some((&t, 0)));
+            on_its_back(&mut st);
+            s.step(Some(&st), Some((&t, 0)));
+            assert_eq!(s.fault(), Fault::Tilt);
+            (s, st)
+        };
+        assert_eq!(Fault::Tilt as u8, go1_proto::core::TILT_FAULT);
+        let (mut s, mut st) = fallen();
+        st.gyro[0] = 2.0;
+        assert!(!s.recover(&st), "still rolling");
+        st.gyro[0] = 0.0;
+        assert!(s.recover(&st));
+        s.step(Some(&st), Some((&t, 0)));
+        assert_eq!((s.mode(), s.rising()), (CoreMode::Active, true));
+        // Upright again: the tilt limit returns.
+        let good = state([0.0, 1.2, -2.0]);
+        for _ in 0..200 { s.step(Some(&good), Some((&t, 0))); }
+        assert!(!s.rising() && s.mode() == CoreMode::Active);
+        s.step(Some(&st), Some((&t, 0)));
+        assert_eq!(s.fault(), Fault::Tilt);
+        // A try that does not succeed ends. Another fault can not be cleared.
+        let (mut s, st) = fallen();
+        assert!(s.recover(&st));
+        for _ in 0..(RISE_LIMIT_S * 500.0) as usize + 5 { s.step(Some(&st), Some((&t, 0))); }
+        assert_eq!(s.fault(), Fault::Tilt);
+        let mut s = Safety::new(500.0);
+        s.trip(Fault::Remote);
+        assert!(!s.recover(&state([0.0, 1.2, -2.0])));
     }
 
     #[test]

@@ -14,7 +14,7 @@ mod battery;
 mod permit;
 
 use go1_core::{battery_ready, startup_pose, Fault, Safety, TARGET_TIMEOUT_MS};
-use go1_proto::core::{CoreMode, CoreState, Targets, CORE_PORT, STOP_MAGIC, SUBSCRIBE_MAGIC};
+use go1_proto::core::{CoreMode, CoreState, Targets, CORE_PORT, RECOVER_MAGIC, STOP_MAGIC, SUBSCRIBE_MAGIC};
 use go1_proto::low::{LowCmd, LowState};
 use go1_proto::remote::Remote;
 use std::net::{SocketAddr, UdpSocket};
@@ -83,6 +83,7 @@ fn main() {
     let mut last_loop = last_state;
     let mut armed_since = None;
     let mut targets: Option<Targets> = None;
+    let mut next_seq = 1u32;
     let mut last_target = Instant::now();
     let mut client: Option<(SocketAddr, u64)> = None;
     let state_timeout = Duration::from_millis(50);
@@ -132,14 +133,19 @@ fn main() {
                 break;
             };
             // Even a repeated tick can carry a new fault. Never refresh freshness on duplicates.
-            if let Some(fault) = safety.state_fault(&s) { safety.trip(fault); break; }
+            if let Some(fault) = safety.state_fault(&s) {
+                let fallen = safety.fault() == Fault::Tilt;
+                safety.trip(fault);
+                // Keep watching a fallen robot: it may get up later.
+                if !(fallen && fault == Fault::Tilt) { break; }
+            }
             // The handheld remote has priority over the network. It arrives with the motor state.
             if Remote::decode(&s.remote).is_some_and(|r| r.stop()) { safety.trip(Fault::Remote); break; }
             if targets.is_none() && !battery_ready(&s, false) {
                 steady_since = now;
                 if armed_since.is_some() { safety.trip(Fault::Battery); }
             }
-            if targets.is_none() && !startup_pose(&s) {
+            if targets.is_none() && !safety.rising() && !startup_pose(&s) {
                 steady_since = now;
                 if armed_since.is_some() { safety.trip(Fault::StartupPose); }
             }
@@ -176,6 +182,13 @@ fn main() {
                 client = Some((from, tick));
                 continue;
             }
+            if buf[..n] == RECOVER_MAGIC {
+                if permit::open() && fresh.is_some_and(|s| safety.recover(s)) {
+                    targets = None;
+                    armed_since = Some(now);
+                }
+                continue;
+            }
             let Some(t) = Targets::decode(&buf[..n]) else {
                 safety.trip(Fault::BadTarget);
                 break;
@@ -184,7 +197,7 @@ fn main() {
                 safety.trip(Fault::Battery);
                 break;
             }
-            if fresh.is_some_and(|s| !startup_pose(s)) && targets.is_none() {
+            if fresh.is_some_and(|s| !startup_pose(s)) && targets.is_none() && !safety.rising() {
                 safety.trip(Fault::StartupPose);
                 break;
             }
@@ -192,11 +205,12 @@ fn main() {
                 safety.trip(Fault::Disarmed);
                 break;
             }
-            if t.seq != targets.map_or(1, |prev| prev.seq.wrapping_add(1)) {
+            if t.seq != next_seq {
                 safety.trip(Fault::Replay);
                 break;
             }
             if !t.is_finite() { safety.trip(Fault::BadTarget); break; }
+            next_seq = t.seq.wrapping_add(1);
             targets = Some(t);
             last_target = now;
             client = Some((from, tick));

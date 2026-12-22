@@ -9,13 +9,13 @@
 //! Sequence: stand up from the measured pose (3 s), hold (1 s), policy (secs), blend to static stance and hold (1 s),
 //! back to the start pose (3 s). Any fault, stale state or tilt over 0.8 rad stops sending, and go1-core brakes.
 //! Env: GO1_CORE (default 192.168.123.161:8010), GO1_POLICY (default models/walk.bin),
-//!      GO1_JUMP_POLICY (default models/jump.bin),
+//!      GO1_JUMP_POLICY (default models/jump.bin), GO1_RISE_POLICY (get up after a fall; default models/rise.bin),
 //!      GO1_HEADING_HOLD (default 1: hold the commanded heading with the IMU; 0 = off),
 //!      GO1_POLICY_LISTEN (serve; default 127.0.0.1:8011).
 
 use go1_policy::walk::{self, Walk, JUMP_HEIGHT, JUMP_LENGTH, JUMP_TIME};
 use go1_policy::{gravity, yaw, MAX_YAW, Command, Gait, HeadingHold, Policy, Sensors, DEFAULT_Q, DT};
-use go1_proto::core::{charge_permits_motion, CoreMode, CoreState, JointTarget, Targets, STOP_MAGIC, SUBSCRIBE_MAGIC};
+use go1_proto::core::{charge_permits_motion, CoreMode, CoreState, JointTarget, Targets, RECOVER_MAGIC, STOP_MAGIC, SUBSCRIBE_MAGIC, TILT_FAULT};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,8 @@ const MAX_SECS: f32 = 20.0;
 /// The jump policy balances for this long before and after a jump, s.
 const JUMP_WAIT: f32 = 0.3;
 const JUMP_REST: f32 = 0.6;
+/// Getting up is over when the robot is upright and near the standing pose for this long, s.
+const RISEN: f32 = 0.4;
 
 fn controller() -> Policy {
     let path = std::env::var("GO1_POLICY").unwrap_or_else(|_| "models/walk.bin".into());
@@ -37,9 +39,22 @@ fn controller() -> Policy {
 
 fn jump_path() -> String { std::env::var("GO1_JUMP_POLICY").unwrap_or_else(|_| "models/jump.bin".into()) }
 
-fn jumper() -> Walk {
-    let path = jump_path();
-    Walk::load(&read_model(&path)).unwrap_or_else(|e| fail(&format!("{path}: {e}")))
+fn rise_path() -> String { std::env::var("GO1_RISE_POLICY").unwrap_or_else(|_| "models/rise.bin".into()) }
+
+fn jumper() -> Walk { skill(&jump_path()) }
+
+fn skill(path: &str) -> Walk {
+    Walk::load(&read_model(path)).unwrap_or_else(|e| fail(&format!("{path}: {e}")))
+}
+
+/// Newest state from a core that let us try to get up. None while it still reports the fault.
+fn recovered(sock: &UdpSocket) -> Option<CoreState> {
+    let (mut packet, mut good) = ([0; 512], None);
+    for _ in 0..10_000 {
+        let Ok(n) = sock.recv(&mut packet) else { break };
+        good = checked_state(&packet[..n], good.as_ref()).ok();
+    }
+    good
 }
 
 fn read_model(path: &str) -> Vec<u8> {
@@ -190,7 +205,8 @@ fn run(args: &[String]) {
         if let Some(d) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(d); }
         tick += 1;
         if let Err(why) = update_state(&sock, &mut latest, &mut last_rx) {
-            stop = Some(why.to_owned());
+            let fault = latest.and_then(|s| go1_proto::core::fault_text(s.fault));
+            stop = Some(fault.map_or(why.to_owned(), |f| format!("{why}: {f}")));
             break;
         }
         let last = latest.unwrap();
@@ -280,6 +296,8 @@ fn serve() {
     let mut ctl = controller();
     // Walking works without the jump model; a jump command then does nothing.
     let mut jumper = std::path::Path::new(&jump_path()).exists().then(jumper);
+    let mut riser = std::path::Path::new(&rise_path()).exists().then(|| skill(&rise_path()));
+    let (mut rise_ready, mut risen) = (true, 0.0f32);
     let (mut jump, mut jump_ready) = (Command::default(), true);
     let (kp, kd) = ctl.gains();
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
@@ -306,7 +324,17 @@ fn serve() {
         if let Some(d) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(d); }
         tick += 1;
         if tick >= sub_tick { let _ = sock.send(&SUBSCRIBE_MAGIC); sub_tick = tick + 50; } // keep go1-core streaming
-        if let Err(why) = update_state(&sock, &mut last, &mut last_rx) {
+        // After a fall: ask go1-core until it accepts. No stop packets meanwhile.
+        let recover = phase == Phase::Stopped && cmd.action == Action::GetUp && rise_ready && riser.is_some()
+            && last.is_some_and(|s| s.fault == TILT_FAULT);
+        if recover {
+            if let Some(s) = recovered(&sock) {
+                (last, last_rx, phase, rise_ready, risen) = (Some(s), Instant::now(), Phase::GettingUp, false, 0.0);
+                riser.as_mut().unwrap().reset();
+            } else {
+                let _ = sock.send(&RECOVER_MAGIC);
+            }
+        } else if let Err(why) = update_state(&sock, &mut last, &mut last_rx) {
             halt(&mut phase, why);
             let _ = sock.send(&STOP_MAGIC);
         }
@@ -316,7 +344,8 @@ fn serve() {
             let Ok((n, from)) = api.recv_from(&mut b) else { break };
             let Some(c) = PolicyCmd::decode(&b[..n]) else { halt(&mut phase, "malformed command"); break };
             if client.is_some_and(|owner| owner != from)
-                || c.seq != cmd.seq.wrapping_add(1)
+                // go1d may have sent packets before this program listened: the first number is free.
+                || (client.is_some() && c.seq != cmd.seq.wrapping_add(1))
                 || (client.is_none() && c.action != Action::Passive)
                 || (phase == Phase::Passive && matches!(c.action, Action::Walk | Action::Jump))
                 || (last.is_none() && c.action != Action::Passive) {
@@ -336,12 +365,13 @@ fn serve() {
             cmd.action
         };
         if action != Action::Jump { jump_ready = true; }
+        if action != Action::GetUp { rise_ready = true; }
         // Transitions.
         let q_now = st.q;
         if action == Action::Passive && phase != Phase::Passive {
             halt(&mut phase, "passive command");
         }
-        if phase == Phase::Stopped {
+        if phase == Phase::Stopped && !recover {
             // Software stop only. The core retains its own target timeout.
             let _ = sock.send(&STOP_MAGIC);
         }
@@ -401,6 +431,21 @@ fn serve() {
                 }
                 action
             }
+            // go1-core ends a try that takes too long.
+            Phase::GettingUp => {
+                let action = riser.as_mut().unwrap().try_step(&Sensors { quat: st.quat, gyro: st.gyro, q: st.q, dq: st.dq }, &Command::default());
+                let near = st.q.iter().zip(&DEFAULT_Q).all(|(a, b)| (a - b).abs() < 0.35);
+                risen = if near && gravity(st.quat)[2] < -0.95 { risen + DT } else { 0.0 };
+                if risen >= RISEN {
+                    blend = action.map(|q| Blend::new(q, DEFAULT_Q, BLEND));
+                    phase = Phase::StandingUp;
+                }
+                if action.is_none() {
+                    halt(&mut phase, "invalid policy input or action");
+                    let _ = sock.send(&STOP_MAGIC);
+                }
+                action
+            }
             // A jump always runs to its landing. Only a fault or Passive ends it early.
             Phase::Jumping => {
                 let j = jumper.as_mut().unwrap();
@@ -423,7 +468,7 @@ fn serve() {
         } else if let Some(q) = q {
             seq += 1;
             let mut tg = Targets { seq, ..Default::default() };
-            let (kp, kd) = if phase == Phase::Jumping { (walk::KP, walk::KD) } else { (kp, kd) };
+            let (kp, kd) = if matches!(phase, Phase::Jumping | Phase::GettingUp) { (walk::KP, walk::KD) } else { (kp, kd) };
             for i in 0..12 { tg.joints[i] = JointTarget { q: q[i], dq: 0.0, tau: 0.0, kp, kd }; }
             let _ = sock.send(&tg.encode());
         }

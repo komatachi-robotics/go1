@@ -9,6 +9,7 @@ body{margin:0 auto;padding:16px;max-width:960px;background:#000;color:#fff;font:
 header{display:flex;align-items:center;gap:12px;padding-bottom:16px;border-bottom:1px solid var(--line)}
 h1{font:400 28px/1 "Space Grotesk","Helvetica Neue",sans-serif;letter-spacing:.01em;text-transform:uppercase;margin:0}
 #phase{margin-left:auto;text-align:right}
+#fault:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:12px}#fault span{flex:1 1 280px}#getup{flex:none}
 #fault{border:1px solid #fff;padding:12px;margin:16px 0 0}
 dl{display:grid;grid-template-columns:repeat(4,1fr);margin:0;border-bottom:1px solid var(--line)}
 dl div{padding:12px 0}dt{color:var(--dim);font-size:14px}dd{margin:0;font-size:22px;font-variant-numeric:tabular-nums}
@@ -33,7 +34,7 @@ input{accent-color:var(--green);width:100%}output{text-align:right;font-variant-
 <svg width="32" height="32" viewBox="0 0 16 16" aria-hidden="true"><path fill="#7ecba1" d="M0 0h7v7H0z"/><path fill="#fff" d="M9 9h7v7H9z"/></svg>
 <h1>Go1</h1><div id="phase" role="status">Connecting</div>
 </header>
-<div id="fault" role="alert" hidden></div>
+<div id="fault" role="alert" hidden><span></span><button id="getup" hidden>Get up</button></div>
 <dl>
 <div><dt>Battery</dt><dd id="soc">–</dd></div><div><dt>Speed set</dt><dd id="speed">0.00</dd></div>
 <div><dt>Roll</dt><dd id="roll">–</dd></div><div><dt>Pitch</dt><dd id="pitch">–</dd></div>
@@ -51,7 +52,7 @@ input{accent-color:var(--green);width:100%}output{text-align:right;font-variant-
 <label>Jump length<input id="jl" type="range" step=".05" value="0"><output></output></label>
 <script>
 const $ = id => document.getElementById(id), keys = new Set, pads = {left: [0, 0], right: [0, 0]}
-const NAMES = {passive: 'Motors off', standing_up: 'Standing up', standing: 'Standing', walking: 'Walking', lying_down: 'Lying down', stopped: 'Stopped', jumping: 'Jumping'}
+const NAMES = {passive: 'Motors off', standing_up: 'Standing up', standing: 'Standing', walking: 'Walking', lying_down: 'Lying down', stopped: 'Stopped', jumping: 'Jumping', getting_up: 'Getting up'}
 let limits = null, phase = '', busy = false, driving = false
 
 const post = (path, body = {}) => fetch(path, {method: 'POST', body: JSON.stringify(body)}).then(async r => {
@@ -115,7 +116,8 @@ async function state() {
     $('pitch').textContent = s.pose ? deg(s.pose.pitch_deg) + '°' : '–'
     const why = s.fault || (phase === 'stopped' ? 'The control program stopped' : '')
     $('fault').hidden = !why
-    $('fault').textContent = why && why + '. Restart the robot programs to continue.'
+    $('fault').firstChild.textContent = why && why + (s.can_get_up ? '.' : '. Restart the robot programs to continue.')
+    $('getup').hidden = !s.can_get_up
   } catch { phase = ''; $('phase').textContent = 'No answer from go1d' }
   $('stand').disabled = phase !== 'passive'
   $('lie').disabled = !['standing', 'walking', 'standing_up'].includes(phase)
@@ -125,6 +127,7 @@ async function state() {
 }
 $('stand').onclick = () => post('/stand')
 $('lie').onclick = () => post('/lie_down')
+$('getup').onclick = () => post('/get_up')
 $('jump').onclick = () => post('/jump', {height: +$('jh').value, length: +$('jl').value})
 $('stop').onclick = stop
 

@@ -2,10 +2,11 @@
 
   MENAGERIE=.../unitree_go1 python sim/check_api.py
 
-Stand up, walk, jump twice, lie down. Checks the motion of the simulated body, not only the replies.
+Stand up, walk, jump twice, fall and get up twice, lie down. Checks the motion of the simulated body, not only the replies.
 """
 import csv
 import json
+from pathlib import Path
 import subprocess
 import time
 import urllib.request
@@ -29,7 +30,7 @@ def main():
             state = json.loads(ctl("state").stdout)
             if state.get("phase") == phase:
                 return
-            if state.get("phase") == "stopped":
+            if state.get("phase") == "stopped" and phase != "getting_up":
                 break
             time.sleep(.05)
         raise SystemExit(f"wanted phase {phase}: {state}\n" + s.text("policy"))
@@ -54,6 +55,18 @@ def main():
             rise, far = max(r[2] for r in rows[k:]) - .30, ((rows[-1][0] - x) ** 2 + (rows[-1][1] - y) ** 2) ** .5
             print(f"jump {height*100:.0f} cm, {length:.1f} m: rise {rise*100:.1f} cm, length {far:.2f} m")
             assert abs(rise - height) < .04 and abs(far - length) < .1, "jump is wrong"
+        if Path(env["GO1_RISE_POLICY"]).exists():
+            for roll in (9, -9):
+                s.push(0, 0, 2, roll, 0, 0)
+                wait("stopped", 3)
+                time.sleep(1.5)
+                state = json.loads(ctl("state").stdout)
+                assert state["can_get_up"], state
+                start = time.monotonic()
+                ctl("get-up"); wait("getting_up", 2); wait("standing", 8)
+                time.sleep(.5)
+                assert body()[-1][2] > .24, "not standing"
+                print(f"fall and get up: {time.monotonic() - start - .5:.1f} s")
         ctl("lie-down"); wait("passive", 6)
         assert s.board.poll() is None
         print("API chain passed")

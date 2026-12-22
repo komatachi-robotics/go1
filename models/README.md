@@ -1,21 +1,22 @@
 # models
 
-`walk.bin` is the default policy: our own, trained on a Mac mini in 25 minutes (63 million steps) with
+`walk.bin` is the default policy: our own, trained on a Mac mini in about 55 minutes (102 million steps) with
 `sim/train_walk.py`. Trot with speed, turn and body height. 0.05 ms per step on an M4.
 
 Measured in simulation through the real `go1-core` and `go1-policy`, 3 s per case, no falls:
 
 | Command | `walk.bin` | `wtw.bin` |
 |---|---:|---:|
-| forward 0.5 m/s | 0.43 | 0.45 |
-| forward 1.0 m/s | 0.93 | 0.87 |
-| forward 1.5 m/s | 1.45 | 1.26 |
-| forward 2.0 m/s | 1.97 | 1.36 |
-| side 0.4 m/s | 0.35 | 0.42 |
-| sideways drift at 1.5 m/s | 0.01 | 0.12 |
+| forward 0.5 m/s | 0.47 | 0.45 |
+| forward 1.0 m/s | 0.98 | 0.87 |
+| forward 1.5 m/s | 1.44 | 1.26 |
+| forward 2.0 m/s | 1.95 | 1.36 |
+| side 0.4 m/s | 0.41 | 0.42 |
+| sideways drift at 1.5 m/s | 0.03 | 0.12 |
 
-Also measured with `walk.bin`: back 0.5 gives 0.46 m/s, turn 0.8 gives 0.77 rad/s, body 8 cm lower at
-0.5 m/s gives 0.44 m/s. **It has not run on the robot.** `wtw.bin` has.
+Also measured with `walk.bin`: back 0.5 gives 0.49 m/s, turn 0.8 gives 0.76 to 0.80 rad/s, body 8 cm lower at
+0.5 m/s gives 0.47 m/s. Falls in the fast simulator, with random commands, mass, friction, delay, noise and pushes up
+to 1 m/s: 11 in 683 robot-minutes up to 1.5 m/s, 21 in 683 up to 2 m/s. Without disturbance: none in 683. **It has not run on the robot.** `wtw.bin` has.
 
 
 `jump.bin`: our own jumping policy, trained in 20 minutes with `sim/train_walk.py --task jump`. It crouches,
