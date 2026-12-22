@@ -71,7 +71,7 @@ pub struct Limits {
 }
 impl Default for Limits {
     fn default() -> Self {
-        Limits { tilt_rad: 1.0, temp_c: 80, speed: 40.0 }
+        Limits { tilt_rad: 0.8, temp_c: 80, speed: 40.0 }
     }
 }
 
@@ -343,7 +343,7 @@ mod tests {
 
         let mut s = Safety::new(500.0);
         let mut tilted = state(STAND);
-        tilted.rpy[0] = 1.2;
+        tilted.rpy[0] = 0.85;
         s.step(Some(&tilted), Some((&t, 0)));
         assert_eq!(s.fault(), Fault::Tilt);
 
