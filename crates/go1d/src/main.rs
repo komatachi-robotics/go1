@@ -381,10 +381,10 @@ fn respond(req: tiny_http::Request, code: u16, body: Value) {
 fn main() {
     let robot = env("GO1_ROBOT", "192.168.123.161:8082");
     let listen = env("GO1_LISTEN", "127.0.0.1:8000");
-    go1_proto::lockout::simulation(&[&listen]);
+    let on_robot = go1_proto::lockout::local_or_robot(&[&listen]);
     let token = env("GO1_API_TOKEN", "");
     // GO1_CAMERAS="face=http://192.168.123.13:8780/face.jpg,left=http://..."
-    if !env("GO1_CAMERAS", "").is_empty() { panic!("Go1 hardware locked out: simulation images only"); }
+    if !on_robot && !env("GO1_CAMERAS", "").is_empty() { panic!("Go1 hardware locked out: simulation images only"); }
     let cameras: Vec<(String, String)> = env("GO1_CAMERAS", "")
         .split(',')
         .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
@@ -393,6 +393,8 @@ fn main() {
     let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, policy: None, last_rx: None, route: None, trail: Trail::default(), mission: "none", sight: Sight::default() }));
     let backend = env("GO1_BACKEND", "sport");
     let policy = backend == "policy";
+    // On the robot only our own controller: the sport backend would start Unitree's.
+    if on_robot && !policy { eprintln!("go1d: locked out: --robot needs GO1_BACKEND=policy"); std::process::exit(78); }
     if !policy && backend != "sport" { panic!("GO1_BACKEND must be sport or policy"); }
     let sim = env("GO1_SIM", "") == "1";
     let sim_image = env("GO1_SIM_IMAGE", "");
@@ -403,12 +405,12 @@ fn main() {
             std::thread::spawn(move || sim_loop(shared));
         } else if policy {
             let addr = env("GO1_POLICY_ADDR", "127.0.0.1:8011");
-            go1_proto::lockout::simulation(&[&addr]);
+            go1_proto::lockout::local_or_robot(&[&addr]);
             eprintln!("go1d: policy backend, go1-policy serve at {addr}");
             // GO1_POINTS_LISTEN: camera points (go1-proto points.rs). GO1_MAX_STEP: highest step to walk over, m.
             let points = env("GO1_POINTS_LISTEN", "");
             if !points.is_empty() {
-                go1_proto::lockout::simulation(&[&points]);
+                go1_proto::lockout::local_or_robot(&[&points]);
                 let step = env("GO1_MAX_STEP", "0.08").parse::<f32>().ok().filter(|v| (0.02..=0.15).contains(v)).expect("GO1_MAX_STEP must be 0.02 to 0.15");
                 let shared = shared.clone();
                 std::thread::spawn(move || sight_loop(shared, points, step));

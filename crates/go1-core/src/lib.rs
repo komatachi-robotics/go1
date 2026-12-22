@@ -59,6 +59,11 @@ pub fn startup_pose(st: &LowState) -> bool {
         })
 }
 
+/// Gentle: joint speed, rad/s, and position torque, N.m. The legs weigh about 1 to 2 N.m at the hip.
+const GENTLE_RATE: f32 = 0.5;
+const GENTLE_KP: f32 = 15.0;
+const GENTLE_TAU: f32 = 5.0;
+
 /// Longest try to get up, s. The tilt limit returns after RISEN_S within 0.4 rad of upright.
 pub const RISE_LIMIT_S: f32 = 6.0;
 const RISEN_S: f32 = 0.3;
@@ -84,12 +89,24 @@ pub struct Safety {
     active_s: f32,
     /// Getting up after a fall: seconds so far, and seconds upright. The tilt limit is off meanwhile.
     rising: Option<(f32, f32)>,
+    /// First tests on a stand: slow, weak, and any still start pose.
+    gentle: bool,
 }
 
 impl Safety {
     pub fn new(hz: f32) -> Safety {
-        Safety { limits: Limits::default(), dt: 1.0 / hz, mode: CoreMode::Passive, fault: Fault::None, cmd_q: [0.0; JOINTS], active_s: 0.0, rising: None }
+        Safety { limits: Limits::default(), dt: 1.0 / hz, mode: CoreMode::Passive, fault: Fault::None, cmd_q: [0.0; JOINTS], active_s: 0.0, rising: None, gentle: false }
     }
+    pub fn gentle(hz: f32) -> Safety { Safety { gentle: true, ..Safety::new(hz) } }
+
+    /// May driving start from here? Normally only lying folded. On a stand: level, still, joints in range.
+    pub fn start_ok(&self, st: &LowState) -> bool {
+        if !self.gentle { return startup_pose(st); }
+        st.rpy[..2].iter().all(|v| v.abs() < 0.25)
+            && st.gyro.iter().all(|v| v.abs() < 0.15)
+            && st.motors.iter().enumerate().all(|(i, m)| m.dq.abs() < 0.3 && (Q_MIN[i % 3] - 0.2..=Q_MAX[i % 3] + 0.2).contains(&m.q))
+    }
+
     pub fn mode(&self) -> CoreMode { self.mode }
     pub fn fault(&self) -> Fault { self.fault }
 
@@ -106,7 +123,7 @@ impl Safety {
 
     /// End driving without a fault. Only when the robot lies folded and still; else the target timeout brakes it.
     pub fn release(&mut self, st: &LowState) -> bool {
-        if self.mode != CoreMode::Active || !startup_pose(st) { return false; }
+        if self.mode != CoreMode::Active || !self.start_ok(st) { return false; }
         (self.mode, self.active_s, self.rising) = (CoreMode::Passive, 0.0, None);
         true
     }
@@ -183,7 +200,7 @@ impl Safety {
             if t > RISE_LIMIT_S { return self.trip(Fault::Tilt); }
             self.rising = (upright < RISEN_S).then_some((t + self.dt, upright));
         }
-        let rate = if self.active_s < SOFT_START_S { RATE_SOFT } else { RATE_MAX };
+        let rate = if self.gentle { GENTLE_RATE } else if self.active_s < SOFT_START_S { RATE_SOFT } else { RATE_MAX };
         let max_step = rate * self.dt;
         let mut cmd = LowCmd::default();
         for i in 0..JOINTS {
@@ -191,6 +208,13 @@ impl Safety {
             let want = j.q.clamp(Q_MIN[k], Q_MAX[k]);
             let q = self.cmd_q[i] + (want - self.cmd_q[i]).clamp(-max_step, max_step);
             self.cmd_q[i] = q;
+            if self.gentle {
+                // The board computes torque = kp (q - measured) - kd dq. Bound the first part at GENTLE_TAU.
+                let (kp, near) = (j.kp.clamp(0.0, GENTLE_KP), GENTLE_TAU / GENTLE_KP);
+                let q = q.clamp(st.motors[i].q - near, st.motors[i].q + near);
+                cmd.motors[i] = MotorCmd { q, dq: 0.0, tau: 0.0, kp, kd: j.kd.clamp(0.0, 1.0) };
+                continue;
+            }
             cmd.motors[i] = MotorCmd {
                 q,
                 dq: j.dq.clamp(-RATE_MAX, RATE_MAX),
@@ -418,6 +442,22 @@ mod tests {
         assert_eq!(s.mode(), CoreMode::Active);
         s.trip(Fault::Remote);
         assert!(!s.release(&lying) && s.fault() == Fault::Remote, "a fault stays");
+    }
+
+    #[test]
+    fn gentle_is_slow_and_weak_and_starts_with_hanging_legs() {
+        let hanging = state([0.0, 0.3, -0.9]);
+        assert!(!Safety::new(500.0).start_ok(&hanging));
+        let mut s = Safety::gentle(500.0);
+        assert!(s.start_ok(&hanging));
+        assert!(!s.start_ok(&state([0.0, 0.3, 0.5])), "a joint out of its range has a wrong zero");
+        let mut t = targets([0.0, 1.5, -2.5], 40.0);
+        t.joints[1].tau = 20.0;
+        let mut c = s.step(Some(&hanging), Some((&t, 0)));
+        assert!((c.motors[1].q - 0.301).abs() < 1e-4, "0.5 rad/s: {}", c.motors[1].q);
+        // The leg is held fast: the torque stays small however long it takes.
+        for _ in 0..5000 { c = s.step(Some(&hanging), Some((&t, 0))); }
+        for (m, st) in c.motors.iter().zip(&hanging.motors) { assert!(m.kp * (m.q - st.q).abs() <= GENTLE_TAU + 1e-3 && m.tau == 0.0); }
     }
 
     #[test]

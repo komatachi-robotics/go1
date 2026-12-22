@@ -1,4 +1,4 @@
-//! One local permit per simulation process. No network arming path.
+//! One local permit per process. No network arming path.
 //! The process id and time distinguish restarts, not an authentication secret.
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -9,13 +9,13 @@ const OPEN: u8 = 1;
 const CLOSED: u8 = 2;
 static STATUS: AtomicU8 = AtomicU8::new(WAIT);
 
-pub fn start() {
-    std::thread::spawn(|| {
+pub fn start(kind: &'static str) {
+    std::thread::spawn(move || {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let challenge = format!("SIM-{}-{stamp}", std::process::id());
+        let challenge = format!("{kind}-{}-{stamp}", std::process::id());
         println!("{challenge}");
         let _ = std::io::stdout().flush();
         let mut input = std::io::stdin().lock();

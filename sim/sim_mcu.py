@@ -27,7 +27,7 @@ for i in range(m.nu):  # position servo -> pure torque motor: force = ctrl
 m.dof_damping[6:] = float(os.environ.get("SIM_DAMPING", "0.1"))
 
 LYING = np.array([0.0, 1.15, -2.72] * 4)
-d.qpos[:3] = [0, 0, 0.12]; d.qpos[3:7] = [1, 0, 0, 0]; d.qpos[7:] = LYING
+d.qpos[:3] = [0, 0, 0.5 if os.environ.get("SIM_WORLD") == "stand" else 0.12]; d.qpos[3:7] = [1, 0, 0, 0]; d.qpos[7:] = LYING
 for _ in range(3500):  # settle 7 s, motors off: a hip slips after 4 s, and go1-core refuses a robot that moves
     mujoco.mj_step(m, d)
 
@@ -92,7 +92,7 @@ def write_log():  # own thread: a busy disk held the 500 Hz loop up for 76 ms
     log.close()
 writer = threading.Thread(target=write_log, daemon=True)
 if log:
-    lines.put("t,x,y,z,roll,pitch,yaw,vx\n"); writer.start()
+    lines.put("t,x,y,z,roll,pitch,yaw,vx," + ",".join(f"q{i}" for i in range(12)) + "\n"); writer.start()
 print(f"sim motor board on udp {sock.getsockname()}, robot lying, {duration:.0f} s", flush=True)
 t0 = time.monotonic(); sim_t = 0.0; last_print = -1; fallen = False; n_cmd = 0; last_cmd = -1.0
 while sim_t < duration:
@@ -118,7 +118,7 @@ while sim_t < duration:
     w, x, y, z = d.qpos[3:7]
     tilt = math.acos(max(-1, min(1, 1 - 2 * (x * x + y * y))))
     if log and int(sim_t * 50) != int((sim_t - m.opt.timestep) * 50):
-        lines.put("%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n" % (sim_t, *d.qpos[:3], *[math.atan2(2*(w*x+y*z),1-2*(x*x+y*y)), math.asin(max(-1,min(1,2*(w*y-z*x)))), math.atan2(2*(w*z+x*y),1-2*(y*y+z*z))], d.qvel[0]))
+        lines.put("%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f" % (sim_t, *d.qpos[:3], *[math.atan2(2*(w*x+y*z),1-2*(x*x+y*y)), math.asin(max(-1,min(1,2*(w*y-z*x)))), math.atan2(2*(w*z+x*y),1-2*(y*y+z*z))], d.qvel[0]) + "," + ",".join("%.4f" % v for v in d.qpos[7:]) + "\n")
     if watchers and int(sim_t * 25) != int((sim_t - m.opt.timestep) * 25):
         for w in watchers: sock.sendto(d.qpos.tobytes(), ("127.0.0.1", w))
     if tilt > 1.2 and not fallen:

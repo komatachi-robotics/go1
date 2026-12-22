@@ -170,7 +170,7 @@ fn update_state(sock: &UdpSocket, last: &mut Option<CoreState>, at: &mut Instant
 
 fn run(args: &[String]) {
     let (cmd, secs, jump) = parse(args);
-    let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
+    let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "127.0.0.1:8010".into());
     go1_proto::lockout::simulation(&[&core]);
     let mut ctl = controller();
     let mut jumper = jump.then(jumper);
@@ -299,9 +299,9 @@ fn halt(phase: &mut go1_proto::policy::Phase, why: &str) {
 
 fn serve() {
     use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
-    let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
+    let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "127.0.0.1:8010".into());
     let listen = std::env::var("GO1_POLICY_LISTEN").unwrap_or_else(|_| "127.0.0.1:8011".into());
-    go1_proto::lockout::simulation(&[&core, &listen]);
+    go1_proto::lockout::local_or_robot(&[&core, &listen]);
     let mut ctl = controller();
     // Walking works without the jump model; a jump command then does nothing.
     let mut jumper = std::path::Path::new(&jump_path()).exists().then(jumper);

@@ -1,4 +1,7 @@
-//! Hardware lockout. No hardware override. Validate before creating sockets.
+//! Which addresses a program may use. Validate before creating sockets.
+//!
+//! Without `--robot` everything is simulation. With `--robot` only `go1-core` reaches the motor board, at one fixed
+//! address; all other programs still talk to it on the same computer only.
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 fn local(value: &str) -> bool {
@@ -15,6 +18,20 @@ pub fn simulation(endpoints: &[&str]) {
         eprintln!("Go1 hardware locked out. Simulation requires GO1_SIM=1 and literal 127.0.0.1 endpoints.");
         std::process::exit(78);
     }
+}
+
+/// For programs that also run on the robot. True: `--robot` was given. The endpoints must be local either way.
+pub fn local_or_robot(endpoints: &[&str]) -> bool {
+    if !std::env::args().any(|a| a == "--robot") {
+        simulation(endpoints);
+        return false;
+    }
+    prefer();
+    if std::env::var_os("GO1_SIM").is_some() || !endpoints.iter().all(|s| local(s)) {
+        eprintln!("Go1 locked out. --robot needs literal 127.0.0.1 endpoints and no GO1_SIM.");
+        std::process::exit(78);
+    }
+    true
 }
 
 #[test]
