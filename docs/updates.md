@@ -1,4 +1,4 @@
-# Go1 user diagnostics
+# Updates and diagnostics
 
 The Pi and three camera Nanos run komatachi-health.service in their
 existing user sessions. Every ten seconds a low-priority process stores
@@ -10,7 +10,7 @@ changes and does not authenticate the host. There is no remote listener.
 
 From the checkout, use an existing trusted SSH host alias for each computer.
 
-    ssh HOST 'python3 -B -' < robot/health/status.py
+    ssh HOST 'python3 -B -' < deploy/health/status.py
 
 Exit status 1 flags stale data, hash mismatches, expired Nano offsets
 or dropped, errored or unknown eth0 counters. Read the actual fields.
@@ -113,7 +113,7 @@ The scripts assume the existing front-v1 layout and verified Unitree
 host identities. Run only on an identified Go1 diagnostic host. The
 staging script accepts trusted local package output only.
 
-    bash robot/health/package.sh | ssh HOST "$(cat robot/health/stage.sh)"
+    bash deploy/health/package.sh | ssh HOST "$(cat deploy/health/stage.sh)"
 
 The installer saves the original Nano Python files under ~/go1/health-v1
 and verifies the expected previous release. It installs files individually
@@ -257,9 +257,9 @@ private test directory and must never feed a production gate.
 
 Run the following on an isolated Linux test machine.
 
-    python3 -B -m unittest discover -s robot/health
-    python3 -B robot/health/reader_drill.py
-    python3 -B robot/health/shutdown_drill.py
+    python3 -B -m unittest discover -s deploy/health
+    python3 -B deploy/health/reader_drill.py
+    python3 -B deploy/health/shutdown_drill.py
 
 The reader drill uses a private test home. The coordinator drill uses
 synthetic inputs with simulated support and motor interlocks. Four child
@@ -274,7 +274,7 @@ The drill is excluded from the diagnostic deployment archive.
 
 ## Local LED check when electronic telemetry is unavailable
 
-Open [indicator.html](indicator.html) in a browser. It works offline and
+Open [indicator.html](../deploy/health/indicator.html) in a browser. It works offline and
 has no robot connection. Use only a clear view from a safe distance.
 For a manual reading, observe for several seconds and enter all four
 lamps. See [the Go1 display table, page 15](https://indrorobotics.ca/wp-content/uploads/2024/07/go1_user_manual.pdf#page=15).
@@ -288,7 +288,7 @@ between lamps. The reader samples six seconds of local contrast and
 requires repeated transitions to classify flashing. It can miss flashes
 or mistake glare for an illuminated lamp. A recorded range describes the
 clip only. It never writes a percentage or authorizes power changes.
-Run node robot/health/test_indicator.cjs to check the classification rules.
+Run node deploy/health/test_indicator.cjs to check the classification rules.
 
 ## Diagnostic mapper upgrade
 
@@ -301,10 +301,10 @@ komatachi-clouds.service in the user session and verify its child digest.
 An interrupted switch can leave disagreeing manifests. Repeat with the
 same verified file or restore the previous build using the same script
 with ~/go1/health-v1/backup-OLD_DIGEST as PATH. The normal health package
-preserves the installed version. Check [the benchmark](../../docs/native-stereo.md)
+preserves the installed version. Check [the benchmark](perception.md)
 before changing the accepted builds.
 
-For a Linux integration check, `python3 -B robot/health/serial_drill.py`
+For a Linux integration check, `python3 -B deploy/health/serial_drill.py`
 creates a private runtime directory and pseudo-terminal. It exercises
 the external reader, health sampler and power watchdog with synthetic
 23% readings followed by silence. It verifies the block remains in
@@ -313,10 +313,10 @@ still reads the host's real supply alarm if present.
 
 ## Battery fallback without Unitree applications
 
-See [direct packet display](../../docs/go1-battery-path.md#direct-display-without-the-vendor-applications)
+See [direct packet display](battery.md#direct-display-without-the-vendor-applications)
 for `make go1-battery`. It only observes existing feedback.
 
-The offline [indicator page](indicator.html) can also capture eight seconds
+The offline [indicator page](../deploy/health/indicator.html) can also capture eight seconds
 from a browser camera after an explicit click and permission. It requests
 no microphone and keeps the recording in memory. Cancellation or hiding
 the page stops capture. If the browser disallows camera access, use a

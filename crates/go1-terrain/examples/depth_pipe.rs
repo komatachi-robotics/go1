@@ -1,4 +1,4 @@
-//! Local simulator pipe for tools/train_terrain.py. All fields are little-endian f32.
+//! Local simulator pipe for sim/train_terrain.py. All fields are little-endian f32.
 //! Request: reset, body xyz, yaw, camera translation and rotation, axial depth.
 //! Reply: 12 forward rows x 7 lateral samples, then their validity mask.
 use go1_terrain::{depth::Camera, HeightMap, Pose};

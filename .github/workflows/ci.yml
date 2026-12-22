@@ -1,0 +1,21 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fast-gate:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: python3 -m venv venv && venv/bin/pip install -q numpy opencv-python-headless
+      - run: make build
+      - run: make -j2 check-rust check-python PY="$PWD/venv/bin/python"
+      - run: make check-faults PY="$PWD/venv/bin/python"

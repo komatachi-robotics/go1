@@ -86,7 +86,7 @@ def frames(stream, audit=False):
 
 def battery_usage(stream):
     from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "robot" / "health"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy" / "health"))
     from state_bms import LivePack, observe
 
     pack = LivePack()

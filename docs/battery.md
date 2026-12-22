@@ -1,4 +1,4 @@
-# Go1 Pro battery telemetry investigation
+# Battery
 
 ## Measure battery usage
 
@@ -24,7 +24,7 @@ Duplicate ticks cannot extend coverage. A tick reset, invalid cell data
 or gap over 750 ms breaks the interval. Totals persist across gaps and
 remain null until two usable samples form an interval. Compare covered
 seconds with the full session length before interpreting totals.
-The [simulation check](open-controller.md) uses a fixed 24.576 V and
+The [simulation check](control.md) uses a fixed 24.576 V and
 −1.2 A regardless of gait, so it only tests the measurement pipeline.
 
 ## Findings on this robot
@@ -109,7 +109,7 @@ and the original packets produced equal readings for all fields.
 
 For a bounded check from this checkout, use the trusted Pi SSH alias.
 
-    ssh HOST 'sudo -n systemd-run --quiet --wait --pipe -p User=pi -p AmbientCapabilities=CAP_NET_RAW -p CapabilityBoundingSet=CAP_NET_RAW -p NoNewPrivileges=yes -p RestrictAddressFamilies=AF_PACKET -p "SystemCallFilter=~sendto sendmsg sendmmsg" /usr/bin/python3 -IB -' < robot/health/state_bms.py
+    ssh HOST 'sudo -n systemd-run --quiet --wait --pipe -p User=pi -p AmbientCapabilities=CAP_NET_RAW -p CapabilityBoundingSet=CAP_NET_RAW -p NoNewPrivileges=yes -p RestrictAddressFamilies=AF_PACKET -p "SystemCallFilter=~sendto sendmsg sendmmsg" /usr/bin/python3 -IB -' < deploy/health/state_bms.py
 
 The diagnostic opens a Linux packet listener for 20 seconds. It binds
 no UDP port, transmits nothing and does not change services or start
@@ -169,7 +169,7 @@ are limited to what reached the Pi. The installed SDK's BmsCmd contains
 an off field and reserved bytes. Its UDP interface retrieves charge
 inside state feedback. No battery-only read was found there.
 
-For a synthetic check, run the following from the trusted robot/health
+For a synthetic check, run the following from the trusted deploy/health
 directory on an isolated Linux test computer. The child must use its
 own network namespace containing only loopback. The command needs
 permission to create that private namespace. It sends synthetic feedback
@@ -216,7 +216,7 @@ SDK library, builds in RAM and runs with a private network, private devices,
 loopback endpoints and a syscall filter blocking network send calls.
 
 ```sh
-ssh pi "$(cat robot/health/sdk_receive_check.sh)" < robot/health/sdk_receive_check.cc
+ssh pi "$(cat deploy/health/sdk_receive_check.sh)" < deploy/health/sdk_receive_check.cc
 ```
 
 The test bound a loopback peer, constructed an SDK UDP client with an
@@ -233,7 +233,7 @@ whether a matching packet contains fresh or authentic battery data.
 
 ### Outstanding firmware question
 
-For a Go1 Pro with the board version identifiers in robot-notes.md,
+For a Go1 Pro with the board version identifiers in [hardware](hardware.md),
 is there a documented way to request or subscribe to BmsState while
 the motor output stage is independently inhibited, without entering
 joint-control mode or starting sport mode? Which firmware versions

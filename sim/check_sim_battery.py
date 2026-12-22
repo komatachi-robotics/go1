@@ -7,7 +7,7 @@ import subprocess
 import time
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "robot" / "health"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy" / "health"))
 from state_bms import Usage
 
 
@@ -20,7 +20,7 @@ def main():
         receiver.bind(("127.0.0.1", 0))
         receiver.settimeout(.5)
         env = dict(os.environ, GO1_SIM_BMS="127.0.0.1:%d" % receiver.getsockname()[1])
-        with subprocess.Popen(["bash", "tools/sim_test.sh", "vx=0.25 secs=4"],
+        with subprocess.Popen(["bash", "sim/sim_test.sh", "vx=0.25 secs=4"],
                               cwd=root, env=env) as run:
             while run.poll() is None:
                 try:

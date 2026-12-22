@@ -8,6 +8,9 @@ import unittest
 import tarfile
 import tempfile
 
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from audit_boot import audit
 
 from passive_state import frames
@@ -16,7 +19,7 @@ from passive_state import frames
 class Lockout(unittest.TestCase):
     def test_review_list_has_no_launchable_words(self):
         # The backed-up startup script splits words, even inside comments.
-        words = Path("pi/startlist.review-only").read_text().split()
+        words = Path("deploy/pi/startlist.review-only").read_text().split()
         self.assertIn("#sportMode", words)
         self.assertIn("#triggerSport", words)
         self.assertTrue(all(w.startswith("#") and w[1:].isalnum() for w in words))

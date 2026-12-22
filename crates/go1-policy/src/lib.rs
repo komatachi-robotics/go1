@@ -169,7 +169,7 @@ impl Mlp {
 
 pub const MAX_MODEL_BYTES: usize = 32 * 1024 * 1024;
 
-/// Reads the flat file written by tools/export_wtw.py: adaptation module, then body.
+/// Reads the flat file written by sim/export_wtw.py: adaptation module, then body.
 pub fn load(bytes: &[u8]) -> Result<(Mlp, Mlp), String> {
     let mut p = 0usize;
     let u32_at = |p: &mut usize| -> Result<u32, String> {
@@ -469,7 +469,7 @@ mod tests {
         assert_eq!(f2h(-2.0), 0xc000);
     }
 
-    /// Same input as tools/export_wtw.py; its numbers equal PyTorch running the original checkpoints.
+    /// Same input as sim/export_wtw.py; its numbers equal PyTorch running the original checkpoints.
     /// Half-float weights: allowed error 1% (measured median 0.04%).
     #[test]
     fn matches_pytorch_reference() {

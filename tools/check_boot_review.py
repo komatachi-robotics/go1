@@ -30,4 +30,4 @@ def check(report, text):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
-    check(audit(parser.parse_args().archive), Path("pi/startlist.review-only").read_text())
+    check(audit(parser.parse_args().archive), Path("deploy/pi/startlist.review-only").read_text())

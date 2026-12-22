@@ -1,4 +1,4 @@
-# Go1 notes
+# Hardware
 
 Facts from one Go1 Pro (hardware 1-10-18, firmware 0.1.9 / 0.1.39). Other units can differ.
 
@@ -54,7 +54,7 @@ The onboard systems are too old for a native ROS 2 Humble. Docker works on the N
 ## Raspberry Pi Wi-Fi
 
 - `wlan1` is the hotspot. `wlan0` (the Pi's own radio) is free for client mode.
-- Unitree's `configNetwork.sh` turns `wlan0` off at every boot. `pi/go1-wifi.sh` turns it on again after that script.
+- Unitree's `configNetwork.sh` turns `wlan0` off at every boot. `deploy/pi/go1-wifi.sh` turns it on again after that script.
 - The Pi's radio did not hold a connection to a WPA2/WPA3 mixed 5 GHz network. A plain WPA2 2.4 GHz network works.
 
 ## Camera frames without stopping obstacle detection
@@ -79,7 +79,7 @@ The joint sensors appear to know the angle only within one motor turn (gear 6.33
 | Nano .14 | 2 x depth `point_cloud_node` | 134%, 142% |
 | Nano .15 | belly depth `point_cloud_node` | 155% |
 
-Unitree's depth nodes use about 5.5 of the 12 Nano cores. `robot/go1-trim.sh` (a boot service) stops `programming.py` and `wsaudio`. Stopping both cut the battery current by only 16 mA; the gain is free CPU, mostly on the Pi, which the motor loop shares.
+Unitree's depth nodes use about 5.5 of the 12 Nano cores. `deploy/nano/go1-trim.sh` (a boot service) stops `programming.py` and `wsaudio`. Stopping both cut the battery current by only 16 mA; the gain is free CPU, mostly on the Pi, which the motor loop shares.
 
 ## Security: what listens, and Unitree's remote tunnel (2026-12-20)
 
@@ -90,3 +90,15 @@ Unitree's depth nodes use about 5.5 of the 12 Nano cores. `robot/go1-trim.sh` (a
 - On the Pi everything listens on all interfaces without authentication: motion UDP 8082 (Legged_sport),
   ROS master 11311, MQTT 1883/9801, nginx 80/8080, an update-package upload server 9800, SSH with the factory password.
   The robot's own hotspot (wlan1) and any Wi-Fi it joins reach all of these. A firewall is the fix (pending owner decision).
+
+## The "encrypted" CRC of Air and Pro robots
+
+A Go1 Air or Pro answers state requests from the official SDK, so the link looks correct, but it **ignores motion commands** that have the normal CRC. It accepts them when the CRC has Unitree's "encrypted" form (XOR with a constant, then a byte rotation). An Edu robot accepts both.
+
+`go1d` always sends the encrypted form. For the ROS 2 driver, `go1-relay` rewrites the CRC between the driver and the robot.
+
+## Handling
+
+- Give the robot free floor. The ROS 2 driver stands the robot up when it starts and lies it down when it stops.
+- Test low-level control only with the robot hung up or lying down.
+- The default passwords of the robot are public. Do not put the robot on a network you do not trust.

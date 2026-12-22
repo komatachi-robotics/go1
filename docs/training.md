@@ -1,4 +1,4 @@
-# Go1 terrain experiment
+# Training
 
 Run from the repository root with MENAGERIE set to the unitree_go1 directory
 in MuJoCo Menagerie. Tested with MuJoCo 4.1.0, Gymnasium 1.4.0, Stable
@@ -7,8 +7,8 @@ CARGO_TARGET_DIR if set.
 
 ```sh
 cargo build --release -p go1-terrain --example depth_pipe
-python tools/train_terrain.py
-python tools/train_terrain.py --steps 65536 --save /tmp/go1-terrain.zip
+python sim/train_terrain.py
+python sim/train_terrain.py --steps 65536 --save /tmp/go1-terrain.zip
 ```
 
 The first Python command checks geometry, contact displacement and two seconds
@@ -44,7 +44,7 @@ A single rollout with ideal attitude cannot establish real IMU accuracy.
 
 ## Standing jump
 
-Run `python tools/train_jump.py` to test the saved trajectories. Add
+Run `python sim/train_jump.py` to test the saved trajectories. Add
 `--generations 8 --seed 42` to rerun the cross-entropy search. The search
 optimizes crouch, push-off and tuck targets on flat ground, the step and
 the gap. A second search rewards foot clearance over the hurdle span.
