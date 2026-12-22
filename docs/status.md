@@ -1,0 +1,27 @@
+# Status
+
+What has been tested, and where. "Robot" results are from one Go1 Pro with the
+builds before the simulation-only release. Current binaries run in simulation.
+
+On a Go1 Pro, firmware 0.1.9 / 0.1.39:
+
+| Item | State |
+|---|---|
+| ROS 2 driver + CRC relay: stand, walk, lie down, odometry, IMU, battery | Tested, on a Mac and on the robot's Nano |
+| Python API on ROS 2: state, camera, move, limits, token | Tested |
+| `go1-cam`: all five cameras, with Unitree's point cloud still at 10.6 Hz | Tested on the robot |
+| `go1d` + `go1ctl`: state decode (including joints), token, limits, guards | Tested on the robot |
+| `go1-relay`: state passes through; CRC rewrite checked by unit test | Tested without motion |
+| `go1d`: stand, walk 0.2 m/s for 2 s (odometry 0.49 m), turn 0.4 rad/s for 2 s (odometry 30°, commanded 46°), lie down | Tested on the floor |
+| `go1-policy`: learned walking policy (walk-these-ways) in pure Rust, no PyTorch; half-float NEON kernel; trot, pronk (hop), pace, bound | Equal to PyTorch (exporter: exact; runtime: within 1 %, median 0.04 %). Step time on the Pi's isolated core: 3.4 ms median, 4.9 ms worst (float32: 5.9 / 8.2 ms); budget 20 ms. MuJoCo, real go1-core + go1-policy against a simulated motor board (`sim/sim_test.sh`): stand-up from lying, trot 1.0 → 0.83 m/s, 2.0 → 1.58 m/s, turn 1.0 → 0.55 rad/s, pronk 0.3 → 0.23 m/s, bound 0.5 → 0.53 m/s, pace 0.3 → 0.36 m/s, no falls; 0.1-0.25 m/s drift to the left in every run. Robot, on the stand with legs hanging: stand pose, policy at zero speed 3 s, back; no fault; policy worst step 2.55 ms (FIFO 70, core 2), go1-core worst wake-up 51 µs. Floor: stand-up from lying, trot 0.3 m/s for 3 s, lie down; no fault, max tilt 0.26 rad, policy worst step 2.58 ms; drifted off the straight line. Then IMU heading hold (on by default), in simulation: side drift 0.07-0.25 → 0.01-0.04 m/s at all gaits; yaw capped at the trained ±1 rad/s (1.5 turned the wrong way) |
+| `go1d` policy backend (`GO1_BACKEND=policy`) → `go1-policy serve` (state machine: passive, standing up, standing, walking, lying down, stopped; binary 50 Hz link `go1_proto::policy`) | Simulation end to end through HTTP: move refused while lying, stand, trot 0.5 m/s (0.9 m in 2 s), pronk, turn, bad gait and yaw 1.5 refused, lie down; **not yet on the robot** |
+| `go1d` gaits on the floor: trot 0.3 m/s 1.5 s (0.51 m), stair gait with +4 cm foot lift 0.2 m/s 2 s (0.27 m), body -8 cm (measured -6.4 cm) and +3 cm (measured +1.3 cm), fast trot 0.6 m/s for 1 s (reached 0.31 m/s, 0.38 m) | Tested on the floor; foot lift height not measured; fast trot needs longer runs to reach speed |
+| `go1d` simulation mode with `go1ctl`: stand, move, turn, camera, lie down, guards | Tested (no robot) |
+| `LowCmd` encoder: equal to free-dog-sdk bytes, limits | Unit tests |
+| `go1-agent` against the model and the robot | **Not tested yet** |
+| Low-level link on a Go1 Pro: `LowState` decode (820-byte packet), one-joint position control of hip, thigh and calf with `go1-low` (robot on a stand, `Legged_sport` stopped) | Tested on the robot |
+| `go1-core` on the Pi: real-time timing, one-joint swings from a 50 Hz client on the Mac, brake 100 ms after the last target | Tested on the robot (on a stand) |
+| `go1-core` safety layer: limits, soft start, timeouts, latched faults | Unit tests |
+| `go1-terrain` height map | Unit tests and simulated depth projection (see terrain experiment) |
+| `go1-core`, all 12 joints on a stand: to a stand pose in 3 s, hold 3 s, back, brake. Pose within 0.22 rad (calves sag under their own weight at Kp 30), highest torque 7.8 N.m, no fault, worst wake-up 42 us | Tested on the robot |
+| Locomotion | Walk-these-ways tested on the floor. Terrain PPO tested only in simulation. |

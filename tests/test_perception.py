@@ -5,6 +5,10 @@ import subprocess
 import unittest
 from collections import namedtuple
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import cloud_check as check
 
 Field = namedtuple("Field", "name offset datatype count")

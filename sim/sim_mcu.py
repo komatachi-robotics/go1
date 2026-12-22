@@ -4,7 +4,7 @@ Speaks the low-level UDP protocol: answers every 614-byte LowCmd with an 820-byt
 board at 192.168.123.10:8007. Physics runs in real time at 500 Hz. The robot starts lying on its belly.
 Model: MuJoCo Menagerie unitree_go1 (position actuators replaced by torque motors).
 
-  python3 -I tools/sim_mcu.py <menagerie>/unitree_go1/scene.xml [seconds]
+  python3 -I sim/sim_mcu.py <menagerie>/unitree_go1/scene.xml [seconds]
   then: GO1_MCU=127.0.0.1:8007 GO1_CORE_LISTEN=127.0.0.1:8010 GO1_CORE_RT=0 go1-core
         GO1_CORE=127.0.0.1:8010 go1-policy run ...
 Env: SIM_DAMPING (joint damping, default 0.1 N.m.s/rad), SIM_LOG (csv path), SIM_PORT (8007).

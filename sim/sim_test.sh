@@ -1,6 +1,6 @@
 #!/bin/bash
 # Closed-loop simulation test of the real go1-core + go1-policy. One run per argument line, in parallel.
-# Usage: tools/sim_test.sh "vx=0.5" "gait=pronk vx=0.3" ...   Needs MuJoCo (pip install mujoco) and
+# Usage: sim/sim_test.sh "vx=0.5" "gait=pronk vx=0.3" ...   Needs MuJoCo (pip install mujoco) and
 # MuJoCo Menagerie's unitree_go1. Env: PY (python with mujoco), MENAGERIE (path to unitree_go1), OUT (log dir).
 set -u
 export GO1_SIM=1
@@ -10,10 +10,10 @@ i=0; jobs_to_wait=()
 for args in "$@"; do
   i=$((i + 1)); port=$((18000 + i * 10)); secs=$(echo "$args" | sed -n 's/.*secs=\([0-9.]*\).*/\1/p'); secs=${secs:-6}
   (
-    SIM_PORT=$port SIM_LOG="$OUT/$i.csv" "$PY" -I "$root/tools/sim_mcu.py" "$M" $(echo "$secs + 14" | bc) > "$OUT/$i.sim" 2>&1 &
+    SIM_PORT=$port SIM_LOG="$OUT/$i.csv" "$PY" -I "$root/sim/sim_mcu.py" "$M" $(echo "$secs + 14" | bc) > "$OUT/$i.sim" 2>&1 &
     board=$!
     sleep 1.5
-    "$PY" -I "$root/tools/sim_session.py" "$port" $args secs="$secs" > "$OUT/$i.run" 2> "$OUT/$i.core" || {
+    "$PY" -I "$root/sim/sim_session.py" "$port" $args secs="$secs" > "$OUT/$i.run" 2> "$OUT/$i.core" || {
       cat "$OUT/$i.core" >&2
       kill "$board" 2>/dev/null || true
       wait "$board"

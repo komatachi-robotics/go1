@@ -1,6 +1,10 @@
 """Offline geometry and confidence tests. Requires NumPy and OpenCV."""
 import unittest
 import numpy as np
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from stereo_replay import consistency, fit_vertical, matcher, rectify_map
 
 

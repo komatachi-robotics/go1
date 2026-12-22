@@ -1,5 +1,5 @@
 [Unit]
-Description=go1-trim: stop unused Unitree programs after boot (see robot/go1-trim.sh)
+Description=go1-trim: stop unused Unitree programs after boot (see deploy/nano/go1-trim.sh)
 After=multi-user.target
 
 [Service]
