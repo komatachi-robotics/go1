@@ -39,7 +39,9 @@ to start while Unitree's controller runs. Enter, Ctrl-C or a lost SSH connection
 brakes the joints. A braked robot sinks to the floor. The handheld remote stops it too.
 
 Rehearse in simulation first: `sim/check_stand.py`. Measured with `look` on 2026-12-22: loop wake-up at most 31 µs
-late in 15 s, one policy step 0.12 ms (median). `gentle` and `full` have not run on the robot yet.
+late in 15 s, one policy step 0.12 ms (median). `gentle` ran on the robot on
+2026-12-22: legs from folded to the standing pose in the air and back, no fault, all loops on time. The hips open first,
+because limp legs cross on a stand. `full` has not run on the robot yet.
 
 ## Reproduce the simulation
 

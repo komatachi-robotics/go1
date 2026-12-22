@@ -28,6 +28,9 @@ m.dof_damping[6:] = float(os.environ.get("SIM_DAMPING", "0.1"))
 
 LYING = np.array([0.0, 1.15, -2.72] * 4)
 d.qpos[:3] = [0, 0, 0.5 if os.environ.get("SIM_WORLD") == "stand" else 0.12]; d.qpos[3:7] = [1, 0, 0, 0]; d.qpos[7:] = LYING
+if os.environ.get("SIM_WORLD") == "stand":  # as the real robot hung on 2026-12-22: hips inward, lower legs held folded by friction
+    d.qpos[7:] = [.85, .52, -2.70, -.67, .14, -2.71, .86, .89, -2.70, -.67, .87, -2.71]
+    m.dof_frictionloss[6:] = 1.2
 for _ in range(3500):  # settle 7 s, motors off: a hip slips after 4 s, and go1-core refuses a robot that moves
     mujoco.mj_step(m, d)
 

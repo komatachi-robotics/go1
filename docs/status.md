@@ -14,6 +14,7 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | Control page and `make drive` | Tested in a browser with the simulated robot |
 | Delivery around a trench and a wall with 2 kg, seen by a simulated stereo camera ([missions](mission.md)) | 5 of 5 runs in simulation. The real cameras are not connected to it yet |
 | Go to a point and return; orders under 90 % packet loss; return after radio silence ([missions](mission.md)) | Tested in simulation through the whole chain. **Not yet on the robot** |
+| Our controller on the real motors, `--gentle`, robot on a stand ([control](control.md)) | **Done on the robot**: standing pose in the air and back. No weight on the legs yet |
 | Get up after a fall: `go1-core` allows one try after a tilt stop | Tested in simulation through the whole chain, falls to both sides, 2.3 to 2.5 s. **Not yet on the robot** |
 | ROS 2 driver + CRC relay: stand, walk, lie down, odometry, IMU, battery | Tested, on a Mac and on the robot's Nano |
 | Python API on ROS 2: state, camera, move, limits, token | Tested |

@@ -15,7 +15,7 @@ import urllib.request
 
 from stack import BIN, Stack
 
-ROBOT, AIR, DEAD = 18920, 18921, 18922
+ROBOT, AIR, DEAD = 18970, 18971, 18972
 
 
 class Air:
@@ -46,7 +46,7 @@ class Air:
 
 
 def main():
-    s = Stack(120)
+    s = Stack(120, port=18960)
     try:
         key = s.tmp / "key"
         subprocess.run([BIN / "go1-link", "key", key], check=True)
