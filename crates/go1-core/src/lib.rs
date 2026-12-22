@@ -37,6 +37,7 @@ pub enum Fault {
     LoopStall = 11,
     StartupPose = 12,
     Battery = 13,
+    Remote = 14, // stop buttons on the handheld remote
 }
 
 /// Simulation reserve matches the diagnostic thresholds. Never infer SOC from voltage.

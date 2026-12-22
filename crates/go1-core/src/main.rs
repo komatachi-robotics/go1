@@ -15,6 +15,7 @@ mod permit;
 use go1_core::{battery_ready, startup_pose, Fault, Safety, TARGET_TIMEOUT_MS};
 use go1_proto::core::{CoreMode, CoreState, Targets, CORE_PORT, STOP_MAGIC, SUBSCRIBE_MAGIC};
 use go1_proto::low::{LowCmd, LowState};
+use go1_proto::remote::Remote;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
@@ -129,6 +130,8 @@ fn main() {
             };
             // Even a repeated tick can carry a new fault. Never refresh freshness on duplicates.
             if let Some(fault) = safety.state_fault(&s) { safety.trip(fault); break; }
+            // The handheld remote has priority over the network. It arrives with the motor state.
+            if Remote::decode(&s.remote).is_some_and(|r| r.stop()) { safety.trip(Fault::Remote); break; }
             if targets.is_none() && !battery_ready(&s, false) {
                 steady_since = now;
                 if armed_since.is_some() { safety.trip(Fault::Battery); }

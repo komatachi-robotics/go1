@@ -34,7 +34,7 @@ const Q_MAX: [f64; 3] = [0.80, 3.90, -0.92];
 const RATE: f64 = 25.0;
 const STAND_Z: f64 = 0.28;
 const GAIT_HZ: f64 = 2.5;
-const SWING: f64 = 0.09;
+const SWING: f64 = 0.08;
 const EPISODE: u32 = 1000;
 
 #[repr(C)]
@@ -227,7 +227,9 @@ impl Env {
             let down = bits >> i & 1 == 1;
             let p = (self.phase + if i == 0 || i == 3 { 0. } else { 0.5 }) % 1.;
             let want = if self.moving() && p > 0.5 { SWING * ((p - 0.5) * std::f64::consts::TAU).sin() } else { 0. };
-            gait += (-sq((f[2] - 0.023).max(0.) - want) / 0.004).exp() / 4.;
+            // Linear in height, so more lift always pays. A foot that stays down in swing gets little.
+            let lift = (f[2] - 0.023).max(0.);
+            gait += (if self.moving() && p > 0.5 { (1. - 1.5 * (lift - want).abs() / SWING).max(-0.5) } else if down { 1. } else { 0. }) / 4.;
             if down { slip += speed.min(3.); }
         }
         let (mut rate, mut jerk, mut acc, mut pose) = (0., 0., 0., 0.);
@@ -241,7 +243,7 @@ impl Env {
         let still = if self.moving() { 0. } else { u[6..].iter().map(|x| x.abs()).sum::<f64>() * 0.02 };
         let cost = 1.0 * sq(v[2]) + 0.05 * (sq(u[3]) + sq(u[4])) + 4. * tilt + 90. * height + 1.5e-4 * tau2 + 5e-4 * power
             + 0.012 * rate + 0.006 * jerk + 1e-7 * acc + 0.25 * pose + 0.08 * slip + still + if bits & 16 != 0 { 1. } else { 0. };
-        let mut rew = 2.0 * track + 1.0 * turn + 1.2 * gait - cost.min(4.);
+        let mut rew = 2.0 * track + 1.0 * turn + 1.5 * gait - cost.min(4.);
         if !finite { rew = 0.; }
         if fell { rew -= 20.; }
         for (o, x) in terms.iter_mut().zip([track, turn, gait, -cost.min(4.), power, (v[0] - self.cmd[0]).abs()]) { *o = if x.is_finite() { x as f32 } else { 0. }; }
