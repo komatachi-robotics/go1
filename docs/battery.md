@@ -1,5 +1,20 @@
 # Battery
 
+## Read it from the motor board
+
+`go1-watch` shows charge, volts, amps, watts, cell voltages, temperatures and energy used, once per
+second. It also shows the handheld remote, the joints and the attitude. No Unitree program is needed.
+
+```sh
+go1-watch --robot 60          # on the robot, 60 seconds
+go1-watch --robot --json      # one JSON object per line
+```
+
+It sends one constant packet with zero torque and zero gains, because the board answers only when it is
+asked. It has no code that can move a joint. The motors are limp while it runs: the robot must lie on its
+belly, with no other controller running. Tested against the simulated board. **Not yet tested on the robot.**
+
+
 ## Measure battery usage
 
 Run `make go1-battery` for a 20-second passive session, or set

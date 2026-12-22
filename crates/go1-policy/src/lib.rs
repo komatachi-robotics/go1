@@ -4,6 +4,8 @@
 //! adaptation module (2100 -> 2 latent) and body (2102 -> 12 actions), ELU, 50 Hz.
 //! Joint order inside the policy is FL, FR, RL, RR; the robot (and go1-core) uses FR, FL, RR, RL.
 
+pub mod walk;
+
 pub const OBS: usize = 70;
 pub const HIST: usize = 30;
 pub const HIST_LEN: usize = OBS * HIST;
@@ -282,6 +284,8 @@ impl Command {
 pub struct Sensors {
     /// IMU quaternion w, x, y, z.
     pub quat: [f32; 4],
+    /// Body rates, rad/s.
+    pub gyro: [f32; 3],
     pub q: [f32; 12],
     pub dq: [f32; 12],
 }
@@ -431,6 +435,38 @@ impl Controller {
     }
 }
 
+/// The policy that the model file selects. Both take the same sensors and commands.
+pub enum Policy {
+    /// walk-these-ways: trot, pronk, pace, bound.
+    Wtw(Box<Controller>),
+    /// Our own policy: trot with body height, pitch and roll.
+    Walk(Box<walk::Walk>, Command),
+}
+
+impl Policy {
+    pub fn load(bytes: &[u8]) -> Result<Policy, String> {
+        if bytes.starts_with(b"G1W1") {
+            return Ok(Policy::Walk(Box::new(walk::Walk::load(bytes)?), Command::default()));
+        }
+        load(bytes).map(|(a, b)| Policy::Wtw(Box::new(Controller::new(a, b))))
+    }
+    pub fn set(&mut self, c: Command) {
+        match self { Policy::Wtw(p) => p.cmd = c, Policy::Walk(_, cmd) => *cmd = c }
+    }
+    pub fn reset(&mut self) {
+        match self { Policy::Wtw(p) => p.reset(), Policy::Walk(p, _) => p.reset() }
+    }
+    pub fn try_step(&mut self, s: &Sensors) -> Option<[f32; 12]> {
+        match self { Policy::Wtw(p) => p.try_step(s), Policy::Walk(p, c) => p.try_step(s, c) }
+    }
+    /// Our own policy only trots.
+    pub fn supports(&self, g: Gait) -> bool { matches!(self, Policy::Wtw(_)) || g == Gait::Trot }
+    /// Joint stiffness and damping the policy was trained with.
+    pub fn gains(&self) -> (f32, f32) {
+        match self { Policy::Wtw(_) => (KP, KD), Policy::Walk(..) => (walk::KP, walk::KD) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,7 +523,7 @@ mod tests {
     fn streaming_matches_shifted_history_across_wraps_and_reset() {
         let mut c = controller();
         let mut history = vec![0.; HIST_LEN];
-        let mut s = Sensors { quat: [1., 0., 0., 0.], q: DEFAULT_Q, dq: [0.; 12] };
+        let mut s = Sensors { quat: [1., 0., 0., 0.], gyro: [0.0; 3], q: DEFAULT_Q, dq: [0.; 12] };
         for step in 0..3 * HIST {
             if step == 2 * HIST + 4 {
                 c.reset();
@@ -517,7 +553,7 @@ mod tests {
         let c = controller();
         let mut q = DEFAULT_Q;
         q[0] += 0.1; // robot FR hip -> policy index 3
-        let o = c.observation(&Sensors { quat: [1.0, 0.0, 0.0, 0.0], q, dq: [0.0; 12] });
+        let o = c.observation(&Sensors { quat: [1.0, 0.0, 0.0, 0.0], gyro: [0.0; 3], q, dq: [0.0; 12] });
         assert_eq!(o[2], -1.0);
         assert_eq!(o[3 + 4], 3.0); // step frequency, scale 1
         assert!((o[18 + 3] - 0.1).abs() < 1e-6 && o[18] == 0.0);
@@ -531,7 +567,7 @@ mod tests {
         for gait in [Gait::Trot, Gait::Pronk, Gait::Pace, Gait::Bound] {
             let mut c = controller();
             c.cmd = Command { vx: 1.0, gait, ..Command::default() };
-            let s = Sensors { quat: [1.0, 0.0, 0.0, 0.0], q: DEFAULT_Q, dq: [0.0; 12] };
+            let s = Sensors { quat: [1.0, 0.0, 0.0, 0.0], gyro: [0.0; 3], q: DEFAULT_Q, dq: [0.0; 12] };
             let mut clamped = 0;
             for _ in 0..200 {
                 let q = c.step(&s);
@@ -576,7 +612,7 @@ mod tests {
     #[test]
     fn rejects_nonfinite_actions_and_inputs() {
         let mut c = controller();
-        let mut s = Sensors { quat: [1., 0., 0., 0.], q: DEFAULT_Q, dq: [0.; 12] };
+        let mut s = Sensors { quat: [1., 0., 0., 0.], gyro: [0.0; 3], q: DEFAULT_Q, dq: [0.; 12] };
         s.dq[3] = f32::NAN;
         assert!(c.try_step(&s).is_none());
         s.dq[3] = 0.;

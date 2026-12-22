@@ -130,6 +130,24 @@ class FaultTests(unittest.TestCase):
         self.pump(.20)
         self.assertEqual(json.loads(self.bms.recv(1024))["status"], "unknown")
 
+    def test_remote_stop_wins_and_latches(self):
+        self.start_active()
+        # Remote on, sticks centred: no effect.
+        self.frame[759:761] = b"\x55\x51"
+        self.send(target(2))
+        self.pump(.02)
+        self.assertEqual(self.status, (1, 0))
+        for buttons in (0x0200, 0x0020):  # B alone, L2 alone
+            struct.pack_into("<H", self.frame, 761, buttons)
+            self.pump(.01)
+            self.assertEqual(self.status, (1, 0))
+        struct.pack_into("<H", self.frame, 761, 0x0220)
+        self.pump(.01)
+        struct.pack_into("<H", self.frame, 761, 0)
+        self.send(target(3))
+        self.assertEqual(self.pump(.025), [(0, 0, 48)]*12)
+        self.assertEqual(self.status, (3, 14))
+
     def test_reserve_cannot_arm(self):
         self.frame[718] = 29
         self.proc.stdin.write(self.challenge)

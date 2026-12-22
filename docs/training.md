@@ -1,5 +1,29 @@
 # Training
 
+All training runs on a normal computer. The numbers here are from a Mac mini M4 with 16 GB.
+
+## Walking policy
+
+```sh
+make setup
+make train MINUTES=25 RUN=~/go1/runs/walk        # about 0.8 GB of memory, low priority
+python sim/score.py ~/go1/runs/walk/last.pt      # scoreboard, set MENAGERIE first
+python sim/export_walk.py ~/go1/runs/walk/last.pt models/walk.bin
+bash sim/sim_test.sh "vx=0.5 secs=4"
+```
+
+- `sim/fast` steps many robots in MuJoCo from Rust. With 6 threads it does about 66,000 policy
+  ticks per second, and about 40,000 with learning. The first trainer did 2,200.
+- Each robot has its own friction, mass, motor strength, damping, delay and sensor noise, and gets pushes.
+  The joint target speed limit of `go1-core` is part of the model.
+- The commands are speed (forward, side, turn), body height, pitch and roll.
+- The level in `log.csv` goes from 0 to 1. It raises speed and disturbances while the robots follow the command.
+- `sim/sim_test.sh` is the final check. It runs the real `go1-core` and `go1-policy` against a second,
+  independent simulator with self-contact.
+- The trainer stops itself above 3 GB of memory.
+
+## Terrain experiment
+
 Run from the repository root with MENAGERIE set to the unitree_go1 directory
 in MuJoCo Menagerie. Tested with MuJoCo 4.1.0, Gymnasium 1.4.0, Stable
 Baselines3 2.9.2, PyTorch 2.15.0 and NumPy. Cargo and Python must share
@@ -25,7 +49,7 @@ contains 32 motion and gait features, 84 body-relative heights and 84 known
 flags. A missing return may indicate occlusion. Stored cells persist until
 they scroll out or the episode resets. No moving objects are simulated.
 
-## Curriculum and inertial estimate
+### Curriculum and inertial estimate
 
 The obstacle height or gap width increases from 25% to 50%, 75% and 100%
 of the test geometry at episode boundaries after each quarter of the budget.
@@ -42,7 +66,7 @@ With terrain masked it fell on all four courses. Flat-ground final position
 error was 3.4 cm from the simulated IMU and 62.6 cm from foot odometry.
 A single rollout with ideal attitude cannot establish real IMU accuracy.
 
-## Standing jump
+### Standing jump
 
 Run `python sim/train_jump.py` to test the saved trajectories. Add
 `--generations 8 --seed 42` to rerun the cross-entropy search. The search
@@ -65,7 +89,7 @@ Both experiments use Menagerie position actuators. There is no hardware
 output, live stereo rectification or lidar driver. The policies are
 incompatible with go1-policy and have no hardware safety validation.
 
-## Original CPU baseline (commit 2ffff6f)
+### Original CPU baseline (commit 2ffff6f)
 
 Seed 7, 65,536 transitions in 30.29 s (2,164 steps/s), including PPO
 updates and terrain processing. The timer excludes setup and evaluation.

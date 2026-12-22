@@ -14,7 +14,7 @@ def main():
     endpoint = f"127.0.0.1:{port+1}"
     env = dict(os.environ, GO1_SIM="1", GO1_MCU=f"127.0.0.1:{port}",
                GO1_CORE_LISTEN=endpoint, GO1_CORE=endpoint, GO1_CORE_RT="0",
-               GO1_POLICY=str(root / "models/wtw.bin"))
+               GO1_POLICY=os.environ.get("GO1_POLICY", str(root / "models/walk.bin")))
     with subprocess.Popen([binaries/"go1-core"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           env=env) as core:
         try:

@@ -1,0 +1,371 @@
+//! Many Go1 robots in MuJoCo, stepped in parallel, for training on a normal computer.
+//!
+//! One `step` is one policy tick (20 ms): 5 physics steps with the joint servo of the motor board
+//! (torque = kp (target - q) - kd dq), a command delay and torque limits. Each robot has its own
+//! friction, mass, motor strength, damping and delay, and gets pushes. Joint order is that of the
+//! robot: FR, FL, RR, RL x (hip, thigh, calf).
+
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub const ACT: usize = 12;
+pub const CMD: usize = 6;
+/// gyro, gravity, command, joint angle, joint speed, last action, gait clock.
+pub const FRAME: usize = 3 + 3 + CMD + 12 + 12 + 12 + 2;
+pub const HIST: usize = 5;
+pub const OBS: usize = FRAME * HIST;
+/// What only the simulator knows, for the critic: clean velocity, height, contacts, robot parameters.
+pub const PRIV: usize = 3 + 1 + 4 + 5 + 4;
+/// Reward terms reported for the log.
+pub const TERMS: usize = 6;
+pub const DEFAULT_Q: [f64; 12] = [-0.1, 0.8, -1.5, 0.1, 0.8, -1.5, -0.1, 1.0, -1.5, 0.1, 1.0, -1.5];
+const DT: f64 = 0.004;
+const SUB: usize = 5;
+const TICK: f64 = DT * SUB as f64;
+pub const KP: f64 = 25.0;
+pub const KD: f64 = 0.6;
+pub const SCALE: [f64; 3] = [0.15, 0.3, 0.3];
+/// go1-core clamps the feed-forward torque; the motors themselves saturate here.
+const TAU: [f64; 3] = [23.7, 23.7, 35.55];
+/// Joint limits of go1-core.
+const Q_MIN: [f64; 3] = [-0.80, -0.60, -2.70];
+const Q_MAX: [f64; 3] = [0.80, 3.90, -0.92];
+/// go1-core moves a joint target no faster than this, rad/s.
+const RATE: f64 = 25.0;
+const STAND_Z: f64 = 0.28;
+const GAIT_HZ: f64 = 2.5;
+const SWING: f64 = 0.08;
+const EPISODE: u32 = 1000;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct View {
+    qpos: *mut f64, qvel: *mut f64, ctrl: *mut f64, geom_xpos: *mut f64, xfrc: *mut f64, time: *mut f64,
+    friction: *mut f64, body_mass: *mut f64, damping: *mut f64, frictionloss: *mut f64,
+    foot: [c_int; 4], trunk: c_int, ngeom: c_int,
+}
+extern "C" {
+    fn gs_load(path: *const c_char, dt: f64, err: *mut c_char, n: c_int) -> *mut c_void;
+    fn gs_copy(m: *const c_void) -> *mut c_void;
+    fn gs_data(m: *const c_void) -> *mut c_void;
+    fn gs_free(m: *mut c_void, d: *mut c_void);
+    fn gs_step(m: *const c_void, d: *mut c_void);
+    fn gs_reset(m: *const c_void, d: *mut c_void);
+    fn gs_forward(m: *const c_void, d: *mut c_void);
+    fn gs_view(m: *mut c_void, d: *mut c_void, v: *mut View) -> c_int;
+    fn gs_contacts(m: *const c_void, d: *const c_void, v: *const View) -> c_int;
+}
+
+/// xorshift64*: fast, one per robot, so results do not depend on the thread count.
+struct Rng(u64);
+impl Rng {
+    fn unit(&mut self) -> f64 {
+        self.0 ^= self.0 >> 12; self.0 ^= self.0 << 25; self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545F4914F6CDD1D) >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn range(&mut self, a: f64, b: f64) -> f64 { a + (b - a) * self.unit() }
+}
+
+struct Env {
+    m: *mut c_void, d: *mut c_void, v: View, rng: Rng,
+    base: Base,
+    cmd: [f64; CMD], act: [f64; ACT], prev: [f64; ACT], prev2: [f64; ACT], dq: [f64; 12],
+    target: [f64; 12], goal: [f64; 12], hist: [f32; OBS], phase: f64, t: u32, resample: u32, push: u32,
+    strength: f64, kp: f64, kd: f64, delay: usize, mu: f64, mass: f64, feet: [[f64; 3]; 4],
+}
+#[derive(Clone, Copy)]
+struct Base { mass: f64 }
+unsafe impl Send for Env {}
+
+fn rotate_inv(q: &[f64], v: [f64; 3]) -> [f64; 3] {
+    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
+    let r = [[1. - 2. * (y * y + z * z), 2. * (x * y - w * z), 2. * (x * z + w * y)],
+             [2. * (x * y + w * z), 1. - 2. * (x * x + z * z), 2. * (y * z - w * x)],
+             [2. * (x * z - w * y), 2. * (y * z + w * x), 1. - 2. * (x * x + y * y)]];
+    std::array::from_fn(|i| r[0][i] * v[0] + r[1][i] * v[1] + r[2][i] * v[2])
+}
+fn sq(x: f64) -> f64 { x * x }
+
+/// Settings from the trainer. `random` scales every disturbance: 0 none, 1 full.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Config { pub random: f64, pub speed: f64, pub fixed: c_int, pub cmd: [f64; CMD] }
+
+impl Env {
+    unsafe fn new(master: *const c_void, seed: u64) -> Env {
+        let m = gs_copy(master);
+        let d = gs_data(m);
+        assert!(!m.is_null() && !d.is_null(), "MuJoCo allocation failed");
+        let mut v = std::mem::zeroed::<View>();
+        assert_eq!(gs_view(m, d, &mut v), 0, "model has no Go1 feet or trunk");
+        let base = Base { mass: *v.body_mass.add(v.trunk as usize) };
+        Env { m, d, v, rng: Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1), base, cmd: [0.; CMD], act: [0.; ACT], prev: [0.; ACT],
+              prev2: [0.; ACT], dq: [0.; 12], target: DEFAULT_Q, goal: DEFAULT_Q, hist: [0.; OBS], phase: 0., t: 0, resample: 0, push: 0,
+              strength: 1., kp: KP, kd: KD, delay: 0, mu: 0.8, mass: 0., feet: [[0.; 3]; 4] }
+    }
+    // MuJoCo owns this memory; it lives as long as the robot.
+    unsafe fn q<'a>(&self) -> &'a mut [f64] { std::slice::from_raw_parts_mut(self.v.qpos, 19) }
+    unsafe fn u<'a>(&self) -> &'a mut [f64] { std::slice::from_raw_parts_mut(self.v.qvel, 18) }
+    unsafe fn foot(&self, i: usize) -> [f64; 3] { let p = self.v.geom_xpos.add(3 * self.v.foot[i] as usize); [*p, *p.add(1), *p.add(2)] }
+
+    fn command(&mut self, c: &Config) {
+        self.resample = self.t + self.rng.range(150., 400.) as u32;
+        if c.fixed != 0 { self.cmd = c.cmd; return; }
+        let r = &mut self.rng;
+        let s = c.speed;
+        self.cmd = [r.range(-0.6 * s, s), r.range(-0.5, 0.5) * s.min(1.2), r.range(-1.2, 1.2), 0., 0., 0.];
+        match r.unit() {
+            x if x < 0.12 => self.cmd[..3].fill(0.),
+            x if x < 0.35 => { self.cmd[1] = 0.; self.cmd[2] = 0.; }
+            _ => {}
+        }
+        if r.unit() < 0.4 { self.cmd[3] = r.range(-0.08, 0.03); self.cmd[4] = r.range(-0.25, 0.25); self.cmd[5] = r.range(-0.2, 0.2); }
+        if self.cmd[..3].iter().all(|x| x.abs() < 0.08) { self.cmd[..3].fill(0.); }
+    }
+    fn moving(&self) -> bool { self.cmd[..3].iter().any(|x| *x != 0.) }
+
+    unsafe fn reset(&mut self, c: &Config) {
+        let k = c.random;
+        gs_reset(self.m, self.d);
+        let r = &mut self.rng;
+        self.mu = r.range(0.8 - 0.45 * k, 0.8 + 0.45 * k);
+        for g in 0..self.v.ngeom as usize { *self.v.friction.add(3 * g) = self.mu; }
+        self.mass = r.range(-1.0, 2.5) * k;
+        *self.v.body_mass.add(self.v.trunk as usize) = self.base.mass + self.mass;
+        let (damp, loss) = (0.1 + r.range(0., 0.4) * k, 0.2 + r.range(-0.1, 0.3) * k);
+        for i in 6..18 { *self.v.damping.add(i) = damp; *self.v.frictionloss.add(i) = loss; }
+        self.strength = r.range(1. - 0.12 * k, 1. + 0.08 * k);
+        self.kp = KP * r.range(1. - 0.12 * k, 1. + 0.12 * k);
+        self.kd = KD * r.range(1. - 0.2 * k, 1. + 0.2 * k);
+        self.delay = 1 + (r.range(0., 3.) * k) as usize;
+        self.phase = if k > 0. { r.unit() } else { 0. };
+        let yaw = r.range(-3.14, 3.14) * k;
+        let joints: [f64; 12] = std::array::from_fn(|i| DEFAULT_Q[i] + r.range(-0.15, 0.15) * k);
+        let vel: [f64; 6] = std::array::from_fn(|_| r.range(-0.3, 0.3) * k);
+        let q = self.q();
+        q[..7].copy_from_slice(&[0., 0., STAND_Z + 0.03, (yaw / 2.).cos(), 0., 0., (yaw / 2.).sin()]);
+        q[7..].copy_from_slice(&joints);
+        self.u()[..6].copy_from_slice(&vel);
+        gs_forward(self.m, self.d);
+        (self.act, self.prev, self.prev2, self.dq) = ([0.; ACT], [0.; ACT], [0.; ACT], [0.; 12]);
+        (self.target, self.goal) = (joints, joints);
+        self.feet = std::array::from_fn(|i| self.foot(i));
+        self.t = 0;
+        self.push = self.rng.range(100., 400.) as u32;
+        self.command(c);
+        self.observe(k);
+        for h in 1..HIST { self.hist.copy_within(0..FRAME, h * FRAME); }
+    }
+
+    /// Newest frame first.
+    unsafe fn observe(&mut self, k: f64) {
+        self.hist.copy_within(0..OBS - FRAME, FRAME);
+        let (q, u) = (self.q(), self.u());
+        let g = rotate_inv(&q[3..7], [0., 0., -1.]);
+        let mut o = [0f64; FRAME];
+        let r = &mut self.rng;
+        for i in 0..3 {
+            o[i] = (u[3 + i] + r.range(-0.2, 0.2) * k) * 0.25;
+            o[3 + i] = g[i] + r.range(-0.04, 0.04) * k;
+        }
+        for i in 0..CMD { o[6 + i] = self.cmd[i] * [1., 1., 1., 5., 2., 2.][i]; }
+        for i in 0..12 {
+            o[12 + i] = q[7 + i] - DEFAULT_Q[i] + r.range(-0.015, 0.015) * k;
+            o[24 + i] = (u[6 + i] + r.range(-1.2, 1.2) * k) * 0.05;
+            o[36 + i] = self.act[i];
+        }
+        if self.moving() {
+            let a = self.phase * std::f64::consts::TAU;
+            o[48] = a.sin();
+            o[49] = a.cos();
+        }
+        for (h, x) in self.hist.iter_mut().zip(o) { *h = x as f32; }
+    }
+
+    unsafe fn step(&mut self, a: &[f32], c: &Config, terms: &mut [f32]) -> (f32, u8) {
+        self.prev2 = self.prev;
+        self.prev = self.act;
+        for i in 0..ACT { self.act[i] = if a[i].is_finite() { (a[i] as f64).clamp(-6., 6.) } else { 0. }; }
+        let next: [f64; 12] = std::array::from_fn(|i| (DEFAULT_Q[i] + SCALE[i % 3] * self.act[i]).clamp(Q_MIN[i % 3], Q_MAX[i % 3]));
+        let (mut tau2, mut power) = (0., 0.);
+        for s in 0..SUB {
+            if s == self.delay { self.goal = next; }
+            for i in 0..12 { self.target[i] += (self.goal[i] - self.target[i]).clamp(-RATE * DT, RATE * DT); }
+            let (q, u) = (self.q(), self.u());
+            for i in 0..12 {
+                // The available torque falls near the top joint speed (about 30 rad/s; the calf has a lower gear).
+                let top = TAU[i % 3] * ((38. - u[6 + i].abs()) / 16.).clamp(0., 1.);
+                let t = (self.strength * (self.kp * (self.target[i] - q[7 + i]) - self.kd * u[6 + i])).clamp(-top, top);
+                *self.v.ctrl.add(i) = t;
+                tau2 += t * t / SUB as f64;
+                power += (t * u[6 + i]).max(0.) / SUB as f64;
+            }
+            gs_step(self.m, self.d);
+        }
+        self.goal = next;
+        self.t += 1;
+        if self.moving() { self.phase = (self.phase + GAIT_HZ * TICK) % 1.; }
+
+        let (q, u) = (self.q(), self.u());
+        let finite = q.iter().chain(u.iter()).all(|x| x.is_finite());
+        let g = rotate_inv(&q[3..7], [0., 0., -1.]);
+        let v = rotate_inv(&q[3..7], [u[0], u[1], u[2]]);
+        let bits = gs_contacts(self.m, self.d, &self.v);
+        let fell = !finite || g[2] > -0.6 || q[2] < 0.13;
+
+        let track = (-(sq(self.cmd[0] - v[0]) + sq(self.cmd[1] - v[1])) / 0.2).exp();
+        let turn = (-sq(self.cmd[2] - u[5]) / 0.15).exp();
+        let (pitch, roll) = (self.cmd[4], self.cmd[5]);
+        let tilt = sq(g[0] - pitch.sin()) + sq(g[1] + roll.sin() * pitch.cos());
+        let height = sq(q[2] - STAND_Z - self.cmd[3]);
+        // Trot clock: FR and RL together, FL and RR half a period later. Lift is a half sine in swing.
+        let (mut gait, mut slip) = (0., 0.);
+        for i in 0..4 {
+            let f = self.foot(i);
+            let speed = (sq(f[0] - self.feet[i][0]) + sq(f[1] - self.feet[i][1])).sqrt() / TICK;
+            self.feet[i] = f;
+            let down = bits >> i & 1 == 1;
+            let p = (self.phase + if i == 0 || i == 3 { 0. } else { 0.5 }) % 1.;
+            let want = if self.moving() && p > 0.5 { SWING * ((p - 0.5) * std::f64::consts::TAU).sin() } else { 0. };
+            // Linear in height, so more lift always pays. A foot that stays down in swing gets little.
+            let lift = (f[2] - 0.023).max(0.);
+            gait += (if self.moving() && p > 0.5 { (1. - 1.5 * (lift - want).abs() / SWING).max(-0.5) } else if down { 1. } else { 0. }) / 4.;
+            if down { slip += speed.min(3.); }
+        }
+        let (mut rate, mut jerk, mut acc, mut pose) = (0., 0., 0., 0.);
+        for i in 0..12 {
+            rate += sq(self.act[i] - self.prev[i]);
+            jerk += sq(self.act[i] - 2. * self.prev[i] + self.prev2[i]);
+            acc += sq((u[6 + i] - self.dq[i]) / TICK);
+            pose += sq(q[7 + i] - DEFAULT_Q[i]) * if i % 3 == 0 { 1. } else { 0.1 };
+            self.dq[i] = u[6 + i];
+        }
+        let still = if self.moving() { 0. } else { u[6..].iter().map(|x| x.abs()).sum::<f64>() * 0.02 };
+        let cost = 1.0 * sq(v[2]) + 0.05 * (sq(u[3]) + sq(u[4])) + 4. * tilt + 90. * height + 1.5e-4 * tau2 + 5e-4 * power
+            + 0.012 * rate + 0.006 * jerk + 1e-7 * acc + 0.25 * pose + 0.08 * slip + still + if bits & 16 != 0 { 1. } else { 0. };
+        let mut rew = 2.0 * track + 1.0 * turn + 1.5 * gait - cost.min(4.);
+        if !finite { rew = 0.; }
+        if fell { rew -= 20.; }
+        for (o, x) in terms.iter_mut().zip([track, turn, gait, -cost.min(4.), power, (v[0] - self.cmd[0]).abs()]) { *o = if x.is_finite() { x as f32 } else { 0. }; }
+
+        let timeout = self.t >= EPISODE;
+        if !fell && !timeout {
+            if self.t >= self.resample { self.command(c); }
+            if self.t >= self.push && c.random > 0. {
+                self.push = self.t + self.rng.range(150., 400.) as u32;
+                let k = c.random;
+                let kick: [f64; 3] = std::array::from_fn(|_| self.rng.range(-0.8, 0.8) * k);
+                let u = self.u();
+                u[0] += kick[0]; u[1] += kick[1]; u[5] += kick[2];
+            }
+            self.observe(c.random);
+        }
+        ((rew * TICK) as f32, if fell { 1 } else if timeout { 2 } else { 0 })
+    }
+
+    unsafe fn privileged(&self, o: &mut [f32]) {
+        let (q, u) = (self.q(), self.u());
+        let v = rotate_inv(&q[3..7], [u[0], u[1], u[2]]);
+        let bits = gs_contacts(self.m, self.d, &self.v);
+        let mut p = [0f64; PRIV];
+        p[..3].copy_from_slice(&v);
+        p[3] = (q[2] - STAND_Z) * 5.;
+        for i in 0..4 { p[4 + i] = (bits >> i & 1) as f64; p[13 + i] = (self.foot(i)[2] - 0.023) * 10.; }
+        p[8..13].copy_from_slice(&[self.mu - 0.8, self.mass * 0.3, (self.strength - 1.) * 5., self.delay as f64 - 2., (self.kp / KP - 1.) * 5.]);
+        for (o, x) in o.iter_mut().zip(p) { *o = if x.is_finite() { x.clamp(-20., 20.) as f32 } else { 0. }; }
+    }
+}
+impl Drop for Env { fn drop(&mut self) { unsafe { gs_free(self.m, self.d) } } }
+
+pub struct Sim { envs: Vec<Env>, threads: usize, pub cfg: Config }
+
+#[derive(Clone, Copy)]
+struct Out { envs: *mut Env, act: *const f32, obs: *mut f32, priv_: *mut f32, last: *mut f32, rew: *mut f32, done: *mut u8, terms: *mut f32 }
+unsafe impl Send for Out {}
+unsafe impl Sync for Out {}
+
+impl Sim {
+    /// Workers take small groups, so fast and slow cores finish together.
+    fn each(&self, f: impl Fn(usize) + Sync) {
+        let (n, next) = (self.envs.len(), AtomicUsize::new(0));
+        let work = || loop {
+            let i = next.fetch_add(8, Ordering::Relaxed);
+            if i >= n { break; }
+            for k in i..(i + 8).min(n) { f(k); }
+        };
+        std::thread::scope(|s| { for _ in 1..self.threads { s.spawn(work); } work(); });
+    }
+}
+
+/// # Safety
+/// `path` and `err` are valid C strings; `err` has 512 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn go1_new(path: *const c_char, n: c_int, threads: c_int, seed: u64, cfg: *const Config, err: *mut c_char) -> *mut Sim {
+    let m = gs_load(path, DT, err, 512);
+    if m.is_null() { return std::ptr::null_mut(); }
+    let envs = (0..n as u64).map(|i| Env::new(m, seed.wrapping_mul(1_000_003) + i + 1)).collect();
+    let d = gs_data(m);
+    gs_free(m, d);
+    Box::into_raw(Box::new(Sim { envs, threads: threads.max(1) as usize, cfg: *cfg }))
+}
+/// # Safety
+/// `s` comes from `go1_new` and is not used again.
+#[no_mangle]
+pub unsafe extern "C" fn go1_free(s: *mut Sim) { drop(Box::from_raw(s)); }
+/// # Safety
+/// `s` comes from `go1_new`.
+#[no_mangle]
+pub unsafe extern "C" fn go1_config(s: *mut Sim, cfg: *const Config) { (*s).cfg = *cfg; }
+#[no_mangle]
+pub extern "C" fn go1_sizes(out: &mut [c_int; 4]) { *out = [OBS as c_int, PRIV as c_int, ACT as c_int, TERMS as c_int]; }
+
+/// # Safety
+/// Arrays hold one row per robot.
+#[no_mangle]
+pub unsafe extern "C" fn go1_reset(s: *mut Sim, obs: *mut f32, priv_: *mut f32) {
+    let s = &mut *s;
+    let o = Out { envs: s.envs.as_mut_ptr(), act: std::ptr::null(), obs, priv_, last: std::ptr::null_mut(), rew: std::ptr::null_mut(), done: std::ptr::null_mut(), terms: std::ptr::null_mut() };
+    let cfg = s.cfg;
+    s.each(|i| { let o = o; let e = &mut *o.envs.add(i); e.reset(&cfg); write(e, &o, i); });
+}
+unsafe fn write(e: &Env, o: &Out, i: usize) {
+    std::ptr::copy_nonoverlapping(e.hist.as_ptr(), o.obs.add(i * OBS), OBS);
+    e.privileged(std::slice::from_raw_parts_mut(o.priv_.add(i * PRIV), PRIV));
+}
+
+/// One policy tick for all robots. A finished robot restarts; `last` keeps its final privileged row.
+/// `done`: 0 running, 1 fell, 2 time limit.
+/// # Safety
+/// Arrays hold one row per robot.
+#[no_mangle]
+pub unsafe extern "C" fn go1_step(s: *mut Sim, act: *const f32, obs: *mut f32, priv_: *mut f32, last: *mut f32, rew: *mut f32, done: *mut u8, terms: *mut f32) {
+    let s = &mut *s;
+    let o = Out { envs: s.envs.as_mut_ptr(), act, obs, priv_, last, rew, done, terms };
+    let cfg = s.cfg;
+    s.each(|i| {
+        let o = o;
+        let e = &mut *o.envs.add(i);
+        let a = std::slice::from_raw_parts(o.act.add(i * ACT), ACT);
+        let (r, d) = e.step(a, &cfg, std::slice::from_raw_parts_mut(o.terms.add(i * TERMS), TERMS));
+        *o.rew.add(i) = r;
+        *o.done.add(i) = d;
+        e.privileged(std::slice::from_raw_parts_mut(o.last.add(i * PRIV), PRIV));
+        if d != 0 { e.reset(&cfg); }
+        write(e, &o, i);
+    });
+}
+/// Position, quaternion and velocity of one robot, for evaluation.
+/// # Safety
+/// `out` holds 13 values.
+#[no_mangle]
+pub unsafe extern "C" fn go1_pose(s: *const Sim, i: c_int, out: *mut f64) {
+    let e = &(&*s).envs[i as usize];
+    std::ptr::copy_nonoverlapping(e.v.qpos, out, 7);
+    std::ptr::copy_nonoverlapping(e.v.qvel, out.add(7), 6);
+}
+
+pub fn open(path: &str, n: usize, threads: usize, seed: u64, cfg: Config) -> Result<*mut Sim, String> {
+    let (p, mut err) = (CString::new(path).unwrap(), [0 as c_char; 512]);
+    let s = unsafe { go1_new(p.as_ptr(), n as c_int, threads as c_int, seed, &cfg, err.as_mut_ptr()) };
+    if s.is_null() { Err(unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy().into()) } else { Ok(s) }
+}

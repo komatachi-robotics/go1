@@ -36,6 +36,16 @@ bench: build
 	bash sim/sim_test.sh "vx=1.0 secs=4" "vx=2.0 secs=4"
 	$(PY) -B sim/check_sim_battery.py
 
+# Many robots in parallel, for training on this computer.
+.PHONY: fast-sim train
+fast-sim:
+	MUJOCO=$$($(PY) -c 'import mujoco,os; print(os.path.dirname(mujoco.__file__))') CARGO_TARGET_DIR=target/fast \
+		cargo build --release --manifest-path sim/fast/Cargo.toml
+MINUTES ?= 40
+RUN ?= $(HOME)/go1/runs/walk
+train: fast-sim
+	$(PY) -B sim/train_walk.py --out $(RUN) --minutes $(MINUTES)
+
 # Binaries for the robot's computers (Jetson Nano, Raspberry Pi). Needs zig and cargo-zigbuild.
 arm:
 	cargo zigbuild --locked --release --workspace --target $(TARGET)

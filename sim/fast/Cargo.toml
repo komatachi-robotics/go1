@@ -1,0 +1,21 @@
+[package]
+name = "go1-fast-sim"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Many Go1 robots in MuJoCo at once, for training on a normal computer"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+debug = false
+
+# Separate from the robot workspace: it needs the MuJoCo library.
+[workspace]

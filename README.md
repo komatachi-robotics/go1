@@ -13,6 +13,7 @@ binaries accept only local simulation endpoints. See [status](docs/status.md).
 make setup      # Python environment and the MuJoCo Go1 model
 make check      # all tests
 make bench      # walk in simulation and print the scoreboard
+make train      # train a walking policy on this computer
 make arm        # binaries for the robot's computers
 ```
 
@@ -29,7 +30,8 @@ You need Rust and Python 3. `make arm` also needs zig and cargo-zigbuild.
 | `crates/go1-proto` | Wire formats: joints, battery, high level, CRC |
 | `crates/go1d`, `crates/go1ctl` | HTTP control daemon and its command line |
 | `crates/go1-agent` | See-and-drive loop with a vision-language model |
-| `crates/go1-low`, `crates/go1-relay` | Joint test tool; CRC relay for the ROS 2 driver |
+| `crates/go1-low` | `go1-watch`: battery, remote and joints. `go1-low`: joint test tool |
+| `crates/go1-relay` | CRC relay for the ROS 2 driver |
 | `sim/` | Simulated motor board, training, benchmarks |
 | `models/` | Released policies |
 | `deploy/` | Services, network setup, updates, stereo programs for the robot |

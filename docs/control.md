@@ -332,6 +332,13 @@ To try it with no robot, start the daemon in simulation (state follows the comma
 GO1_SIM=1 GO1_SIM_IMAGE=some.jpg GO1_LISTEN=127.0.0.1:8017 go1d
 ```
 
+## Handheld remote
+
+The remote's 40 bytes arrive inside every motor state packet, so it needs no Wi-Fi. `L2 + B`, or
+`Select + Start`, stops the motors: `go1-core` brakes all joints and stays stopped until it is started again.
+The stop has priority over every network command. `go1-watch` shows the sticks. Driving with the sticks
+is not connected yet. The byte layout comes from the Unitree SDK and is not yet checked on the robot.
+
 ## Low-level joint protocol
 
 `go1_proto::low` has the joint-level command (`LowCmd`: angle, velocity, torque, Kp, Kd for 12 joints, UDP `192.168.123.10:8007`) and the state decoder. This is the base for learned locomotion policies (jumps, steps, rough ground). The encoder clamps torque and gains and replaces non-finite numbers with zero. Unitree's own controller must be out of the loop when you use it.
