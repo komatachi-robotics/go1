@@ -2,7 +2,7 @@
 //!
 //!   go1-policy bench
 //!   go1-policy serve        daemon for go1d: PolicyCmd packets in, PolicyStatus out (go1_proto::policy)
-//!   go1-policy run [vx=0] [vy=0] [yaw=0] [gait=trot|pronk|pace|bound] [freq=3] [foot=0.08] [height=0] [secs=5]
+//!   go1-policy run [vx=0] [vy=0] [yaw=0] [gait=trot|pronk|pace|bound] [freq=3] [foot=0.08] [height=0] [pitch=0] [roll=0] [secs=5]
 //!
 //! Sequence: stand up from the measured pose (3 s), hold (1 s), policy (secs), blend to static stance and hold (1 s),
 //! back to the start pose (3 s). Any fault, stale state or tilt over 0.8 rad stops sending, and go1-core brakes.
@@ -10,7 +10,7 @@
 //!      GO1_HEADING_HOLD (default 1: hold the commanded heading with the IMU; 0 = off),
 //!      GO1_POLICY_LISTEN (serve; default 127.0.0.1:8011).
 
-use go1_policy::{gravity, load, yaw, MAX_YAW, Command, Controller, Gait, HeadingHold, Sensors, DEFAULT_Q, DT, KD, KP};
+use go1_policy::{gravity, yaw, MAX_YAW, Command, Gait, HeadingHold, Policy, Sensors, DEFAULT_Q, DT};
 use go1_proto::core::{charge_permits_motion, CoreMode, CoreState, JointTarget, Targets, STOP_MAGIC, SUBSCRIBE_MAGIC};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
@@ -23,7 +23,7 @@ const DECEL: f32 = 0.6;
 const BLEND: f32 = 0.4;
 const MAX_SECS: f32 = 20.0;
 
-fn controller() -> Controller {
+fn controller() -> Policy {
     let path = std::env::var("GO1_POLICY").unwrap_or_else(|_| "models/wtw.bin".into());
     use std::io::Read;
     let file = std::fs::File::open(&path).unwrap_or_else(|e| fail(&format!("cannot open {path}: {e}")));
@@ -32,8 +32,7 @@ fn controller() -> Controller {
     if size > max { fail("policy file exceeds size limit"); }
     let mut bytes = Vec::with_capacity(size as usize);
     file.take(max + 1).read_to_end(&mut bytes).unwrap_or_else(|e| fail(&format!("cannot read {path}: {e}")));
-    let (a, b) = load(&bytes).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
-    Controller::new(a, b)
+    Policy::load(&bytes).unwrap_or_else(|e| fail(&format!("{path}: {e}")))
 }
 
 fn fail(m: &str) -> ! {
@@ -43,9 +42,10 @@ fn fail(m: &str) -> ! {
 
 fn bench() {
     let mut c = controller();
-    let s = Sensors { quat: [1.0, 0.0, 0.0, 0.0], q: DEFAULT_Q, dq: [0.0; 12] };
-    for _ in 0..50 { c.step(&s); }
-    let mut t: Vec<f64> = (0..1000).map(|_| { let t0 = Instant::now(); std::hint::black_box(c.step(&s)); t0.elapsed().as_secs_f64() * 1e6 }).collect();
+    let s = Sensors { quat: [1.0, 0.0, 0.0, 0.0], gyro: [0.0; 3], q: DEFAULT_Q, dq: [0.0; 12] };
+    c.set(Command { vx: 0.5, ..Default::default() });
+    for _ in 0..50 { c.try_step(&s); }
+    let mut t: Vec<f64> = (0..1000).map(|_| { let t0 = Instant::now(); std::hint::black_box(c.try_step(&s)); t0.elapsed().as_secs_f64() * 1e6 }).collect();
     t.sort_by(|a, b| a.partial_cmp(b).unwrap());
     println!("policy step: median {:.0} us, p99 {:.0} us, max {:.0} us (budget 20000 us at 50 Hz)", t[500], t[990], t[999]);
 }
@@ -64,6 +64,8 @@ fn parse(args: &[String]) -> (Command, f32) {
             "freq" => { c.freq = x; (2.0..=4.0).contains(&x) }
             "foot" => { c.foot_swing = x; (0.03..=0.35).contains(&x) }
             "height" => { c.height = x; (-0.3..=0.3).contains(&x) }
+            "pitch" => { c.pitch = x; x.abs() <= 0.25 }
+            "roll" => { c.roll = x; x.abs() <= 0.2 }
             "secs" => { secs = x; x > 0.0 && x <= MAX_SECS }
             _ => fail(&format!("unknown option: {k}")),
         };
@@ -120,6 +122,7 @@ fn run(args: &[String]) {
     let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
     go1_proto::lockout::simulation(&[&core]);
     let mut ctl = controller();
+    let (kp, kd) = ctl.gains();
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
     sock.connect(&core).expect("connect");
     sock.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
@@ -165,23 +168,23 @@ fn run(args: &[String]) {
 
         let started = Instant::now();
         let (q, kp, kd) = if t < t_up {
-            (blend(&q0, &DEFAULT_Q, t / t_up), KP, KD)
+            (blend(&q0, &DEFAULT_Q, t / t_up), kp, kd)
         } else if t < t_walk || (stationary && t < t_end) {
-            (DEFAULT_Q, KP, KD)
+            (DEFAULT_Q, kp, kd)
         } else if t < t_settle + DECEL {
             let mut c = if t < t_settle { cmd } else { Command::default() };
             if hold_on { c.yaw = hold.yaw_command(c.yaw, yaw(last.quat), DT); }
-            ctl.cmd = c;
-            let Some(q) = ctl.try_step(&Sensors { quat: last.quat, q: last.q, dq: last.dq }) else {
+            ctl.set(c);
+            let Some(q) = ctl.try_step(&Sensors { quat: last.quat, gyro: last.gyro, q: last.q, dq: last.dq }) else {
                 stop = Some("invalid policy input or action".into());
                 break;
             };
             q_end = q;
-            (q, KP, KD)
+            (q, kp, kd)
         } else if t < t_end {
-            (blend(&q_end, &DEFAULT_Q, ((t - t_settle - DECEL) / BLEND).clamp(0.0, 1.0)), KP, KD)
+            (blend(&q_end, &DEFAULT_Q, ((t - t_settle - DECEL) / BLEND).clamp(0.0, 1.0)), kp, kd)
         } else {
-            (blend(&DEFAULT_Q, &q0, (t - t_end) / 3.0), KP, KD)
+            (blend(&DEFAULT_Q, &q0, (t - t_end) / 3.0), kp, kd)
         };
         worst_us = worst_us.max(started.elapsed().as_secs_f64() * 1e6);
         if deadline.elapsed() >= POLICY_PERIOD {
@@ -227,6 +230,7 @@ fn serve() {
     let listen = std::env::var("GO1_POLICY_LISTEN").unwrap_or_else(|_| "127.0.0.1:8011".into());
     go1_proto::lockout::simulation(&[&core, &listen]);
     let mut ctl = controller();
+    let (kp, kd) = ctl.gains();
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
     sock.connect(&core).expect("connect");
     sock.set_nonblocking(true).unwrap();
@@ -331,8 +335,8 @@ fn serve() {
                 };
                 if slowing.is_some() { c = Command::default(); }
                 c.yaw = hold.yaw_command(c.yaw, yaw(st.quat), DT);
-                ctl.cmd = c;
-                let action = ctl.try_step(&Sensors { quat: st.quat, q: st.q, dq: st.dq });
+                ctl.set(c);
+                let action = ctl.try_step(&Sensors { quat: st.quat, gyro: st.gyro, q: st.q, dq: st.dq });
                 if action.is_none() {
                     phase = Phase::Stopped;
                     let _ = sock.send(&STOP_MAGIC);
@@ -347,7 +351,7 @@ fn serve() {
         } else if let Some(q) = q {
             seq += 1;
             let mut tg = Targets { seq, ..Default::default() };
-            for i in 0..12 { tg.joints[i] = JointTarget { q: q[i], dq: 0.0, tau: 0.0, kp: KP, kd: KD }; }
+            for i in 0..12 { tg.joints[i] = JointTarget { q: q[i], dq: 0.0, tau: 0.0, kp, kd }; }
             let _ = sock.send(&tg.encode());
         }
         if let Some(to) = client {

@@ -7,6 +7,7 @@ pub mod bms;
 pub mod lockout;
 pub mod core;
 pub mod policy;
+pub mod remote;
 pub mod low;
 
 pub const HIGH_CMD_LEN: usize = 129;
