@@ -6,6 +6,7 @@ import select
 import socket
 import struct
 import subprocess
+import tempfile
 import time
 import unittest
 
@@ -295,8 +296,10 @@ class PolicyTests(unittest.TestCase):
             self.addr = port.getsockname()
         env = dict(os.environ, GO1_SIM="1", GO1_CORE=endpoint(self.core.getsockname()),
                    GO1_POLICY="models/wtw.bin", GO1_POLICY_LISTEN=endpoint(self.addr))
+        self.log = tempfile.TemporaryFile()
+        self.addCleanup(self.log.close)
         proc = subprocess.Popen([BIN/"go1-policy", "serve"], env=env, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL)
+                                stderr=self.log)
         self.policy_proc = proc
         self.addCleanup(proc.wait, timeout=2)
         self.addCleanup(proc.terminate)
@@ -409,7 +412,8 @@ class PolicyTests(unittest.TestCase):
             self.pump(.04)
             if not phases or phases[-1] != self.phase:
                 phases.append(self.phase)
-        self.assertEqual(phases, [1, 2, 6, 1, 2])
+        self.log.seek(0)
+        self.assertEqual(phases, [1, 2, 6, 1, 2], self.log.read())
 
     def test_passive_latches(self):
         self.command(2, 1)

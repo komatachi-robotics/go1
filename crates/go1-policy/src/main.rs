@@ -263,6 +263,13 @@ impl Blend {
     }
 }
 
+/// Latch the stop and print the first reason.
+fn halt(phase: &mut go1_proto::policy::Phase, why: &str) {
+    use go1_proto::policy::Phase;
+    if *phase != Phase::Stopped { eprintln!("go1-policy: stopped: {why}"); }
+    *phase = Phase::Stopped;
+}
+
 fn serve() {
     use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
     let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
@@ -298,21 +305,20 @@ fn serve() {
         tick += 1;
         if tick >= sub_tick { let _ = sock.send(&SUBSCRIBE_MAGIC); sub_tick = tick + 50; } // keep go1-core streaming
         if let Err(why) = update_state(&sock, &mut last, &mut last_rx) {
-            if phase != Phase::Stopped { eprintln!("policy stopped: {why}"); }
-            phase = Phase::Stopped;
+            halt(&mut phase, why);
             let _ = sock.send(&STOP_MAGIC);
         }
         // Never allow queued packets to conceal an expired command stream.
-        if cmd_at.is_some_and(|t| t.elapsed() > CMD_STALE) { phase = Phase::Stopped; }
+        if cmd_at.is_some_and(|t| t.elapsed() > CMD_STALE) { halt(&mut phase, "command stream expired"); }
         for _ in 0..32 {
             let Ok((n, from)) = api.recv_from(&mut b) else { break };
-            let Some(c) = PolicyCmd::decode(&b[..n]) else { phase = Phase::Stopped; break };
+            let Some(c) = PolicyCmd::decode(&b[..n]) else { halt(&mut phase, "malformed command"); break };
             if client.is_some_and(|owner| owner != from)
                 || c.seq != cmd.seq.wrapping_add(1)
                 || (client.is_none() && c.action != Action::Passive)
                 || (phase == Phase::Passive && matches!(c.action, Action::Walk | Action::Jump))
                 || (last.is_none() && c.action != Action::Passive) {
-                phase = Phase::Stopped;
+                halt(&mut phase, "command refused: wrong sender, order or state");
                 break;
             }
             cmd = c;
@@ -331,7 +337,7 @@ fn serve() {
         // Transitions.
         let q_now = st.q;
         if action == Action::Passive && phase != Phase::Passive {
-            phase = Phase::Stopped;
+            halt(&mut phase, "passive command");
         }
         if phase == Phase::Stopped {
             // Software stop only. The core retains its own target timeout.
@@ -388,7 +394,7 @@ fn serve() {
                 ctl.set(c);
                 let action = ctl.try_step(&Sensors { quat: st.quat, gyro: st.gyro, q: st.q, dq: st.dq });
                 if action.is_none() {
-                    phase = Phase::Stopped;
+                    halt(&mut phase, "invalid policy input or action");
                     let _ = sock.send(&STOP_MAGIC);
                 }
                 action
@@ -402,7 +408,7 @@ fn serve() {
                     phase = Phase::StandingUp;
                 }
                 if action.is_none() {
-                    phase = Phase::Stopped;
+                    halt(&mut phase, "invalid policy input or action");
                     let _ = sock.send(&STOP_MAGIC);
                 }
                 action
@@ -410,7 +416,7 @@ fn serve() {
             Phase::Passive | Phase::Stopped => None,
         };
         if q.is_some() && deadline.elapsed() >= POLICY_PERIOD {
-            phase = Phase::Stopped;
+            halt(&mut phase, "missed policy deadline");
             let _ = sock.send(&STOP_MAGIC);
         } else if let Some(q) = q {
             seq += 1;
