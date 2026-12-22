@@ -6,3 +6,4 @@ __pycache__/
 camera[1-5].map
 profile.map
 capture.csv
+MUJOCO_LOG.TXT
