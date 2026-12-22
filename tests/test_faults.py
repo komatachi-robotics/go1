@@ -392,6 +392,25 @@ class PolicyTests(unittest.TestCase):
         self.stopped()
         self.assertEqual(self.targets, 0)
 
+    def test_jump_cannot_stand_up(self):
+        self.command(2, 4)
+        self.stopped()
+        self.assertEqual(self.targets, 0)
+
+    def test_jump_runs_once_then_stands(self):
+        self.command(2, 1)
+        seq = 3
+        phases = []
+        end = time.monotonic()+6.6
+        while time.monotonic() < end:
+            # Ask for the jump all the time: it must run once only.
+            self.command(seq, 1 if not phases or 2 not in phases else 4)
+            seq += 1
+            self.pump(.04)
+            if not phases or phases[-1] != self.phase:
+                phases.append(self.phase)
+        self.assertEqual(phases, [1, 2, 6, 1, 2])
+
     def test_passive_latches(self):
         self.command(2, 1)
         self.pump(.06)

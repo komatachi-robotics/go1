@@ -310,6 +310,7 @@ GO1_SIM=1 GO1_API=127.0.0.1:8017 go1ctl state
 | `POST /stand` | Stand up and hold |
 | `POST /move` | `{"vx":0.2,"vy":0,"yaw":0,"duration":1.5}`; limited speed and duration; stops by itself |
 | `POST /stop` | Stop a move; does not make a lying robot stand up |
+| `POST /jump` | `{"height":0.15,"length":0.3}`; one jump from standing, 0.06-0.20 m high, 0-0.6 m long; policy backend only |
 | `POST /lie_down` | Lie down, then motors off |
 | `POST /passive` | Return to the passive goal. The historical sport backend still transmits IDLE |
 

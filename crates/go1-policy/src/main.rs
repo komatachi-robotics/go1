@@ -35,8 +35,10 @@ fn controller() -> Policy {
     Policy::load(&read_model(&path)).unwrap_or_else(|e| fail(&format!("{path}: {e}")))
 }
 
+fn jump_path() -> String { std::env::var("GO1_JUMP_POLICY").unwrap_or_else(|_| "models/jump.bin".into()) }
+
 fn jumper() -> Walk {
-    let path = std::env::var("GO1_JUMP_POLICY").unwrap_or_else(|_| "models/jump.bin".into());
+    let path = jump_path();
     Walk::load(&read_model(&path)).unwrap_or_else(|e| fail(&format!("{path}: {e}")))
 }
 
@@ -267,6 +269,9 @@ fn serve() {
     let listen = std::env::var("GO1_POLICY_LISTEN").unwrap_or_else(|_| "127.0.0.1:8011".into());
     go1_proto::lockout::simulation(&[&core, &listen]);
     let mut ctl = controller();
+    // Walking works without the jump model; a jump command then does nothing.
+    let mut jumper = std::path::Path::new(&jump_path()).exists().then(jumper);
+    let (mut jump, mut jump_ready) = (Command::default(), true);
     let (kp, kd) = ctl.gains();
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
     sock.connect(&core).expect("connect");
@@ -305,7 +310,7 @@ fn serve() {
             if client.is_some_and(|owner| owner != from)
                 || c.seq != cmd.seq.wrapping_add(1)
                 || (client.is_none() && c.action != Action::Passive)
-                || (phase == Phase::Passive && c.action == Action::Walk)
+                || (phase == Phase::Passive && matches!(c.action, Action::Walk | Action::Jump))
                 || (last.is_none() && c.action != Action::Passive) {
                 phase = Phase::Stopped;
                 break;
@@ -322,6 +327,7 @@ fn serve() {
         } else {
             cmd.action
         };
+        if action != Action::Jump { jump_ready = true; }
         // Transitions.
         let q_now = st.q;
         if action == Action::Passive && phase != Phase::Passive {
@@ -338,8 +344,13 @@ fn serve() {
                 blend = Some(Blend::new(from, LIE_Q, 3.0)); phase = Phase::LyingDown;
             }
             (Phase::Standing, Action::Walk) => { ctl.reset(); hold.reset(); phase = Phase::Walking; }
+            (Phase::Standing, Action::Jump) if jump_ready => if let Some(j) = &mut jumper {
+                jump = Command { height: cmd.height.clamp(JUMP_HEIGHT.0, JUMP_HEIGHT.1), vx: cmd.vx.clamp(JUMP_LENGTH.0, JUMP_LENGTH.1), ..Command::default() };
+                j.start_jump(JUMP_WAIT);
+                (phase, jump_ready) = (Phase::Jumping, false);
+            },
             (Phase::Walking, Action::Walk) => slowing = None,
-            (Phase::Walking, Action::Stand | Action::LieDown) => {
+            (Phase::Walking, Action::Stand | Action::LieDown | Action::Jump) => {
                 let started = slowing.get_or_insert_with(Instant::now);
                 if started.elapsed().as_secs_f32() >= DECEL {
                     slowing = None;
@@ -382,6 +393,20 @@ fn serve() {
                 }
                 action
             }
+            // A jump always runs to its landing. Only a fault or Passive ends it early.
+            Phase::Jumping => {
+                let j = jumper.as_mut().unwrap();
+                let action = j.try_step(&Sensors { quat: st.quat, gyro: st.gyro, q: st.q, dq: st.dq }, &jump);
+                if j.jump_clock().is_some_and(|t| t >= JUMP_TIME + JUMP_REST) {
+                    blend = action.map(|q| Blend::new(q, DEFAULT_Q, BLEND));
+                    phase = Phase::StandingUp;
+                }
+                if action.is_none() {
+                    phase = Phase::Stopped;
+                    let _ = sock.send(&STOP_MAGIC);
+                }
+                action
+            }
             Phase::Passive | Phase::Stopped => None,
         };
         if q.is_some() && deadline.elapsed() >= POLICY_PERIOD {
@@ -390,6 +415,7 @@ fn serve() {
         } else if let Some(q) = q {
             seq += 1;
             let mut tg = Targets { seq, ..Default::default() };
+            let (kp, kd) = if phase == Phase::Jumping { (walk::KP, walk::KD) } else { (kp, kd) };
             for i in 0..12 { tg.joints[i] = JointTarget { q: q[i], dq: 0.0, tau: 0.0, kp, kd }; }
             let _ = sock.send(&tg.encode());
         }

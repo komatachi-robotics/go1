@@ -2,6 +2,7 @@
 //!
 //!   go1ctl state | battery | stand | stop | lie-down | passive
 //!   go1ctl move <vx> <vy> <yaw> <seconds>
+//!   go1ctl jump <height m> [length m]
 //!   go1ctl camera <name> <file.jpg>
 //!
 //! Environment: GO1_API (default 192.168.123.15:8000), GO1_API_TOKEN.
@@ -58,6 +59,11 @@ fn run() -> Result<(), String> {
             }
             request("POST", "/move", Some(&body))?
         }
+        ["jump", h, l @ ..] if l.len() < 2 => {
+            let n = |x: &str| x.parse::<f64>().map_err(|_| format!("not a number: {x}"));
+            let body = json!({ "height": n(h)?, "length": l.first().map_or(Ok(0.0), |x| n(x))? });
+            request("POST", "/jump", Some(&body))?
+        }
         ["camera", name, file] => {
             let (st, b) = request("GET", &format!("/camera/{name}.jpg"), None)?;
             if st != 200 {
@@ -67,7 +73,7 @@ fn run() -> Result<(), String> {
             println!("{} bytes -> {file}", b.len());
             return Ok(());
         }
-        _ => return Err("usage: go1ctl state|battery|stand|stop|lie-down|passive | move <vx> <vy> <yaw> <s> | camera <name> <file>".into()),
+        _ => return Err("usage: go1ctl state|battery|stand|stop|lie-down|passive | move <vx> <vy> <yaw> <s> | jump <height> [length] | camera <name> <file>".into()),
     };
     println!("{}", String::from_utf8_lossy(&body));
     if status < 300 { Ok(()) } else { Err(format!("http {status}")) }
