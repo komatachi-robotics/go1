@@ -244,3 +244,69 @@ state source ports. Port 8010 had no bound service while sport was
 disabled. The on-disk Pi executable describes only the host side of
 the exchange. It cannot establish the capabilities of firmware running
 on the separate motor board.
+
+## Hardware and software trace, 22 December
+
+The [Go1 internal architecture, page 10](https://docs.trossenrobotics.com/unitree_go1_docs/_downloads/570715163583be1c0182fb6d4f3b7413/go1_user_manual.pdf#page=10)
+shows the battery exchanging data with power management. It omits the
+electrical link from there to the master controller. The drawing labels
+the leg motor connections 485. It gives no battery bus pinout. The
+[software manual](https://docs.trossenrobotics.com/unitree_go1_docs/_downloads/23a15b8ec933927ef4ee1ba8f70abba6/go1_software_manual.pdf)
+describes the UDP to LCM bridge. The diagram below combines the published
+architecture with the code paths found on this machine. The dashed edge
+marks the gap in the hardware documentation.
+
+```mermaid
+flowchart TD
+    B[Smart battery] <--> P[Power management]
+    P -. undocumented internal link .-> M[Master controller]
+    M -->|485| J[Leg motors]
+    M -->|LowState via Ethernet| R[Passive reader]
+    M -->|LowState| S[Legged_sport disabled]
+    S -->|HighState on 8010| A[appTransit disabled]
+    S -->|HighState on 8082| D[ROS 2 driver]
+    D --> T[ROS bms_state]
+    A -->|34 bytes on bms/state| Q[MQTT monitor]
+    M -->|LowState| L[SDK low state bridge]
+    S -->|HighState| H[SDK high state bridge]
+    H -->|LCM_High_State| R
+    L -->|LCM_Low_State| R
+```
+
+Arrows trace feedback only. The stock bridges can also transmit commands.
+The installed SDK's lcm_receiver_low.cpp calls mylcm.Send(cmd) and
+lcm_server_low.cpp calls udp.SetSend(cmd) and udp.Send(). They were left
+stopped. The local ROS 2 driver returns high_state_.bms from get_bms()
+and sends commands in its receive loop. The running Pi node_lcm carried
+terrain and range traffic. In 25 seconds the Pi saw 2,501 terrain_height
+and 1,250 range_merged messages. No SDK state appeared on the Pi or
+three Nanos. The Pi ROS master listed 27 published topics without a BMS
+publisher. Eleven battery and state MQTT subscriptions were accepted
+and delivered zero messages in 25 seconds.
+
+The separate 37-byte board reply in appTransit is used for firmware
+status. RobotControl reads it at object offset 0x884. At 0xc5f4–0xc63c
+it copies progress to 0x964 and maps verification status to 0x968.
+The publications at 0xca0c and 0xca7c use those fields for
+firmware/upgrade/progress and firmware/upgrade/md5ok. The bms/state
+publisher at 0xcbb0 takes a separate HighState-derived buffer.
+
+The Pi's registered I2C device at 10-0051 is the RTC. Nano13's CP2102N
+bridge is referenced as /dev/ttyUSB0 by the running ukd2udp_client
+from 03persontrack. No serial port was opened.
+
+### Expanded state observation
+
+The passive reader accepts unfragmented LC02 state messages from the Pi
+to 239.255.76.67 port 7667. The SDK publishes 937-byte LowState and
+1087-byte HighState structures with the BMS at offset 835. The LCM
+sequence number cannot refresh a reading. LowState also needs advancing
+board ticks at offset 885. Forwarded observations remain diagnostic
+under unverified_pct and never open the maintenance gate.
+
+In a private loopback-only network namespace on the Pi, two instances
+of the installed SDK's LCM class published synthetic state. The reader
+observed 23 packets of each kind, displayed the injected 37% separately
+for both and expired both after silence. The live 18-second check saw
+zero board IPv4 packets and zero matching states. No live SOC follows
+from the isolated test.

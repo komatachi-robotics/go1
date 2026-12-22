@@ -100,3 +100,32 @@ class StateBMS(unittest.TestCase):
         ip[28+838] = 101
         pack.accept(ip,observe(ip),.9)
         self.assertFalse(pack.forwarded)
+
+    def test_expanded_lcm_is_forwarded_only(self):
+        from state_bms import LivePack
+        for low in (True,False):
+            channel = b'LCM_Low_State' if low else b'LCM_High_State'
+            state = packet(False,soc=36)[28:]
+            if low:
+                state = state[:937]
+                state[2] = 255
+            ip = packet(False)[:28]+b'LC02'+bytes(4)+channel+b'\0'+state
+            ip[16:20] = bytes([239,255,76,67])
+            struct.pack_into('!H',ip,2,len(ip))
+            struct.pack_into('!HHH',ip,20,40121,7667,len(ip)-20)
+            pack = LivePack()
+            for i in range(3):
+                ip[35] = i
+                pack.accept(ip,observe(ip),i/100)
+            self.assertNotIn('unverified_pct',pack.display(.1))
+            for i in (1,2):
+                struct.pack_into('<I',ip,len(ip)-len(state)+(885 if low else 22),i)
+                pack.accept(ip,observe(ip),i/10)
+            shown = pack.display(.3)
+            self.assertIsNone(shown['battery_pct'])
+            self.assertEqual(shown['unverified_pct'],{channel.decode():36})
+            self.assertNotIn('unverified_pct',pack.display(1.0))
+            for offset in (15,16,22,28,36,37+len(channel),39+len(channel)):
+                bad = ip.copy()
+                bad[offset] ^= 1
+                self.assertIsNone(observe(bad))

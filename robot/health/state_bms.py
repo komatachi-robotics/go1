@@ -7,7 +7,7 @@ import time
 
 def observe(ip):
     """Decode an IPv4 datagram from an AF_PACKET/SOCK_DGRAM listener."""
-    if len(ip) < 31 or ip[0] != 0x45 or ip[9] != 17 or ip[28:30] != b'\xfe\xef':
+    if len(ip) < 31 or ip[0] != 0x45 or ip[9] != 17:
         return None
     if (int.from_bytes(ip[2:4],'big') != len(ip) or
             int.from_bytes(ip[6:8],'big') & 0x3fff or
@@ -15,8 +15,24 @@ def observe(ip):
         return None
     source = ip[12:16]
     port = int.from_bytes(ip[20:22],'big')
-    n = len(ip)-28
-    if source == bytes([192,168,123,10]) and port == 8007 and n in (807,820) and ip[30] == 255:
+    payload = ip[28:]
+    n = len(payload)
+    if (source == bytes([192,168,123,161]) and ip[16:20] == bytes([239,255,76,67])
+            and int.from_bytes(ip[22:24],'big') == 7667 and payload[:4] == b'LC02'):
+        # SDK LCM::Send publishes the expanded struct without an extra type tag.
+        channel,_,payload = payload[8:].partition(b'\0')
+        if payload[:2] != b'\xfe\xef':
+            return None
+        if channel == b'LCM_Low_State' and len(payload)==937 and payload[2]==255:
+            kind = 'LCM_Low_State'
+        elif channel == b'LCM_High_State' and len(payload)==1087 and payload[2] in (0,0xee):
+            kind = 'LCM_High_State'
+        else:
+            return None
+        offset, scale, fmt = 835, 1, '10H'
+    elif payload[:2] != b'\xfe\xef':
+        return None
+    elif source == bytes([192,168,123,10]) and port == 8007 and n in (807,820) and ip[30] == 255:
         offset, scale, fmt, kind = 715, 32, '10B', 'LowState'
     elif source == bytes([192,168,123,161]) and n == 1087 and ip[30] in (0x00,0xee):
         if port == 8082:
@@ -29,7 +45,7 @@ def observe(ip):
         offset, scale, fmt = 835, 1, '10H'
     else:
         return None
-    fields = struct.unpack_from('<4BiH4b'+fmt,ip,28+offset)
+    fields = struct.unpack_from('<4BiH4b'+fmt,payload,offset)
     major, minor, status, soc, current, cycles = fields[:6]
     cells = [v*scale for v in fields[10:]]
     if soc > 100:
@@ -54,14 +70,25 @@ class LivePack:
         if row is None:
             return
         kind = row['source']
-        if kind in ('HighState','AppState'):
+        if kind in ('HighState','AppState','LCM_Low_State','LCM_High_State'):
             # No board tick in HighState. Show only a separate, unverified
             # indication. Repeated payloads do not extend its lifetime.
             if not row.get('sum_mv'):
                 self.forwarded.pop(kind,None)
                 return
             history = self.forwarded.setdefault(kind,[])
+            # Exclude LCM sequence numbers. A republished frame can look new.
             payload = bytes(ip[28:])
+            if kind.startswith('LCM_'):
+                payload = payload[9+len(kind):]
+            if kind == 'LCM_Low_State' and history:
+                tick = struct.unpack_from('<I',payload,885)[0]
+                prev = struct.unpack_from('<I',history[-1][1],885)[0]
+                delta = (tick-prev) % (1<<32)
+                if delta == 0:
+                    return
+                if delta >= 1<<31:
+                    history.clear()
             if not any(prev==payload for _,prev,_ in history):
                 history.append((now,payload,row))
                 del history[:-3]
@@ -111,7 +138,7 @@ def listen(seconds=20,live=False):
                 print(json.dumps(pack.display(now)),flush=True)
                 next_output = now+.5
             try:
-                ip = rx.recv(1116)
+                ip = rx.recv(1152)
             except socket.timeout:
                 continue
             ipv4 += 1
