@@ -31,6 +31,8 @@ const BODY_HEIGHT: (f32, f32) = (-0.12, 0.04);
 /// Gaits: 1 trot, 2 fast trot, 3 stairs (high steps), 4 obstacle trot.
 const GAITS: [u8; 4] = [1, 2, 3, 4];
 const LOOP_HZ: u64 = 200;
+/// The control page, for a browser. Other clients get JSON from the same address.
+const PAGE: &str = include_str!("page.html");
 
 /// Trained range of the jump policy, m. Equal to JUMP_HEIGHT and JUMP_LENGTH in go1-policy.
 const JUMP_HEIGHT: (f32, f32) = (0.06, 0.20);
@@ -198,6 +200,7 @@ fn state_json(s: &Shared) -> Value {
         v["phase"] = json!(p.phase.name());
         v["standing"] = json!(connected && matches!(p.phase, Phase::Standing | Phase::Walking));
         v["core_fault"] = json!(p.core_fault);
+        v["fault"] = json!(go1_proto::core::fault_text(p.core_fault));
         v["battery"] = json!({ "percent": p.soc });
         v["pose"] = json!({ "roll_deg": r3(p.rpy[0].to_degrees()), "pitch_deg": r3(p.rpy[1].to_degrees()), "yaw_deg": r3(p.rpy[2].to_degrees()) });
         v["imu"] = json!({ "gyro": p.gyro.iter().map(|&x| r3(x)).collect::<Vec<_>>() });
@@ -289,123 +292,131 @@ fn main() {
     let gaits = if policy { json!(GAIT_NAMES) } else { json!(GAITS) };
     let limits = json!({ "backend": backend, "vx": max_vx, "vy": max_vy, "yaw": max_yaw, "duration": MAX_DURATION, "gait": gaits, "foot_raise": FOOT_RAISE, "body_height": BODY_HEIGHT, "jump_height": JUMP_HEIGHT, "jump_length": JUMP_LENGTH });
 
-    for mut req in server.incoming_requests() {
-        if !token.is_empty() {
-            let ok = req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {token}"));
-            if !ok {
-                respond(req, 401, json!({ "error": "missing or wrong bearer token" }));
-                continue;
+    // Four workers: a slow camera must not hold up a stop.
+    let work = || {
+        for mut req in server.incoming_requests() {
+            if !token.is_empty() {
+                let ok = req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {token}"));
+                if !ok {
+                    respond(req, 401, json!({ "error": "missing or wrong bearer token" }));
+                    continue;
+                }
             }
-        }
-        let url = req.url().to_string();
-        let post = *req.method() == tiny_http::Method::Post;
-        let mut raw = String::new();
-        let _ = req.as_reader().take(4096).read_to_string(&mut raw);
-        let body: Value = serde_json::from_str(&raw).unwrap_or(json!({}));
+            let url = req.url().split('?').next().unwrap_or("").to_string();
+            let post = *req.method() == tiny_http::Method::Post;
+            let mut raw = String::new();
+            let _ = req.as_reader().take(4096).read_to_string(&mut raw);
+            let body: Value = serde_json::from_str(&raw).unwrap_or(json!({}));
 
-        match (post, url.as_str()) {
-            (false, "/") => respond(req, 200, json!({
-                "endpoints": ["GET /state", "GET /camera/{name}.jpg", "POST /move", "POST /jump", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
-                "cameras": cameras.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), "limits": limits })),
-            (false, "/state") => {
-                let v = state_json(&shared.lock().unwrap());
-                respond(req, 200, v)
-            }
-            (false, u) if u.starts_with("/camera/") && u.ends_with(".jpg") => {
-                let name = &u[8..u.len() - 4];
-                if sim {
-                    match std::fs::read(&sim_image) {
-                        Ok(jpg) => {
-                            let h = tiny_http::Header::from_bytes("Content-Type", "image/jpeg").unwrap();
-                            let _ = req.respond(tiny_http::Response::from_data(jpg).with_header(h));
+            match (post, url.as_str()) {
+                (false, "/") if req.headers().iter().any(|h| h.field.equiv("Accept") && h.value.as_str().contains("text/html")) => {
+                    let h = tiny_http::Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap();
+                    let _ = req.respond(tiny_http::Response::from_string(PAGE).with_header(h));
+                }
+                (false, "/" | "/info") => respond(req, 200, json!({
+                    "endpoints": ["GET /", "GET /info", "GET /state", "GET /camera/{name}.jpg", "POST /move", "POST /jump", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
+                    "cameras": if sim_image.is_empty() { cameras.iter().map(|c| c.0.clone()).collect::<Vec<_>>() } else { vec!["sim".into()] }, "limits": limits })),
+                (false, "/state") => {
+                    let v = state_json(&shared.lock().unwrap());
+                    respond(req, 200, v)
+                }
+                (false, u) if u.starts_with("/camera/") && u.ends_with(".jpg") => {
+                    let name = &u[8..u.len() - 4];
+                    if sim {
+                        match std::fs::read(&sim_image) {
+                            Ok(jpg) => {
+                                let h = tiny_http::Header::from_bytes("Content-Type", "image/jpeg").unwrap();
+                                let _ = req.respond(tiny_http::Response::from_data(jpg).with_header(h));
+                            }
+                            Err(_) => respond(req, 502, json!({ "error": "set GO1_SIM_IMAGE to a JPEG file" })),
                         }
-                        Err(_) => respond(req, 502, json!({ "error": "set GO1_SIM_IMAGE to a JPEG file" })),
+                        continue;
                     }
-                    continue;
+                    match cameras.iter().find(|c| c.0 == name) {
+                        None => respond(req, 404, json!({ "error": "unknown camera" })),
+                        Some((_, cam_url)) => match http_get(cam_url) {
+                            Ok(jpg) => {
+                                let h = tiny_http::Header::from_bytes("Content-Type", "image/jpeg").unwrap();
+                                let _ = req.respond(tiny_http::Response::from_data(jpg).with_header(h));
+                            }
+                            Err(e) => respond(req, 502, json!({ "error": format!("camera not available: {e}") })),
+                        },
+                    }
                 }
-                match cameras.iter().find(|c| c.0 == name) {
-                    None => respond(req, 404, json!({ "error": "unknown camera" })),
-                    Some((_, cam_url)) => match http_get(cam_url) {
-                        Ok(jpg) => {
-                            let h = tiny_http::Header::from_bytes("Content-Type", "image/jpeg").unwrap();
-                            let _ = req.respond(tiny_http::Response::from_data(jpg).with_header(h));
-                        }
-                        Err(e) => respond(req, 502, json!({ "error": format!("camera not available: {e}") })),
-                    },
-                }
-            }
-            (true, "/stand") | (true, "/stop") => {
-                let mut s = shared.lock().unwrap();
-                // /stop never makes a lying robot stand up.
-                if url == "/stand" || matches!(s.goal, Goal::Move { .. }) {
-                    s.goal = Goal::Stand;
-                }
-                drop(s);
-                respond(req, 200, json!({ "ok": true }))
-            }
-            (true, "/lie_down") => {
-                shared.lock().unwrap().goal = Goal::LieDown { since: Instant::now() };
-                respond(req, 200, json!({ "ok": true }))
-            }
-            (true, "/passive") => {
-                shared.lock().unwrap().goal = Goal::Passive;
-                respond(req, 200, json!({ "ok": true }))
-            }
-            (true, "/jump") => {
-                let (h, l) = match (num(&body, "height", 0.1), num(&body, "length", 0.0)) {
-                    (Ok(h), Ok(l)) => (h, l),
-                    (Err(e), _) | (_, Err(e)) => { respond(req, 400, json!({ "error": e })); continue; }
-                };
-                if !policy { respond(req, 400, json!({ "error": "jump needs GO1_BACKEND=policy" })); continue; }
-                if !(JUMP_HEIGHT.0..=JUMP_HEIGHT.1).contains(&h) || !(JUMP_LENGTH.0..=JUMP_LENGTH.1).contains(&l) {
-                    respond(req, 400, json!({ "error": "over limit", "limits": limits }));
-                    continue;
-                }
-                let mut s = shared.lock().unwrap();
-                let ready = matches!(s.goal, Goal::Stand) && s.policy.is_some_and(|p| p.phase == Phase::Standing);
-                if ready { s.goal = Goal::Jump { height: h, length: l, until: Instant::now() + Duration::from_millis(200) }; }
-                drop(s);
-                if ready { respond(req, 202, json!({ "ok": true, "height": h, "length": l })) }
-                else { respond(req, 409, json!({ "error": "the robot must stand still; POST /stand and wait until state.phase is standing" })) }
-            }
-            (true, "/move") => {
-                let parsed = (|| -> Result<(f32, f32, f32, f32, f32, f32, f32), String> {
-                    // Policy backend: gait by name, stored as its index. Sport backend: Unitree gait number.
-                    let gait = if policy {
-                        match body.get("gait") {
-                            None => 0.0,
-                            Some(g) => g.as_str().and_then(|n| GAIT_NAMES.iter().position(|x| *x == n)).ok_or("gait must be trot, pronk, pace or bound")? as f32,
-                        }
-                    } else { num(&body, "gait", 1.0)? };
-                    Ok((num(&body, "vx", 0.0)?, num(&body, "vy", 0.0)?, num(&body, "yaw", 0.0)?, num(&body, "duration", 1.0)?,
-                        gait, num(&body, "foot_raise", 0.0)?, num(&body, "body_height", 0.0)?))
-                })();
-                let (vx, vy, yaw, d, gait, foot, height) = match parsed {
-                    Ok(p) => p,
-                    Err(e) => { respond(req, 400, json!({ "error": e })); continue; }
-                };
-                let gait_ok = gait.fract() == 0.0 && if policy { (gait as usize) < GAIT_NAMES.len() } else { GAITS.contains(&(gait as u8)) };
-                let in_range = |v: f32, r: (f32, f32)| v >= r.0 && v <= r.1;
-                if vx.abs() > max_vx || vy.abs() > max_vy || yaw.abs() > max_yaw || !(d > 0.0 && d <= MAX_DURATION)
-                    || !gait_ok || !in_range(foot, FOOT_RAISE) || !in_range(height, BODY_HEIGHT) {
-                    respond(req, 400, json!({ "error": "over limit", "limits": limits }));
-                    continue;
-                }
-                let mut s = shared.lock().unwrap();
-                let ready = s.policy.map_or(true, |p| matches!(p.phase, Phase::Standing | Phase::Walking));
-                if !matches!(s.goal, Goal::Stand | Goal::Move { .. }) || !ready {
+                (true, "/stand") | (true, "/stop") => {
+                    let mut s = shared.lock().unwrap();
+                    // /stop never makes a lying robot stand up.
+                    if url == "/stand" || matches!(s.goal, Goal::Move { .. }) {
+                        s.goal = Goal::Stand;
+                    }
                     drop(s);
-                    respond(req, 409, json!({ "error": "robot is not standing yet; POST /stand and wait until state.standing is true" }));
-                    continue;
+                    respond(req, 200, json!({ "ok": true }))
                 }
-                s.goal = Goal::Move {
-                    cmd: HighCmd { mode: Mode::VelWalk, gait: gait as u8, vx, vy, yaw_speed: yaw, foot_raise: foot, body_height: height },
-                    until: Instant::now() + Duration::from_secs_f32(d),
-                };
-                drop(s);
-                respond(req, 202, json!({ "ok": true, "moving_for_s": d }))
+                (true, "/lie_down") => {
+                    shared.lock().unwrap().goal = Goal::LieDown { since: Instant::now() };
+                    respond(req, 200, json!({ "ok": true }))
+                }
+                (true, "/passive") => {
+                    shared.lock().unwrap().goal = Goal::Passive;
+                    respond(req, 200, json!({ "ok": true }))
+                }
+                (true, "/jump") => {
+                    let (h, l) = match (num(&body, "height", 0.1), num(&body, "length", 0.0)) {
+                        (Ok(h), Ok(l)) => (h, l),
+                        (Err(e), _) | (_, Err(e)) => { respond(req, 400, json!({ "error": e })); continue; }
+                    };
+                    if !policy { respond(req, 400, json!({ "error": "jump needs GO1_BACKEND=policy" })); continue; }
+                    if !(JUMP_HEIGHT.0..=JUMP_HEIGHT.1).contains(&h) || !(JUMP_LENGTH.0..=JUMP_LENGTH.1).contains(&l) {
+                        respond(req, 400, json!({ "error": "over limit", "limits": limits }));
+                        continue;
+                    }
+                    let mut s = shared.lock().unwrap();
+                    let ready = matches!(s.goal, Goal::Stand) && s.policy.is_some_and(|p| p.phase == Phase::Standing);
+                    if ready { s.goal = Goal::Jump { height: h, length: l, until: Instant::now() + Duration::from_millis(200) }; }
+                    drop(s);
+                    if ready { respond(req, 202, json!({ "ok": true, "height": h, "length": l })) }
+                    else { respond(req, 409, json!({ "error": "the robot must stand still; POST /stand and wait until state.phase is standing" })) }
+                }
+                (true, "/move") => {
+                    let parsed = (|| -> Result<(f32, f32, f32, f32, f32, f32, f32), String> {
+                        // Policy backend: gait by name, stored as its index. Sport backend: Unitree gait number.
+                        let gait = if policy {
+                            match body.get("gait") {
+                                None => 0.0,
+                                Some(g) => g.as_str().and_then(|n| GAIT_NAMES.iter().position(|x| *x == n)).ok_or("gait must be trot, pronk, pace or bound")? as f32,
+                            }
+                        } else { num(&body, "gait", 1.0)? };
+                        Ok((num(&body, "vx", 0.0)?, num(&body, "vy", 0.0)?, num(&body, "yaw", 0.0)?, num(&body, "duration", 1.0)?,
+                            gait, num(&body, "foot_raise", 0.0)?, num(&body, "body_height", 0.0)?))
+                    })();
+                    let (vx, vy, yaw, d, gait, foot, height) = match parsed {
+                        Ok(p) => p,
+                        Err(e) => { respond(req, 400, json!({ "error": e })); continue; }
+                    };
+                    let gait_ok = gait.fract() == 0.0 && if policy { (gait as usize) < GAIT_NAMES.len() } else { GAITS.contains(&(gait as u8)) };
+                    let in_range = |v: f32, r: (f32, f32)| v >= r.0 && v <= r.1;
+                    if vx.abs() > max_vx || vy.abs() > max_vy || yaw.abs() > max_yaw || !(d > 0.0 && d <= MAX_DURATION)
+                        || !gait_ok || !in_range(foot, FOOT_RAISE) || !in_range(height, BODY_HEIGHT) {
+                        respond(req, 400, json!({ "error": "over limit", "limits": limits }));
+                        continue;
+                    }
+                    let mut s = shared.lock().unwrap();
+                    let ready = s.policy.map_or(true, |p| matches!(p.phase, Phase::Standing | Phase::Walking));
+                    if !matches!(s.goal, Goal::Stand | Goal::Move { .. }) || !ready {
+                        drop(s);
+                        respond(req, 409, json!({ "error": "robot is not standing yet; POST /stand and wait until state.standing is true" }));
+                        continue;
+                    }
+                    s.goal = Goal::Move {
+                        cmd: HighCmd { mode: Mode::VelWalk, gait: gait as u8, vx, vy, yaw_speed: yaw, foot_raise: foot, body_height: height },
+                        until: Instant::now() + Duration::from_secs_f32(d),
+                    };
+                    drop(s);
+                    respond(req, 202, json!({ "ok": true, "moving_for_s": d }))
+                }
+                _ => respond(req, 404, json!({ "error": "not found" })),
             }
-            _ => respond(req, 404, json!({ "error": "not found" })),
         }
-    }
+    };
+    std::thread::scope(|t| { for _ in 0..4 { t.spawn(work); } });
 }

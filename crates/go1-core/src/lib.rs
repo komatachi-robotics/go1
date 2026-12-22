@@ -332,4 +332,14 @@ mod tests {
         s.step(None, Some((&t, 0)));
         assert_eq!(s.fault(), Fault::StateLost);
     }
+
+    #[test]
+    fn fault_texts_match_the_faults() {
+        use go1_proto::core::fault_text;
+        assert_eq!(fault_text(Fault::None as u8), None);
+        assert!(fault_text(Fault::Tilt as u8).unwrap().contains("tilted"));
+        assert!(fault_text(Fault::Disarmed as u8).unwrap().contains("switched off"));
+        assert!(fault_text(Fault::Remote as u8).unwrap().contains("remote"));
+        assert_eq!(fault_text(Fault::Remote as u8 + 1), Some("Unknown fault"));
+    }
 }

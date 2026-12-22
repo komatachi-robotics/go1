@@ -135,6 +135,8 @@ fn update_state(sock: &UdpSocket, last: &mut Option<CoreState>, at: &mut Instant
     for _ in 0..32 {
         match sock.recv(&mut packet) {
             Ok(n) => {
+                // The last good state stays, with the new fault, so the control page can show the reason.
+                if let (Some(l), Some(s)) = (last.as_mut(), CoreState::decode(&packet[..n])) { l.fault = s.fault; }
                 *last = Some(checked_state(&packet[..n], last.as_ref())?);
                 *at = Instant::now();
             }

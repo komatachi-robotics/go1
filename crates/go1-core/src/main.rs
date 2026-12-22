@@ -7,7 +7,8 @@
 //! Unitree's Legged_sport must be stopped first: two controllers on one set of motors fight.
 //!
 //! Environment: GO1_MCU (192.168.123.10:8007), GO1_CORE_LISTEN (0.0.0.0:8010), GO1_CORE_HZ (500),
-//!              GO1_CORE_RT (1: FIFO priority 80 + memory lock), GO1_CORE_CPU (pin to this CPU).
+//!              GO1_CORE_RT (1: FIFO priority 80 + memory lock), GO1_CORE_CPU (pin to this CPU),
+//!              GO1_CORE_ARM_S (5: stop if no target arrives this long after the core is ready).
 
 mod battery;
 mod permit;
@@ -66,6 +67,8 @@ fn main() {
     mcu.set_nonblocking(true).unwrap();
     let api = UdpSocket::bind(listen).expect("bind listen");
     api.set_nonblocking(true).unwrap();
+
+    let arm = Duration::from_secs(env("GO1_CORE_ARM_S", "5").parse().expect("GO1_CORE_ARM_S"));
 
     let mut battery = battery::Monitor::configured();
     permit::start();
@@ -156,7 +159,7 @@ fn main() {
             armed_since.get_or_insert(now);
         }
         if armed_since.is_some() && !permit::open() { safety.trip(Fault::Disarmed); }
-        if targets.is_none() && armed_since.is_some_and(|t| now.duration_since(t) > Duration::from_secs(5)) {
+        if targets.is_none() && armed_since.is_some_and(|t| now.duration_since(t) > arm) {
             safety.trip(Fault::Disarmed);
         }
         for _ in 0..32 {

@@ -138,6 +138,15 @@ impl CoreState {
     }
 }
 
+/// Why go1-core stopped, in words. None: no fault. The order is that of go1-core's `Fault`.
+pub fn fault_text(code: u8) -> Option<&'static str> {
+    const TEXT: [&str; 14] = ["The body tilted too far", "A motor is too hot", "A joint moved too fast", "Bad joint target",
+        "The motor board stopped answering", "Bad data from the motor board", "The walking program stopped sending",
+        "Two programs sent commands", "Old command repeated", "Motion is switched off", "The control loop was too slow",
+        "The robot did not lie flat at the start", "The battery is too low or unreadable", "Stopped by the remote"];
+    match code { 0 => None, n => Some(TEXT.get(n as usize - 1).copied().unwrap_or("Unknown fault")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
