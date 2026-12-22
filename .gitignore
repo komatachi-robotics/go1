@@ -1,4 +1,4 @@
-target/
+target
 *.jpg
 api_token
 __pycache__/

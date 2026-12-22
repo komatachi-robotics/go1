@@ -9,7 +9,7 @@ make setup
 make train MINUTES=25 RUN=~/go1/runs/walk        # about 0.8 GB of memory, low priority
 python sim/score.py ~/go1/runs/walk/last.pt      # scoreboard, set MENAGERIE first
 python sim/export_walk.py ~/go1/runs/walk/last.pt models/walk.bin
-GO1_POLICY=$PWD/models/walk.bin bash sim/sim_test.sh "vx=0.5 secs=4"
+bash sim/sim_test.sh "vx=0.5 secs=4"
 ```
 
 - `sim/fast` steps many robots in MuJoCo from Rust. With 6 threads it does about 66,000 policy

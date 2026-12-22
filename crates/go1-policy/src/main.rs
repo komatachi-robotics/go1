@@ -6,7 +6,7 @@
 //!
 //! Sequence: stand up from the measured pose (3 s), hold (1 s), policy (secs), blend to static stance and hold (1 s),
 //! back to the start pose (3 s). Any fault, stale state or tilt over 0.8 rad stops sending, and go1-core brakes.
-//! Env: GO1_CORE (default 192.168.123.161:8010), GO1_POLICY (default models/wtw.bin),
+//! Env: GO1_CORE (default 192.168.123.161:8010), GO1_POLICY (default models/walk.bin),
 //!      GO1_HEADING_HOLD (default 1: hold the commanded heading with the IMU; 0 = off),
 //!      GO1_POLICY_LISTEN (serve; default 127.0.0.1:8011).
 
@@ -24,7 +24,7 @@ const BLEND: f32 = 0.4;
 const MAX_SECS: f32 = 20.0;
 
 fn controller() -> Policy {
-    let path = std::env::var("GO1_POLICY").unwrap_or_else(|_| "models/wtw.bin".into());
+    let path = std::env::var("GO1_POLICY").unwrap_or_else(|_| "models/walk.bin".into());
     use std::io::Read;
     let file = std::fs::File::open(&path).unwrap_or_else(|e| fail(&format!("cannot open {path}: {e}")));
     let max = go1_policy::MAX_MODEL_BYTES as u64;
@@ -123,6 +123,7 @@ fn run(args: &[String]) {
     go1_proto::lockout::simulation(&[&core]);
     let mut ctl = controller();
     let (kp, kd) = ctl.gains();
+    if !ctl.supports(cmd.gait) { fail("this policy only trots; use GO1_POLICY=models/wtw.bin for other gaits"); }
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
     sock.connect(&core).expect("connect");
     sock.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
@@ -274,6 +275,8 @@ fn serve() {
                 break;
             }
             cmd = c;
+            // A gait this policy does not have: slow down and stand. A latched stop would drop the robot.
+            if !Gait::parse(GAIT_NAMES[c.gait as usize % 4]).is_some_and(|g| ctl.supports(g)) && c.action == Action::Walk { cmd.action = Action::Stand; }
             cmd_at = Some(Instant::now());
             client = Some(from);
         }

@@ -459,6 +459,8 @@ impl Policy {
     pub fn try_step(&mut self, s: &Sensors) -> Option<[f32; 12]> {
         match self { Policy::Wtw(p) => p.try_step(s), Policy::Walk(p, c) => p.try_step(s, c) }
     }
+    /// Our own policy only trots.
+    pub fn supports(&self, g: Gait) -> bool { matches!(self, Policy::Wtw(_)) || g == Gait::Trot }
     /// Joint stiffness and damping the policy was trained with.
     pub fn gains(&self) -> (f32, f32) {
         match self { Policy::Wtw(_) => (KP, KD), Policy::Walk(..) => (walk::KP, walk::KD) }
