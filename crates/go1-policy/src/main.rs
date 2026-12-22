@@ -11,7 +11,7 @@
 //!      GO1_POLICY_LISTEN (serve; default 127.0.0.1:8011).
 
 use go1_policy::{gravity, load, yaw, MAX_YAW, Command, Controller, Gait, HeadingHold, Sensors, DEFAULT_Q, DT, KD, KP};
-use go1_proto::core::{CoreState, JointTarget, Targets, STOP_MAGIC, SUBSCRIBE_MAGIC};
+use go1_proto::core::{charge_permits_motion, CoreMode, CoreState, JointTarget, Targets, STOP_MAGIC, SUBSCRIBE_MAGIC};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
@@ -84,7 +84,10 @@ fn checked_state(packet: &[u8], prev: Option<&CoreState>) -> Result<CoreState, &
         return Err("repeated or reversed core tick");
     }
     let norm = st.quat.iter().map(|q| q*q).sum::<f32>();
-    if !(1..=100).contains(&st.soc) || !(0.95..=1.05).contains(&norm)
+    if !charge_permits_motion(st.soc, st.mode == CoreMode::Active as u8) {
+        return Err("battery unavailable or below reserve");
+    }
+    if !(0.95..=1.05).contains(&norm)
         || !st.gyro.iter().chain(&st.accel).chain(&st.q).chain(&st.dq).chain(&st.tau).all(|v| v.is_finite())
         || st.q.iter().all(|q| *q == 0.0) {
         return Err("invalid core measurements");

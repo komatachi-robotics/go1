@@ -40,6 +40,7 @@ class FaultTests(unittest.TestCase):
         self.frame = bytearray(820)
         self.frame[:3] = b"\xfe\xef\xff"
         self.frame[718] = 90
+        self.frame[729:735] = bytes([128]*6)
         struct.pack_into("<f", self.frame, 22, 1)
         for i in range(12):
             struct.pack_into("<f", self.frame, 76+32*i, (0, 1.15, -2.72)[i%3])
@@ -129,6 +130,29 @@ class FaultTests(unittest.TestCase):
         self.pump(.20)
         self.assertEqual(json.loads(self.bms.recv(1024))["status"], "unknown")
 
+    def test_reserve_cannot_arm(self):
+        self.frame[718] = 29
+        self.proc.stdin.write(self.challenge)
+        self.proc.stdin.flush()
+        self.send(b"G1SB")
+        self.assertEqual(self.pump(.32), [(0, 0, 0)]*12)
+        self.send(target(1))
+        self.latched(13)
+
+    def test_active_low_battery_latches(self):
+        self.start_active()
+        self.frame[718] = 25
+        self.pump(.02)
+        self.frame[718] = 90
+        self.latched(13)
+
+    def test_duplicate_with_invalid_cells_latches(self):
+        self.start_active()
+        self.frame[729] = 0
+        self.pump(.02,frozen=True)
+        self.frame[729] = 128
+        self.latched(13)
+
     def test_cold_start(self):
         self.send(b"G1SB")
         self.pump(.32)
@@ -151,6 +175,12 @@ class FaultTests(unittest.TestCase):
     def test_stop(self):
         self.start_active()
         self.proc.stdin.write(b"STOP\n")
+        self.proc.stdin.flush()
+        self.latched(10)
+
+    def test_partial_stop(self):
+        self.start_active()
+        self.proc.stdin.write(b"S")
         self.proc.stdin.flush()
         self.latched(10)
 
@@ -293,6 +323,14 @@ class PolicyTests(unittest.TestCase):
         self.pump(.08)
         self.assertEqual(self.phase, 5)
         self.assertEqual(self.targets, count)
+
+    def test_policy_rejects_low_charge_between_good_samples(self):
+        state = bytearray(208)
+        struct.pack_into("<4sIBBBxf", state, 0, b"G1LS", self.tick+1, 1, 0, 25, 1.)
+        struct.pack_into("<f", state, 52+8, -2.72)
+        self.core.sendto(state, self.policy)
+        self.tick += 1
+        self.stopped()
 
     def test_fault_between_good_samples(self):
         state = bytearray(208)

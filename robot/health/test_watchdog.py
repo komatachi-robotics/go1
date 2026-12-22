@@ -36,6 +36,10 @@ class PowerWatch(unittest.TestCase):
             self.assertEqual(read(131,101),('normal',101))
             self.assertEqual(rail(135),'stale')
             self.assertEqual(read(140,101,True),('normal/blocked',101))
+            inconsistent = json.loads(out.read_text())
+            inconsistent['block_updates'] = False
+            out.write_text(json.dumps(inconsistent))
+            self.assertEqual(rail(140),'normal/blocked')
             snapshot.unlink()
             self.assertTrue(observe(root,root,141,101)[0]['block_updates'])
 

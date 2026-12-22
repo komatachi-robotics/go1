@@ -4,6 +4,22 @@
 builds from this checkout. It cannot inhibit a separate controller, an old
 binary, another client, a forwarded localhost port or the robot at boot.
 
+## Simulation safeguards
+
+Both Rust layers require at least 30% reported charge before starting
+and stop at 25% or below while active. These are simulation settings
+based on the maintenance thresholds. The core also requires six
+plausible cell readings and checks repeated board ticks for faults.
+Fault 13 latches on a reserve violation at activation or a low or
+incomplete pack during motion. The existing invalid-state check handles
+zero and out-of-range charge. A stale, faulted or incomplete reading
+sets the core protocol SOC byte to zero, which the policy rejects.
+Passive diagnostics can still report low pack readings.
+
+After the simulation challenge, any supervisor byte or closed input
+revokes permission. The software stop tests exercise loopback only.
+They cannot validate the independent emergency stop or motor isolation.
+
 ## Evidence and uncertainty
 
 After a reboot, the first responses were uninitialized. Around 52 seconds

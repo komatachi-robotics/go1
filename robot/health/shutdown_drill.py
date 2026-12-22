@@ -13,14 +13,20 @@ NANOS = ('nano13','nano14','nano15')
 ALL = NANOS + ('pi',)
 
 
+def valid_time(value):
+    return type(value) in (int,float) and 0 <= value < float('inf')
+
+
 def permitted(rows, now, supported, inhibited):
+    if not valid_time(now) or not isinstance(rows,(list,tuple)):
+        return False
     if supported is not True or inhibited is not True or len(rows) < 3:
         return False
     recent = rows[-3:]
     if any(not isinstance(row,dict) or
            type(row.get('battery_pct')) is not int or
-           type(row.get('bms_received_s')) not in (int,float) or
-           type(row.get('uptime_s')) not in (int,float) for row in recent):
+           not valid_time(row.get('bms_received_s')) or
+           not valid_time(row.get('uptime_s')) for row in recent):
         return False
     if advisory(recent) != 'low':
         return False
@@ -37,11 +43,16 @@ def coordinate(call, ready):
     # A missing acknowledgement never counts as a successful exit.
     events = []
     for phase, nodes in (('prepare',ALL), ('exit',NANOS), ('exit',('pi',))):
-        if not ready():
+        try:
+            allowed = ready()
+        except Exception:
+            return events, 'blocked'
+        if allowed is not True:
             return events, 'blocked'
         with ThreadPoolExecutor(max_workers=len(nodes)) as pool:
             jobs = [pool.submit(call,name,phase) for name in nodes]
-            ok = [job.result() == (name,phase) for job,name in zip(jobs,nodes)]
+            ok = [job.exception() is None and job.result() == (name,phase)
+                  for job,name in zip(jobs,nodes)]
         events.extend((name,phase) for name,accepted in zip(nodes,ok) if accepted)
         if not all(ok):
             return events, 'incomplete'

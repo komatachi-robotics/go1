@@ -1,6 +1,6 @@
 //! One local permit per simulation process. No network arming path.
 //! The process id and time distinguish restarts, not an authentication secret.
-use std::io::{BufRead, Write};
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,11 +18,13 @@ pub fn start() {
         let challenge = format!("SIM-{}-{stamp}", std::process::id());
         println!("{challenge}");
         let _ = std::io::stdout().flush();
-        let mut lines = std::io::stdin().lock().lines();
-        if matches!(lines.next(), Some(Ok(s)) if s == challenge) {
+        let mut input = std::io::stdin().lock();
+        let expected = format!("{challenge}\n");
+        let mut reply = vec![0; expected.len()];
+        if input.read_exact(&mut reply).is_ok() && reply == expected.as_bytes() {
             STATUS.store(OPEN, Ordering::Release);
-            // STOP, any other line, EOF or read failure permanently revokes permission.
-            let _ = lines.next();
+            // Any byte, EOF or read failure revokes permission, even a partial STOP.
+            let _ = input.read_exact(&mut [0]);
         }
         STATUS.store(CLOSED, Ordering::Release);
     });

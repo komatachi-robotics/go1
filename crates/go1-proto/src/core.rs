@@ -3,6 +3,12 @@
 
 use crate::low::JOINTS;
 
+/// Simulation only. The core separately validates all six cell readings.
+pub fn charge_permits_motion(soc: u8, active: bool) -> bool {
+    let minimum = if active { 26 } else { 30 };
+    (minimum..=100).contains(&soc)
+}
+
 pub const CORE_PORT: u16 = 8010;
 pub const TARGET_MAGIC: [u8; 4] = *b"G1LC";
 pub const STOP_MAGIC: [u8; 4] = *b"G1ST";

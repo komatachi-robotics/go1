@@ -12,7 +12,7 @@
 mod battery;
 mod permit;
 
-use go1_core::{startup_pose, Fault, Safety, TARGET_TIMEOUT_MS};
+use go1_core::{battery_ready, startup_pose, Fault, Safety, TARGET_TIMEOUT_MS};
 use go1_proto::core::{CoreMode, CoreState, Targets, CORE_PORT, STOP_MAGIC, SUBSCRIBE_MAGIC};
 use go1_proto::low::{LowCmd, LowState};
 use std::net::{SocketAddr, UdpSocket};
@@ -129,6 +129,14 @@ fn main() {
             };
             // Even a repeated tick can carry a new fault. Never refresh freshness on duplicates.
             if let Some(fault) = safety.state_fault(&s) { safety.trip(fault); break; }
+            if targets.is_none() && !battery_ready(&s, false) {
+                steady_since = now;
+                if armed_since.is_some() { safety.trip(Fault::Battery); }
+            }
+            if targets.is_none() && !startup_pose(&s) {
+                steady_since = now;
+                if armed_since.is_some() { safety.trip(Fault::StartupPose); }
+            }
             if let Some(old) = &state {
                 let delta = s.tick.wrapping_sub(old.tick);
                 if delta == 0 { continue; } // duplicate cannot refresh the watchdog
@@ -136,16 +144,12 @@ fn main() {
             } else {
                 steady_since = now;
             }
-            if targets.is_none() && !startup_pose(&s) {
-                steady_since = now;
-                if armed_since.is_some() { safety.trip(Fault::StartupPose); }
-            }
             state = Some(s);
             last_state = now;
             rx += 1;
         }
         let fresh = state.as_ref().filter(|_| now.duration_since(last_state) <= state_timeout);
-        if permit::open() && fresh.is_some() && now.duration_since(steady_since) >= Duration::from_millis(250) {
+        if permit::open() && fresh.is_some_and(|s| battery_ready(s, false)) && now.duration_since(steady_since) >= Duration::from_millis(250) {
             armed_since.get_or_insert(now);
         }
         if armed_since.is_some() && !permit::open() { safety.trip(Fault::Disarmed); }
@@ -170,6 +174,10 @@ fn main() {
                 safety.trip(Fault::BadTarget);
                 break;
             };
+            if targets.is_none() && fresh.is_some_and(|s| !battery_ready(s, false)) {
+                safety.trip(Fault::Battery);
+                break;
+            }
             if fresh.is_some_and(|s| !startup_pose(s)) && targets.is_none() {
                 safety.trip(Fault::StartupPose);
                 break;
@@ -206,7 +214,9 @@ fn main() {
                 if safety.mode() == CoreMode::Active { safety.trip(Fault::Conflict); }
             } else {
                 let mut out = CoreState {
-                    tick: tick as u32, mode: safety.mode() as u8, fault: safety.fault() as u8, soc: s.battery.soc,
+                    tick: tick as u32, mode: safety.mode() as u8, fault: safety.fault() as u8,
+                    soc: fresh.filter(|s| safety.mode() != CoreMode::Fault && s.battery.pack_mv().is_some())
+                        .map_or(0, |s| s.battery.soc),
                     last_seq: targets.map_or(0, |t| t.seq), quat: s.quat, gyro: s.gyro, accel: s.accel,
                     q: [0.0; 12], dq: [0.0; 12], tau: [0.0; 12], feet: s.foot_force,
                 };

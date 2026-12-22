@@ -36,6 +36,12 @@ pub enum Fault {
     Disarmed = 10,
     LoopStall = 11,
     StartupPose = 12,
+    Battery = 13,
+}
+
+/// Simulation reserve matches the diagnostic thresholds. Never infer SOC from voltage.
+pub fn battery_ready(st: &LowState, active: bool) -> bool {
+    go1_proto::core::charge_permits_motion(st.battery.soc, active) && st.battery.pack_mv().is_some()
 }
 
 /// Envelope for the settled MuJoCo lying fixture only. This cannot establish
@@ -94,6 +100,9 @@ impl Safety {
             || st.motors.iter().all(|m| m.q == 0.0) {
             return Some(Fault::InvalidState);
         }
+        if self.mode == CoreMode::Active && !battery_ready(st, true) {
+            return Some(Fault::Battery);
+        }
         // Check both representations. Inverted quaternions can fool asin-based tilt checks.
         let up = 1.0 - 2.0 * (st.quat[1].powi(2) + st.quat[2].powi(2)) / norm;
         if up < self.limits.tilt_rad.cos() || st.rpy[0].abs() > self.limits.tilt_rad || st.rpy[1].abs() > self.limits.tilt_rad {
@@ -131,6 +140,7 @@ impl Safety {
             return self.trip(Fault::BadTarget);
         }
         if self.mode != CoreMode::Active {
+            if !battery_ready(st, false) { return self.trip(Fault::Battery); }
             // Start from where the joints are, so the first command asks for no jump.
             for (c, m) in self.cmd_q.iter_mut().zip(&st.motors) {
                 *c = m.q;
@@ -182,6 +192,7 @@ mod tests {
         b[2] = 0xFF;
         b[22..26].copy_from_slice(&1f32.to_le_bytes());
         b[718] = 90;
+        b[729..735].fill(128);
         for i in 0..JOINTS {
             let o = 75 + i * 32;
             b[o + 1..o + 5].copy_from_slice(&q[i % 3].to_le_bytes());
@@ -197,6 +208,29 @@ mod tests {
         t
     }
     const STAND: [f32; 3] = [0.0, 0.8, -1.6];
+
+    #[test]
+    fn reserve_and_low_charge_have_distinct_thresholds() {
+        let mut st = state(STAND);
+        let t = targets(STAND, 20.0);
+        let mut s = Safety::new(500.0);
+        st.battery.soc = 30;
+        s.step(Some(&st), Some((&t, 0)));
+        st.battery.soc = 26;
+        s.step(Some(&st), Some((&t, 0)));
+        assert_eq!(s.mode(), CoreMode::Active);
+        st.battery.soc = 25;
+        assert_eq!(s.step(Some(&st), Some((&t, 0))), brake());
+        assert_eq!(s.fault(), Fault::Battery);
+        for (soc, cell) in [(25, 4096), (29, 4096), (90, 0)] {
+            let mut s = Safety::new(500.0);
+            st.battery.soc = soc;
+            st.battery.cell_mv[0] = cell;
+            assert_eq!(s.step(Some(&st), None), LowCmd::default());
+            assert_eq!(s.step(Some(&st), Some((&t, 0))), brake());
+            assert_eq!(s.fault(), Fault::Battery);
+        }
+    }
 
     #[test]
     fn passive_until_a_target_comes() {

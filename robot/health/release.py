@@ -10,6 +10,7 @@ import time
 
 from install_file import install
 from power import maintenance
+from startup_audit import audit_startup
 
 BASE = 'go1/health-v1/'
 FRONT = 'go1/front-v1/'
@@ -74,6 +75,8 @@ def rail(now):
     try:
         path = Path(os.environ['XDG_RUNTIME_DIR'])/'komatachi-pack-watch.json'
         data = json.loads(path.read_text())
+        if type(data['sample_s']) not in (int,float) or data['sample_s'] < 0:
+            return 'unknown'
         if not 0 <= now-data['sample_s'] <= 3:
             return 'stale'
         if data['supply']=='undervoltage':
@@ -81,8 +84,10 @@ def rail(now):
         if data['supply']=='normal':
             if data['stable'] is not True:
                 return 'settling'
-            return 'normal' if data['block_updates'] is False else 'normal/blocked'
-    except (OSError,ValueError,TypeError,KeyError):
+            if data['block_updates'] is False and data['battery']=='ready':
+                return 'normal'
+            return 'normal/blocked'
+    except (OSError,ValueError,TypeError,KeyError,OverflowError):
         pass
     return 'unknown'
 
@@ -229,6 +234,11 @@ def remote(*args):
     try:
         fcntl.flock(fd,fcntl.LOCK_EX | fcntl.LOCK_NB)
         check_host(root,args[0])
-        print(json.dumps(run(root,*args)))
+        if args[0]=='pi':
+            audit_startup(root)
+        result = run(root,*args)
+        if args[0]=='pi':
+            result['startup'] = 'baseline matched'
+        print(json.dumps(result))
     finally:
         os.close(fd)

@@ -59,7 +59,7 @@ def sample(old, new):
         mem = {s.split(':')[0]: int(s.split()[1]) for s in f}
     disk = os.statvfs(str(HOME))
     temp = read_number(Path('/sys/class/thermal/thermal_zone0/temp'))
-    row.update(uptime_s=round(new[0],1), load1=os.getloadavg()[0],
+    row.update(load1=os.getloadavg()[0],
                available_MiB=mem['MemAvailable']//1024,
                swap_used_MiB=(mem['SwapTotal']-mem['SwapFree'])//1024,
                disk_free_MiB=disk.f_bavail*disk.f_frsize//1048576,
@@ -106,6 +106,7 @@ def main():
         elif feed is not None:
             state, soc, count, stamp = feed.read(time.monotonic())
             row.update(battery_pct=soc,bms_feed=state,bms_messages=count,bms_received_s=stamp)
+        row['uptime_s'] = time.monotonic()
         history.append(row)
         old = new
         recent = list(history)[-3:]

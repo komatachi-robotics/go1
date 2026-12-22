@@ -64,6 +64,21 @@ class Shutdown(unittest.TestCase):
                     dict(bms_received_s=11),dict(battery_pct=None),dict(uptime_s=30)):
             self.assertFalse(permitted(rows[:-1]+[dict(rows[-1],**bad)],22,True,True))
 
+    def test_invalid_evidence(self):
+        rows = [dict(battery_pct=21,bms_feed='independent',uptime_s=t,bms_received_s=t)
+                for t in (0,.25,.5)]
+        for now in (True,None,float('inf'),float('nan')):
+            self.assertFalse(permitted(rows,now,True,True))
+        rows[0]['bms_received_s'] = -1
+        self.assertFalse(permitted(rows,1,True,True))
+
+    def test_exceptions_and_non_boolean_interlock(self):
+        def fail(*args):
+            raise OSError('lost connection')
+        for gate in (fail,lambda:1):
+            self.assertEqual(coordinate(fail,gate),([], 'blocked'))
+        self.assertEqual(coordinate(fail,lambda:True),([], 'incomplete'))
+
     def test_lost_interlock_before_each_phase(self):
         for index in range(3):
             gate = iter([True]*index+[False])

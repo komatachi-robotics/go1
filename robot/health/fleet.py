@@ -20,7 +20,7 @@ def bundle(host):
         sources.update({n:(HERE.parent/'stereo'/Path(n).name).read_text() for n in release.CAMERA})
     # Send trusted sources over stdin. No archive unpacking or remote staging.
     body = (HERE/'release.py').read_text()
-    for module,func in [('power','maintenance'),('install_file','install')]:
+    for module,func in [('startup_audit','audit_startup'),('power','maintenance'),('install_file','install')]:
         code = (HERE/(module+'.py')).read_text().split("if __name__ ==")[0]
         body = body.replace('from '+module+' import '+func,code)
     return body,sources
@@ -52,6 +52,8 @@ def rollout(call, action, host=None):
         plans = dict(zip(HOSTS,pool.map(call,HOSTS)))
     for name,p in plans.items():
         state = ('battery '+p['gate']+' messages='+str(p['messages']) if name=='pi' else 'clock valid')
+        if p.get('startup'):
+            state += ' startup='+p['startup']
         if p.get('supply'):
             state += ' Pi_supply='+p['supply']
         if p.get('pct') is not None:

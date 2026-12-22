@@ -42,6 +42,14 @@ including uncommitted changes. It updates only health.py, power.py,
 status.py and the Nano sync.py and aligned.py adapters. The Pi cloud
 worker, unit configuration, vendor readers and boot settings stay in place.
 
+Each Pi fleet check also compares seven launch files in both Unitree
+autostart trees against the local post-incident baseline. Missing files,
+changes, known controller processes and matching local or connected UDP
+ports block the check. The audit reads files and the current process
+and socket tables without contacting a controller. The snapshot cannot
+rule out other launch paths, short-lived processes or physical motion.
+The startup baseline grants no permission to operate the robot.
+
 One low reading (25% or below) blocks new updates immediately. A
 missing, stale, duplicated or unverified reading also blocks updates.
 Three consecutive independent readings at 30% or higher are required
