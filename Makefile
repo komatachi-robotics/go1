@@ -35,6 +35,7 @@ bench: build
 	bash sim/sim_test.sh "vx=0 secs=4" "vx=0.5 secs=4"
 	bash sim/sim_test.sh "vx=1.0 secs=4" "vx=2.0 secs=4"
 	$(PY) -B sim/check_sim_battery.py
+	$(PY) -B sim/check_api.py
 
 # Many robots in parallel, for training on this computer.
 .PHONY: fast-sim train

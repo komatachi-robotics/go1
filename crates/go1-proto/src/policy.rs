@@ -16,6 +16,8 @@ pub enum Action {
     Stand = 1,
     Walk = 2,
     LieDown = 3,
+    /// One jump from standing: `height` = rise, `vx` = length, m. Send another action before the next jump.
+    Jump = 4,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -29,14 +31,15 @@ pub enum Phase {
     LyingDown = 4,
     /// Fault, stale state or tilt: stopped sending; go1-core brakes. Restart go1-core and the server to clear.
     Stopped = 5,
+    Jumping = 6,
 }
 
 impl Phase {
     pub fn from_u8(v: u8) -> Phase {
-        match v { 1 => Phase::StandingUp, 2 => Phase::Standing, 3 => Phase::Walking, 4 => Phase::LyingDown, 5 => Phase::Stopped, _ => Phase::Passive }
+        match v { 1 => Phase::StandingUp, 2 => Phase::Standing, 3 => Phase::Walking, 4 => Phase::LyingDown, 5 => Phase::Stopped, 6 => Phase::Jumping, _ => Phase::Passive }
     }
     pub fn name(self) -> &'static str {
-        ["passive", "standing_up", "standing", "walking", "lying_down", "stopped"][self as usize]
+        ["passive", "standing_up", "standing", "walking", "lying_down", "stopped", "jumping"][self as usize]
     }
 }
 
@@ -72,7 +75,7 @@ impl PolicyCmd {
     }
     pub fn decode(b: &[u8]) -> Option<PolicyCmd> {
         if b.len() != CMD_LEN || b[..4] != CMD_MAGIC { return None; }
-        let action = match b[8] { 0 => Action::Passive, 1 => Action::Stand, 2 => Action::Walk, 3 => Action::LieDown, _ => return None };
+        let action = match b[8] { 0 => Action::Passive, 1 => Action::Stand, 2 => Action::Walk, 3 => Action::LieDown, 4 => Action::Jump, _ => return None };
         let c = PolicyCmd {
             seq: u32::from_le_bytes(b[4..8].try_into().unwrap()), action, gait: b[9],
             vx: f(b, 12), vy: f(b, 16), yaw: f(b, 20), freq: f(b, 24), foot: f(b, 28), height: f(b, 32),
@@ -131,5 +134,8 @@ mod tests {
         assert_eq!(PolicyCmd::decode(&c.encode()[..35]), None);
         let s = PolicyStatus { seq: 9, phase: Phase::Walking, core_fault: 0, soc: 80, rpy: [0.1, -0.2, 1.0], gyro: [0.0, 0.5, 0.0], tick: 1234 };
         assert_eq!(PolicyStatus::decode(&s.encode()), Some(s));
+        let (c, s) = (PolicyCmd { action: Action::Jump, ..c }, PolicyStatus { phase: Phase::Jumping, ..s });
+        assert_eq!((PolicyCmd::decode(&c.encode()), PolicyStatus::decode(&s.encode())), (Some(c), Some(s)));
+        assert_eq!(s.phase.name(), "jumping");
     }
 }

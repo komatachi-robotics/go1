@@ -1,6 +1,6 @@
-"""Train the walking policy with PPO on this computer. Simulation only.
+"""Train the walking or jumping policy with PPO on this computer. Simulation only.
 
-  python sim/train_walk.py --out ~/go1/runs/walk --minutes 60 [--resume]
+  python sim/train_walk.py --out ~/go1/runs/walk --minutes 60 [--task jump] [--resume]
 
 Writes last.pt every 50 iterations and one line per 10 iterations to log.csv. It stops itself when it
 uses more memory than --max-gb.
@@ -64,6 +64,7 @@ class Agent(nn.Module):
 def main():
     a = argparse.ArgumentParser(description=__doc__)
     a.add_argument("--out", type=Path, required=True)
+    a.add_argument("--task", choices=("walk", "jump"), default="walk")
     a.add_argument("--minutes", type=float, default=60)
     a.add_argument("--robots", type=int, default=1024)
     a.add_argument("--threads", type=int, default=6)
@@ -76,7 +77,7 @@ def main():
     torch.manual_seed(a.seed)
     a.out.mkdir(parents=True, exist_ok=True)
     N, T, gamma, lam = a.robots, 24, .99, .95
-    env = Go1(N, a.threads, a.seed)
+    env = Go1(N, a.threads, a.seed, task=a.task)
     net = Agent(env.obs_n, env.priv_n, env.act_n)
     opt = torch.optim.Adam(net.parameters(), 1e-3)
     it, lr, level, best = 0, 1e-3, 0., 0.
@@ -150,7 +151,9 @@ def main():
         if it % 10 == 0:
             m = mean / ends
             fpm = falls / (ends * N * .02 / 60)
-            if m[0] > .75 and m[1] > .65 and m[2] > .8 and fpm < 1.5: level = min(1., level + .02)
+            # Robots that never leave the ground already get .88 for the feet of a jump: ask for more.
+            need = (.9, .5, .94) if a.task == "jump" else (.75, .65, .8)
+            if all(x > y for x, y in zip(m, need)) and fpm < 1.5: level = min(1., level + .02)
             elif fpm > 6 and level > 0: level = max(0., level - .02)
             env.set(.3 + .7 * level, .6 + 1.4 * level)
             log.write(f"{it},{(time.time()-start)/60:.2f},{10*N*T/(time.time()-tick):.0f},{level:.2f}," + ",".join(f"{x:.3f}" for x in m)

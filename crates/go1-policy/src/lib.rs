@@ -249,7 +249,7 @@ impl Gait {
 }
 
 /// What the operator asks for. Defaults equal the authors' remote with sticks centred.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Command {
     pub vx: f32,
     pub vy: f32,

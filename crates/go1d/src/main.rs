@@ -32,11 +32,16 @@ const BODY_HEIGHT: (f32, f32) = (-0.12, 0.04);
 const GAITS: [u8; 4] = [1, 2, 3, 4];
 const LOOP_HZ: u64 = 200;
 
+/// Trained range of the jump policy, m. Equal to JUMP_HEIGHT and JUMP_LENGTH in go1-policy.
+const JUMP_HEIGHT: (f32, f32) = (0.06, 0.20);
+const JUMP_LENGTH: (f32, f32) = (0.0, 0.60);
+
 #[derive(Clone, Copy, PartialEq)]
 enum Goal {
     Passive,                    // legacy sport backend transmits IDLE, not receive-only
     Stand,                      // stand up and hold
     Move { cmd: HighCmd, until: Instant },
+    Jump { height: f32, length: f32, until: Instant }, // policy backend: asked for until `until`, then stand
     LieDown { since: Instant }, // stand down, then motors off (damping)
 }
 
@@ -58,13 +63,14 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String) {
     loop {
         let cmd = {
             let mut s = shared.lock().unwrap();
-            if let Goal::Move { until, .. } = s.goal {
+            if let Goal::Move { until, .. } | Goal::Jump { until, .. } = s.goal {
                 if Instant::now() >= until { s.goal = Goal::Stand; }
             }
             seq += 1;
             match s.goal {
                 Goal::Passive => PolicyCmd { seq, action: Action::Passive, ..Default::default() },
                 Goal::Stand => PolicyCmd { seq, action: Action::Stand, ..Default::default() },
+                Goal::Jump { height, length, .. } => PolicyCmd { seq, action: Action::Jump, vx: length, height, ..Default::default() },
                 Goal::LieDown { .. } => PolicyCmd { seq, action: Action::LieDown, ..Default::default() },
                 Goal::Move { cmd, .. } => PolicyCmd {
                     seq, action: Action::Walk, gait: cmd.gait, vx: cmd.vx, vy: cmd.vy, yaw: cmd.yaw_speed,
@@ -110,7 +116,7 @@ fn control_loop(shared: Arc<Mutex<Shared>>, robot: String) {
                 // Zero-velocity walk mode: the robot stands still and is ready to walk.
                 Goal::Stand if s.state.as_ref().map_or(false, |st| st.mode == Mode::VelWalk as u8 || st.mode == Mode::StandUp as u8 || st.mode == Mode::ForceStand as u8) =>
                     HighCmd { mode: Mode::VelWalk, gait: 1, ..HighCmd::IDLE },
-                Goal::Stand => HighCmd { mode: Mode::StandUp, gait: 1, ..HighCmd::IDLE },
+                Goal::Stand | Goal::Jump { .. } => HighCmd { mode: Mode::StandUp, gait: 1, ..HighCmd::IDLE },
                 Goal::Move { cmd, .. } => cmd,
                 Goal::LieDown { since } if now.duration_since(since) < Duration::from_secs(3) =>
                     HighCmd { mode: Mode::StandDown, gait: 0, ..HighCmd::IDLE },
@@ -151,7 +157,7 @@ fn sim_loop(shared: Arc<Mutex<Shared>>) {
             }
             let (mode, vx, vy, yaw) = match s.goal {
                 Goal::Passive => (st.mode, 0.0, 0.0, 0.0),
-                Goal::Stand => (Mode::VelWalk as u8, 0.0, 0.0, 0.0),
+                Goal::Stand | Goal::Jump { .. } => (Mode::VelWalk as u8, 0.0, 0.0, 0.0),
                 Goal::Move { cmd, .. } => (Mode::VelWalk as u8, cmd.vx, cmd.vy, cmd.yaw_speed),
                 Goal::LieDown { since } if now.duration_since(since) < Duration::from_secs(3) => (Mode::StandDown as u8, 0.0, 0.0, 0.0),
                 Goal::LieDown { .. } => (Mode::Damping as u8, 0.0, 0.0, 0.0),
@@ -182,6 +188,7 @@ fn state_json(s: &Shared) -> Value {
         Goal::Passive => "passive",
         Goal::Stand => "stand",
         Goal::Move { .. } => "move",
+        Goal::Jump { .. } => "jump",
         Goal::LieDown { .. } => "lie_down",
     };
     let connected = s.last_rx.map_or(false, |t| t.elapsed() < Duration::from_secs(1));
@@ -261,11 +268,12 @@ fn main() {
     let sim_image = env("GO1_SIM_IMAGE", "");
     {
         let shared = shared.clone();
-        if sim {
+        if sim && !policy {
             eprintln!("go1d: SIMULATION, no robot is commanded");
             std::thread::spawn(move || sim_loop(shared));
         } else if policy {
             let addr = env("GO1_POLICY_ADDR", "127.0.0.1:8011");
+            go1_proto::lockout::simulation(&[&addr]);
             eprintln!("go1d: policy backend, go1-policy serve at {addr}");
             std::thread::spawn(move || policy_loop(shared, addr));
         } else {
@@ -279,7 +287,7 @@ fn main() {
     let cap_yaw = if policy { 1.0 } else { CAP_YAW };
     let (max_vx, max_vy, max_yaw) = (lim("GO1_MAX_VX", MAX_VX, CAP_VX), lim("GO1_MAX_VY", MAX_VY, CAP_VY), lim("GO1_MAX_YAW", MAX_YAW, cap_yaw).min(cap_yaw));
     let gaits = if policy { json!(GAIT_NAMES) } else { json!(GAITS) };
-    let limits = json!({ "backend": backend, "vx": max_vx, "vy": max_vy, "yaw": max_yaw, "duration": MAX_DURATION, "gait": gaits, "foot_raise": FOOT_RAISE, "body_height": BODY_HEIGHT });
+    let limits = json!({ "backend": backend, "vx": max_vx, "vy": max_vy, "yaw": max_yaw, "duration": MAX_DURATION, "gait": gaits, "foot_raise": FOOT_RAISE, "body_height": BODY_HEIGHT, "jump_height": JUMP_HEIGHT, "jump_length": JUMP_LENGTH });
 
     for mut req in server.incoming_requests() {
         if !token.is_empty() {
@@ -297,7 +305,7 @@ fn main() {
 
         match (post, url.as_str()) {
             (false, "/") => respond(req, 200, json!({
-                "endpoints": ["GET /state", "GET /camera/{name}.jpg", "POST /move", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
+                "endpoints": ["GET /state", "GET /camera/{name}.jpg", "POST /move", "POST /jump", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
                 "cameras": cameras.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), "limits": limits })),
             (false, "/state") => {
                 let v = state_json(&shared.lock().unwrap());
@@ -342,6 +350,23 @@ fn main() {
             (true, "/passive") => {
                 shared.lock().unwrap().goal = Goal::Passive;
                 respond(req, 200, json!({ "ok": true }))
+            }
+            (true, "/jump") => {
+                let (h, l) = match (num(&body, "height", 0.1), num(&body, "length", 0.0)) {
+                    (Ok(h), Ok(l)) => (h, l),
+                    (Err(e), _) | (_, Err(e)) => { respond(req, 400, json!({ "error": e })); continue; }
+                };
+                if !policy { respond(req, 400, json!({ "error": "jump needs GO1_BACKEND=policy" })); continue; }
+                if !(JUMP_HEIGHT.0..=JUMP_HEIGHT.1).contains(&h) || !(JUMP_LENGTH.0..=JUMP_LENGTH.1).contains(&l) {
+                    respond(req, 400, json!({ "error": "over limit", "limits": limits }));
+                    continue;
+                }
+                let mut s = shared.lock().unwrap();
+                let ready = matches!(s.goal, Goal::Stand) && s.policy.is_some_and(|p| p.phase == Phase::Standing);
+                if ready { s.goal = Goal::Jump { height: h, length: l, until: Instant::now() + Duration::from_millis(200) }; }
+                drop(s);
+                if ready { respond(req, 202, json!({ "ok": true, "height": h, "length": l })) }
+                else { respond(req, 409, json!({ "error": "the robot must stand still; POST /stand and wait until state.phase is standing" })) }
             }
             (true, "/move") => {
                 let parsed = (|| -> Result<(f32, f32, f32, f32, f32, f32, f32), String> {

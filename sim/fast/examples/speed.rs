@@ -4,7 +4,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let get = |i: usize, d: usize| a.get(i).map_or(d, |s| s.parse().unwrap());
     let (n, th, secs) = (get(2, 256), get(3, 8), get(4, 4));
-    let cfg = Config { random: 1., speed: 1.5, fixed: 0, cmd: [0.; CMD] };
+    let cfg = Config { random: 1., speed: 1.5, fixed: 0, cmd: [0.; CMD], task: 0 };
     let s = open(&a[1], n, th, 1, cfg).unwrap();
     let (mut obs, mut pv, mut last) = (vec![0f32; n * OBS], vec![0f32; n * PRIV], vec![0f32; n * PRIV]);
     let (mut rew, mut done, mut terms, act) = (vec![0f32; n], vec![0u8; n], vec![0f32; n * TERMS], vec![0f32; n * ACT]);

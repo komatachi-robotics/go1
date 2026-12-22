@@ -14,8 +14,9 @@ pub const CMD: usize = 6;
 pub const FRAME: usize = 3 + 3 + CMD + 12 + 12 + 12 + 2;
 pub const HIST: usize = 5;
 pub const OBS: usize = FRAME * HIST;
-/// What only the simulator knows, for the critic: clean velocity, height, contacts, robot parameters.
-pub const PRIV: usize = 3 + 1 + 4 + 5 + 4;
+/// What only the simulator knows, for the critic: clean velocity, height, contacts, robot parameters,
+/// and the position and heading error of a jump.
+pub const PRIV: usize = 3 + 1 + 4 + 5 + 4 + 3;
 /// Reward terms reported for the log.
 pub const TERMS: usize = 6;
 pub const DEFAULT_Q: [f64; 12] = [-0.1, 0.8, -1.5, 0.1, 0.8, -1.5, -0.1, 1.0, -1.5, 0.1, 1.0, -1.5];
@@ -36,6 +37,25 @@ const STAND_Z: f64 = 0.28;
 const GAIT_HZ: f64 = 2.5;
 const SWING: f64 = 0.08;
 const EPISODE: u32 = 1000;
+/// Jump: crouch, push, flight, landing. The policy sees one turn of its clock in this time, s.
+pub const JUMP_TIME: f64 = 1.2;
+const CROUCH_TIME: f64 = 0.3;
+const CROUCH_Z: f64 = 0.19;
+const TAKEOFF_Z: f64 = 0.30;
+const G: f64 = 9.81;
+
+/// Body path of a jump of height `h` and length `d`: (height, forward, in flight) at time `s`.
+fn jump_path(s: f64, h: f64, d: f64) -> (f64, f64, bool) {
+    let up = (2. * G * h).sqrt();
+    let (push, air) = (2. * (TAKEOFF_Z - CROUCH_Z) / up, 2. * up / G);
+    let v = d / (push + air);
+    let (a, b, c) = (CROUCH_TIME, CROUCH_TIME + push, CROUCH_TIME + push + air);
+    if s <= 0. { (STAND_Z, 0., false) }
+    else if s < a { (STAND_Z - (STAND_Z - CROUCH_Z) * (1. - (s / a * std::f64::consts::PI).cos()) / 2., 0., false) }
+    else if s < b { let k = s - a; (CROUCH_Z + up / push * k * k / 2., v / push * k * k / 2., false) }
+    else if s < c { let k = s - b; (TAKEOFF_Z + up * k - G * k * k / 2., v * push / 2. + v * k, true) }
+    else { let k = ((s - c) / push).min(1.); (STAND_Z, v * push / 2. + v * air + v * push * (k - k * k / 2.), false) }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -72,6 +92,8 @@ struct Env {
     cmd: [f64; CMD], act: [f64; ACT], prev: [f64; ACT], prev2: [f64; ACT], dq: [f64; 12],
     target: [f64; 12], goal: [f64; 12], hist: [f32; OBS], phase: f64, t: u32, resample: u32, push: u32,
     strength: f64, kp: f64, kd: f64, delay: usize, mu: f64, mass: f64, feet: [[f64; 3]; 4],
+    /// Jump task: seconds since the jump began (negative: waiting), and where it began (x, y, heading).
+    jump: bool, clock: f64, from: [f64; 3],
 }
 #[derive(Clone, Copy)]
 struct Base { mass: f64 }
@@ -86,10 +108,10 @@ fn rotate_inv(q: &[f64], v: [f64; 3]) -> [f64; 3] {
 }
 fn sq(x: f64) -> f64 { x * x }
 
-/// Settings from the trainer. `random` scales every disturbance: 0 none, 1 full.
+/// Settings from the trainer. `task`: 0 walk, 1 jump (command 0 = length, command 3 = height, m). `random` scales every disturbance: 0 none, 1 full.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Config { pub random: f64, pub speed: f64, pub fixed: c_int, pub cmd: [f64; CMD] }
+pub struct Config { pub random: f64, pub speed: f64, pub fixed: c_int, pub cmd: [f64; CMD], pub task: c_int }
 
 impl Env {
     unsafe fn new(master: *const c_void, seed: u64) -> Env {
@@ -101,14 +123,33 @@ impl Env {
         let base = Base { mass: *v.body_mass.add(v.trunk as usize) };
         Env { m, d, v, rng: Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1), base, cmd: [0.; CMD], act: [0.; ACT], prev: [0.; ACT],
               prev2: [0.; ACT], dq: [0.; 12], target: DEFAULT_Q, goal: DEFAULT_Q, hist: [0.; OBS], phase: 0., t: 0, resample: 0, push: 0,
-              strength: 1., kp: KP, kd: KD, delay: 0, mu: 0.8, mass: 0., feet: [[0.; 3]; 4] }
+              strength: 1., kp: KP, kd: KD, delay: 0, mu: 0.8, mass: 0., feet: [[0.; 3]; 4],
+              jump: false, clock: 0., from: [0.; 3] }
     }
     // MuJoCo owns this memory; it lives as long as the robot.
     unsafe fn q<'a>(&self) -> &'a mut [f64] { std::slice::from_raw_parts_mut(self.v.qpos, 19) }
     unsafe fn u<'a>(&self) -> &'a mut [f64] { std::slice::from_raw_parts_mut(self.v.qvel, 18) }
     unsafe fn foot(&self, i: usize) -> [f64; 3] { let p = self.v.geom_xpos.add(3 * self.v.foot[i] as usize); [*p, *p.add(1), *p.add(2)] }
 
-    fn command(&mut self, c: &Config) {
+    unsafe fn heading(&self) -> f64 { let q = self.q(); (2. * (q[3] * q[6] + q[4] * q[5])).atan2(1. - 2. * (q[5] * q[5] + q[6] * q[6])) }
+    /// Forward, side and heading error against the jump path.
+    unsafe fn jump_error(&self) -> [f64; 3] {
+        let (q, x) = (self.q(), jump_path(self.clock, self.cmd[3], self.cmd[0]).1);
+        let (dx, dy, (s, c)) = (q[0] - self.from[0], q[1] - self.from[1], self.from[2].sin_cos());
+        let w = self.heading() - self.from[2];
+        [c * dx + s * dy - x, c * dy - s * dx, w.sin().atan2(w.cos())]
+    }
+    unsafe fn command(&mut self, c: &Config) {
+        self.jump = c.task == 1;
+        if self.jump {
+            let r = &mut self.rng;
+            self.clock = -r.range(0.2, 0.8);
+            self.resample = self.t + ((JUMP_TIME + 0.8 + r.range(0., 1.)) / TICK) as u32;
+            self.cmd = if c.fixed != 0 { c.cmd } else { [r.range(0., 0.3 * c.speed), 0., 0., r.range(0.06, 0.08 + 0.06 * c.speed), 0., 0.] };
+            if c.fixed == 0 && r.unit() < 0.2 { self.cmd[0] = 0.; }
+            self.from = [self.q()[0], self.q()[1], self.heading()];
+            return;
+        }
         self.resample = self.t + self.rng.range(150., 400.) as u32;
         if c.fixed != 0 { self.cmd = c.cmd; return; }
         let r = &mut self.rng;
@@ -122,7 +163,7 @@ impl Env {
         if r.unit() < 0.4 { self.cmd[3] = r.range(-0.08, 0.03); self.cmd[4] = r.range(-0.25, 0.25); self.cmd[5] = r.range(-0.2, 0.2); }
         if self.cmd[..3].iter().all(|x| x.abs() < 0.08) { self.cmd[..3].fill(0.); }
     }
-    fn moving(&self) -> bool { self.cmd[..3].iter().any(|x| *x != 0.) }
+    fn moving(&self) -> bool { if self.jump { return self.clock >= 0. && self.clock < JUMP_TIME; } self.cmd[..3].iter().any(|x| *x != 0.) }
 
     unsafe fn reset(&mut self, c: &Config) {
         let k = c.random;
@@ -163,19 +204,20 @@ impl Env {
         let (q, u) = (self.q(), self.u());
         let g = rotate_inv(&q[3..7], [0., 0., -1.]);
         let mut o = [0f64; FRAME];
+        let moving = self.moving();
         let r = &mut self.rng;
         for i in 0..3 {
             o[i] = (u[3 + i] + r.range(-0.2, 0.2) * k) * 0.25;
             o[3 + i] = g[i] + r.range(-0.04, 0.04) * k;
         }
-        for i in 0..CMD { o[6 + i] = self.cmd[i] * [1., 1., 1., 5., 2., 2.][i]; }
+        if !self.jump || moving { for i in 0..CMD { o[6 + i] = self.cmd[i] * [1., 1., 1., 5., 2., 2.][i]; } }
         for i in 0..12 {
             o[12 + i] = q[7 + i] - DEFAULT_Q[i] + r.range(-0.015, 0.015) * k;
             o[24 + i] = (u[6 + i] + r.range(-1.2, 1.2) * k) * 0.05;
             o[36 + i] = self.act[i];
         }
         if self.moving() {
-            let a = self.phase * std::f64::consts::TAU;
+            let a = if self.jump { self.clock / JUMP_TIME } else { self.phase } * std::f64::consts::TAU;
             o[48] = a.sin();
             o[49] = a.cos();
         }
@@ -204,6 +246,7 @@ impl Env {
         }
         self.goal = next;
         self.t += 1;
+        self.clock += TICK;
         if self.moving() { self.phase = (self.phase + GAIT_HZ * TICK) % 1.; }
 
         let (q, u) = (self.q(), self.u());
@@ -244,9 +287,28 @@ impl Env {
         let cost = 1.0 * sq(v[2]) + 0.05 * (sq(u[3]) + sq(u[4])) + 4. * tilt + 90. * height + 1.5e-4 * tau2 + 5e-4 * power
             + 0.012 * rate + 0.006 * jerk + 1e-7 * acc + 0.25 * pose + 0.08 * slip + still + if bits & 16 != 0 { 1. } else { 0. };
         let mut rew = 2.0 * track + 1.0 * turn + 1.5 * gait - cost.min(4.);
+        let mut out = [track, turn, gait, -cost.min(4.), power, (v[0] - self.cmd[0]).abs()];
+        if self.jump {
+            let (z, _, air) = jump_path(self.clock, self.cmd[3], self.cmd[0]);
+            let e = self.jump_error();
+            let rise = (-sq(q[2] - z) / 0.004).exp();
+            let place = (-(sq(e[0]) + sq(e[1])) / 0.02 - sq(e[2]) / 0.1).exp();
+            // Feet follow the plan: all down, or all up and pulled in under the body.
+            let feet = (0..4).map(|i| {
+                let down = bits >> i & 1 == 1;
+                if !air { if down { 1. } else { 0. } }
+                else if down { 0. } else { 0.6 + 0.4 * ((self.foot(i)[2] - 0.023) / (z - TAKEOFF_Z + 0.05)).clamp(0., 1.) }
+            }).sum::<f64>() / 4.;
+            let rest = !self.moving();
+            let still = if rest { u[6..].iter().map(|x| x.abs()).sum::<f64>() * 0.02 + 2. * (sq(v[0]) + sq(v[1])) } else { 0. };
+            let cost = 0.05 * (sq(u[3]) + sq(u[4])) + 5. * tilt + 1.0e-4 * tau2 + 0.01 * rate + 0.005 * jerk + 5e-8 * acc
+                + if rest { 0.8 } else { 0.1 } * pose + 0.08 * slip + still + if bits & 16 != 0 { 1. } else { 0. };
+            rew = 2.0 * rise + 1.0 * place + 1.5 * feet - cost.min(4.);
+            out = [rise, place, feet, -cost.min(4.), power, e[0].abs()];
+        }
         if !finite { rew = 0.; }
         if fell { rew -= 20.; }
-        for (o, x) in terms.iter_mut().zip([track, turn, gait, -cost.min(4.), power, (v[0] - self.cmd[0]).abs()]) { *o = if x.is_finite() { x as f32 } else { 0. }; }
+        for (o, x) in terms.iter_mut().zip(out) { *o = if x.is_finite() { x as f32 } else { 0. }; }
 
         let timeout = self.t >= EPISODE;
         if !fell && !timeout {
@@ -272,6 +334,7 @@ impl Env {
         p[3] = (q[2] - STAND_Z) * 5.;
         for i in 0..4 { p[4 + i] = (bits >> i & 1) as f64; p[13 + i] = (self.foot(i)[2] - 0.023) * 10.; }
         p[8..13].copy_from_slice(&[self.mu - 0.8, self.mass * 0.3, (self.strength - 1.) * 5., self.delay as f64 - 2., (self.kp / KP - 1.) * 5.]);
+        if self.jump { let e = self.jump_error(); for i in 0..3 { p[17 + i] = e[i] * 5.; } }
         for (o, x) in o.iter_mut().zip(p) { *o = if x.is_finite() { x.clamp(-20., 20.) as f32 } else { 0. }; }
     }
 }
@@ -368,4 +431,23 @@ pub fn open(path: &str, n: usize, threads: usize, seed: u64, cfg: Config) -> Res
     let (p, mut err) = (CString::new(path).unwrap(), [0 as c_char; 512]);
     let s = unsafe { go1_new(p.as_ptr(), n as c_int, threads as c_int, seed, &cfg, err.as_mut_ptr()) };
     if s.is_null() { Err(unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy().into()) } else { Ok(s) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn jump_path_is_continuous_and_reaches_the_command() {
+        for (h, d) in [(0.06, 0.), (0.15, 0.4), (0.2, 0.6)] {
+            let (mut last, mut top) = (jump_path(0., h, d), 0f64);
+            for i in 1..=1200 {
+                let p = jump_path(i as f64 * 1e-3, h, d);
+                // Touchdown is allowed to drop from the take-off height to the standing height.
+                assert!((p.0 - last.0).abs() < 0.025 && (p.1 - last.1).abs() < 0.005, "{h} {d} {i}");
+                top = top.max(p.0);
+                last = p;
+            }
+            assert!((top - TAKEOFF_Z - h).abs() < 1e-3 && (last.1 - d).abs() < 1e-6, "{top} {last:?}");
+        }
+    }
 }

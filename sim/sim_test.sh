@@ -1,6 +1,6 @@
 #!/bin/bash
 # Closed-loop simulation test of the real go1-core + go1-policy. One run per argument line, in parallel.
-# Usage: sim/sim_test.sh "vx=0.5" "gait=pronk vx=0.3" ...   Needs MuJoCo (pip install mujoco) and
+# Usage: sim/sim_test.sh "vx=0.5" "jump=0.15 dist=0.3" ...   Needs MuJoCo (pip install mujoco) and
 # MuJoCo Menagerie's unitree_go1. Env: PY (python with mujoco), MENAGERIE (path to unitree_go1), OUT (log dir).
 set -u
 export GO1_SIM=1
@@ -35,6 +35,15 @@ fwd, side = c * dx + s * dy, -s * dx + c * dy
 peak_tilt = max(math.acos(max(-1., min(1., math.cos(r)*math.cos(p)))) for r, p in zip(f("roll"), f("pitch")))
 fell = min(z[a:b + 1]) < 0.15 or peak_tilt > .8
 commands = dict(arg.split("=", 1) for arg in sys.argv[3].split())
+if "jump" in commands:
+    # Whole run after the stand-up. Body path only; the take-off height is .30 m.
+    a = next(i for i, v in enumerate(t) if v >= 5.5)
+    b = next((i for i, v in enumerate(t) if v >= 8.5), len(t) - 1)
+    dx, dy, h = x[b] - x[a], y[b] - y[a], z[a:b + 1]
+    c, s = math.cos(yaw[a]), math.sin(yaw[a])
+    fell = min(h) < .13 or peak_tilt > .8
+    print(f"{sys.argv[3]:28s} rise {100*(max(h)-.30):.1f} cm  length {c*dx+s*dy:+.2f} m  side {-s*dx+c*dy:+.2f} m  lowest {min(h):.2f} m  end height {z[b]:.2f} m  tilt {peak_tilt:.2f} rad  {'FELL' if fell else 'ok'}")
+    sys.exit(int(fell))
 stationary = all(float(commands.get(k, 0)) == 0 for k in ("vx", "vy", "yaw"))
 if stationary:
     excursion = max(math.hypot(x[i]-x[a], y[i]-y[a]) for i in range(a, b+1))

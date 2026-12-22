@@ -22,6 +22,19 @@ bash sim/sim_test.sh "vx=0.5 secs=4"
   independent simulator with self-contact.
 - The trainer stops itself above 3 GB of memory.
 
+## Jumping policy
+
+```sh
+python sim/train_walk.py --task jump --out ~/go1/runs/jump --minutes 20
+python sim/score_jump.py ~/go1/runs/jump/last.pt
+python sim/export_walk.py ~/go1/runs/jump/last.pt models/jump.bin
+bash sim/sim_test.sh "jump=0.15 dist=0.3 secs=3"
+python sim/check_api.py      # go1ctl -> go1d -> go1-policy -> go1-core -> simulated robot
+```
+
+The simulator gives the policy a clock and a planned body path: crouch 0.3 s, push, flight, landing.
+Height is 0.06 to 0.20 m and length 0 to 0.6 m.
+
 ## Terrain experiment
 
 Run from the repository root with MENAGERIE set to the unitree_go1 directory

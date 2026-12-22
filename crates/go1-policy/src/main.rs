@@ -4,12 +4,16 @@
 //!   go1-policy serve        daemon for go1d: PolicyCmd packets in, PolicyStatus out (go1_proto::policy)
 //!   go1-policy run [vx=0] [vy=0] [yaw=0] [gait=trot|pronk|pace|bound] [freq=3] [foot=0.08] [height=0] [pitch=0] [roll=0] [secs=5]
 //!
+//!   go1-policy run jump=0.15 [dist=0.3]      one jump: rise 0.06-0.20 m, length 0-0.6 m
+//!
 //! Sequence: stand up from the measured pose (3 s), hold (1 s), policy (secs), blend to static stance and hold (1 s),
 //! back to the start pose (3 s). Any fault, stale state or tilt over 0.8 rad stops sending, and go1-core brakes.
 //! Env: GO1_CORE (default 192.168.123.161:8010), GO1_POLICY (default models/walk.bin),
+//!      GO1_JUMP_POLICY (default models/jump.bin),
 //!      GO1_HEADING_HOLD (default 1: hold the commanded heading with the IMU; 0 = off),
 //!      GO1_POLICY_LISTEN (serve; default 127.0.0.1:8011).
 
+use go1_policy::walk::{self, Walk, JUMP_HEIGHT, JUMP_LENGTH, JUMP_TIME};
 use go1_policy::{gravity, yaw, MAX_YAW, Command, Gait, HeadingHold, Policy, Sensors, DEFAULT_Q, DT};
 use go1_proto::core::{charge_permits_motion, CoreMode, CoreState, JointTarget, Targets, STOP_MAGIC, SUBSCRIBE_MAGIC};
 use std::net::UdpSocket;
@@ -22,17 +26,31 @@ const MAX_VY: f32 = 0.6;
 const DECEL: f32 = 0.6;
 const BLEND: f32 = 0.4;
 const MAX_SECS: f32 = 20.0;
+/// The jump policy balances for this long before and after a jump, s.
+const JUMP_WAIT: f32 = 0.3;
+const JUMP_REST: f32 = 0.6;
 
 fn controller() -> Policy {
     let path = std::env::var("GO1_POLICY").unwrap_or_else(|_| "models/walk.bin".into());
+    Policy::load(&read_model(&path)).unwrap_or_else(|e| fail(&format!("{path}: {e}")))
+}
+
+fn jump_path() -> String { std::env::var("GO1_JUMP_POLICY").unwrap_or_else(|_| "models/jump.bin".into()) }
+
+fn jumper() -> Walk {
+    let path = jump_path();
+    Walk::load(&read_model(&path)).unwrap_or_else(|e| fail(&format!("{path}: {e}")))
+}
+
+fn read_model(path: &str) -> Vec<u8> {
     use std::io::Read;
-    let file = std::fs::File::open(&path).unwrap_or_else(|e| fail(&format!("cannot open {path}: {e}")));
+    let file = std::fs::File::open(path).unwrap_or_else(|e| fail(&format!("cannot open {path}: {e}")));
     let max = go1_policy::MAX_MODEL_BYTES as u64;
     let size = file.metadata().unwrap_or_else(|e| fail(&e.to_string())).len();
     if size > max { fail("policy file exceeds size limit"); }
     let mut bytes = Vec::with_capacity(size as usize);
     file.take(max + 1).read_to_end(&mut bytes).unwrap_or_else(|e| fail(&format!("cannot read {path}: {e}")));
-    Policy::load(&bytes).unwrap_or_else(|e| fail(&format!("{path}: {e}")))
+    bytes
 }
 
 fn fail(m: &str) -> ! {
@@ -50,14 +68,18 @@ fn bench() {
     println!("policy step: median {:.0} us, p99 {:.0} us, max {:.0} us (budget 20000 us at 50 Hz)", t[500], t[990], t[999]);
 }
 
-fn parse(args: &[String]) -> (Command, f32) {
+/// The command, the seconds it lasts, and whether it is a jump.
+fn parse(args: &[String]) -> (Command, f32, bool) {
     let mut c = Command::default();
+    let (mut jump, mut dist) = (None, None);
     let mut secs = 5.0;
     for a in args {
         let (k, v) = a.split_once('=').unwrap_or_else(|| fail(&format!("option must be key=value: {a}")));
         if k == "gait" { c.gait = Gait::parse(v).unwrap_or_else(|| fail("gait must be trot, pronk, pace or bound")); continue; }
         let x: f32 = v.parse().ok().filter(|x: &f32| x.is_finite()).unwrap_or_else(|| fail(&format!("not a number: {a}")));
         let ok = match k {
+            "jump" => { jump = Some(x); (JUMP_HEIGHT.0..=JUMP_HEIGHT.1).contains(&x) }
+            "dist" => { dist = Some(x); (JUMP_LENGTH.0..=JUMP_LENGTH.1).contains(&x) }
             "vx" => { c.vx = x; x.abs() <= MAX_VX }
             "vy" => { c.vy = x; x.abs() <= MAX_VY }
             "yaw" => { c.yaw = x; x.abs() <= MAX_YAW }
@@ -71,7 +93,13 @@ fn parse(args: &[String]) -> (Command, f32) {
         };
         if !ok { fail(&format!("{a} is outside the allowed range")); }
     }
-    (c, secs)
+    if dist.is_some() && jump.is_none() { fail("dist needs jump"); }
+    if let Some(h) = jump {
+        if c != Command::default() { fail("a jump takes only jump, dist and secs"); }
+        (c.height, c.vx) = (h, dist.unwrap_or(0.0));
+        secs = JUMP_WAIT + JUMP_TIME + JUMP_REST;
+    }
+    (c, secs, jump.is_some())
 }
 
 const POLICY_PERIOD: Duration = Duration::from_millis(20);
@@ -118,11 +146,13 @@ fn update_state(sock: &UdpSocket, last: &mut Option<CoreState>, at: &mut Instant
 }
 
 fn run(args: &[String]) {
-    let (cmd, secs) = parse(args);
+    let (cmd, secs, jump) = parse(args);
     let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
     go1_proto::lockout::simulation(&[&core]);
     let mut ctl = controller();
-    let (kp, kd) = ctl.gains();
+    let mut jumper = jump.then(jumper);
+    if let Some(j) = &mut jumper { j.start_jump(JUMP_WAIT); }
+    let (kp, kd) = if jump { (walk::KP, walk::KD) } else { ctl.gains() };
     if !ctl.supports(cmd.gait) { fail("this policy only trots; use GO1_POLICY=models/wtw.bin for other gaits"); }
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
     sock.connect(&core).expect("connect");
@@ -146,7 +176,8 @@ fn run(args: &[String]) {
     let mut last_rx = Instant::now();
     let (mut seq, mut worst_us, mut max_tilt) = (0u32, 0f64, 0f32);
     let mut q_end = DEFAULT_Q;
-    let stationary = cmd.vx == 0.0 && cmd.vy == 0.0 && cmd.yaw == 0.0;
+    let slow = if jump { 0.0 } else { DECEL };
+    let stationary = !jump && cmd.vx == 0.0 && cmd.vy == 0.0 && cmd.yaw == 0.0;
     let t0 = Instant::now();
     let mut tick = 0u32;
     let mut stop = None;
@@ -172,7 +203,14 @@ fn run(args: &[String]) {
             (blend(&q0, &DEFAULT_Q, t / t_up), kp, kd)
         } else if t < t_walk || (stationary && t < t_end) {
             (DEFAULT_Q, kp, kd)
-        } else if t < t_settle + DECEL {
+        } else if let Some(j) = jumper.as_mut().filter(|_| t < t_settle) {
+            let Some(q) = j.try_step(&Sensors { quat: last.quat, gyro: last.gyro, q: last.q, dq: last.dq }, &cmd) else {
+                stop = Some("invalid policy input or action".into());
+                break;
+            };
+            q_end = q;
+            (q, kp, kd)
+        } else if t < t_settle + slow {
             let mut c = if t < t_settle { cmd } else { Command::default() };
             if hold_on { c.yaw = hold.yaw_command(c.yaw, yaw(last.quat), DT); }
             ctl.set(c);
@@ -183,7 +221,7 @@ fn run(args: &[String]) {
             q_end = q;
             (q, kp, kd)
         } else if t < t_end {
-            (blend(&q_end, &DEFAULT_Q, ((t - t_settle - DECEL) / BLEND).clamp(0.0, 1.0)), kp, kd)
+            (blend(&q_end, &DEFAULT_Q, ((t - t_settle - slow) / BLEND).clamp(0.0, 1.0)), kp, kd)
         } else {
             (blend(&DEFAULT_Q, &q0, (t - t_end) / 3.0), kp, kd)
         };
@@ -225,12 +263,22 @@ impl Blend {
     }
 }
 
+/// Latch the stop and print the first reason.
+fn halt(phase: &mut go1_proto::policy::Phase, why: &str) {
+    use go1_proto::policy::Phase;
+    if *phase != Phase::Stopped { eprintln!("go1-policy: stopped: {why}"); }
+    *phase = Phase::Stopped;
+}
+
 fn serve() {
     use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
     let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "192.168.123.161:8010".into());
     let listen = std::env::var("GO1_POLICY_LISTEN").unwrap_or_else(|_| "127.0.0.1:8011".into());
     go1_proto::lockout::simulation(&[&core, &listen]);
     let mut ctl = controller();
+    // Walking works without the jump model; a jump command then does nothing.
+    let mut jumper = std::path::Path::new(&jump_path()).exists().then(jumper);
+    let (mut jump, mut jump_ready) = (Command::default(), true);
     let (kp, kd) = ctl.gains();
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
     sock.connect(&core).expect("connect");
@@ -257,21 +305,20 @@ fn serve() {
         tick += 1;
         if tick >= sub_tick { let _ = sock.send(&SUBSCRIBE_MAGIC); sub_tick = tick + 50; } // keep go1-core streaming
         if let Err(why) = update_state(&sock, &mut last, &mut last_rx) {
-            if phase != Phase::Stopped { eprintln!("policy stopped: {why}"); }
-            phase = Phase::Stopped;
+            halt(&mut phase, why);
             let _ = sock.send(&STOP_MAGIC);
         }
         // Never allow queued packets to conceal an expired command stream.
-        if cmd_at.is_some_and(|t| t.elapsed() > CMD_STALE) { phase = Phase::Stopped; }
+        if cmd_at.is_some_and(|t| t.elapsed() > CMD_STALE) { halt(&mut phase, "command stream expired"); }
         for _ in 0..32 {
             let Ok((n, from)) = api.recv_from(&mut b) else { break };
-            let Some(c) = PolicyCmd::decode(&b[..n]) else { phase = Phase::Stopped; break };
+            let Some(c) = PolicyCmd::decode(&b[..n]) else { halt(&mut phase, "malformed command"); break };
             if client.is_some_and(|owner| owner != from)
                 || c.seq != cmd.seq.wrapping_add(1)
                 || (client.is_none() && c.action != Action::Passive)
-                || (phase == Phase::Passive && c.action == Action::Walk)
+                || (phase == Phase::Passive && matches!(c.action, Action::Walk | Action::Jump))
                 || (last.is_none() && c.action != Action::Passive) {
-                phase = Phase::Stopped;
+                halt(&mut phase, "command refused: wrong sender, order or state");
                 break;
             }
             cmd = c;
@@ -286,10 +333,11 @@ fn serve() {
         } else {
             cmd.action
         };
+        if action != Action::Jump { jump_ready = true; }
         // Transitions.
         let q_now = st.q;
         if action == Action::Passive && phase != Phase::Passive {
-            phase = Phase::Stopped;
+            halt(&mut phase, "passive command");
         }
         if phase == Phase::Stopped {
             // Software stop only. The core retains its own target timeout.
@@ -302,8 +350,13 @@ fn serve() {
                 blend = Some(Blend::new(from, LIE_Q, 3.0)); phase = Phase::LyingDown;
             }
             (Phase::Standing, Action::Walk) => { ctl.reset(); hold.reset(); phase = Phase::Walking; }
+            (Phase::Standing, Action::Jump) if jump_ready => if let Some(j) = &mut jumper {
+                jump = Command { height: cmd.height.clamp(JUMP_HEIGHT.0, JUMP_HEIGHT.1), vx: cmd.vx.clamp(JUMP_LENGTH.0, JUMP_LENGTH.1), ..Command::default() };
+                j.start_jump(JUMP_WAIT);
+                (phase, jump_ready) = (Phase::Jumping, false);
+            },
             (Phase::Walking, Action::Walk) => slowing = None,
-            (Phase::Walking, Action::Stand | Action::LieDown) => {
+            (Phase::Walking, Action::Stand | Action::LieDown | Action::Jump) => {
                 let started = slowing.get_or_insert_with(Instant::now);
                 if started.elapsed().as_secs_f32() >= DECEL {
                     slowing = None;
@@ -341,7 +394,21 @@ fn serve() {
                 ctl.set(c);
                 let action = ctl.try_step(&Sensors { quat: st.quat, gyro: st.gyro, q: st.q, dq: st.dq });
                 if action.is_none() {
-                    phase = Phase::Stopped;
+                    halt(&mut phase, "invalid policy input or action");
+                    let _ = sock.send(&STOP_MAGIC);
+                }
+                action
+            }
+            // A jump always runs to its landing. Only a fault or Passive ends it early.
+            Phase::Jumping => {
+                let j = jumper.as_mut().unwrap();
+                let action = j.try_step(&Sensors { quat: st.quat, gyro: st.gyro, q: st.q, dq: st.dq }, &jump);
+                if j.jump_clock().is_some_and(|t| t >= JUMP_TIME + JUMP_REST) {
+                    blend = action.map(|q| Blend::new(q, DEFAULT_Q, BLEND));
+                    phase = Phase::StandingUp;
+                }
+                if action.is_none() {
+                    halt(&mut phase, "invalid policy input or action");
                     let _ = sock.send(&STOP_MAGIC);
                 }
                 action
@@ -349,11 +416,12 @@ fn serve() {
             Phase::Passive | Phase::Stopped => None,
         };
         if q.is_some() && deadline.elapsed() >= POLICY_PERIOD {
-            phase = Phase::Stopped;
+            halt(&mut phase, "missed policy deadline");
             let _ = sock.send(&STOP_MAGIC);
         } else if let Some(q) = q {
             seq += 1;
             let mut tg = Targets { seq, ..Default::default() };
+            let (kp, kd) = if phase == Phase::Jumping { (walk::KP, walk::KD) } else { (kp, kd) };
             for i in 0..12 { tg.joints[i] = JointTarget { q: q[i], dq: 0.0, tau: 0.0, kp, kd }; }
             let _ = sock.send(&tg.encode());
         }

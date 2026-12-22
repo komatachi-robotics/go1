@@ -76,7 +76,7 @@ def state():
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.bind(("127.0.0.1", int(os.environ.get("SIM_PORT", "8007"))))
 sock.settimeout(0.002)
-log = open(os.environ["SIM_LOG"], "w") if os.environ.get("SIM_LOG") else None
+log = open(os.environ["SIM_LOG"], "w", buffering=1) if os.environ.get("SIM_LOG") else None
 if log: log.write("t,x,y,z,roll,pitch,yaw,vx\n")
 print(f"sim motor board on udp {sock.getsockname()}, robot lying, {duration:.0f} s", flush=True)
 t0 = time.monotonic(); sim_t = 0.0; last_print = -1; fallen = False; n_cmd = 0; last_cmd = -1.0
