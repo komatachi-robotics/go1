@@ -587,6 +587,7 @@ version = "0.2.0"
 dependencies = [
  "go1-nav",
  "go1-proto",
+ "go1-terrain",
  "serde_json",
  "tiny_http",
 ]

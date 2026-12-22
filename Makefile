@@ -38,6 +38,7 @@ bench: build
 	$(PY) -B sim/check_api.py
 	$(PY) -B sim/check_mission.py
 	$(PY) -B sim/check_link.py
+	$(PY) -B sim/check_field.py
 
 # Drive a simulated robot in the browser: http://127.0.0.1:8000
 .PHONY: drive

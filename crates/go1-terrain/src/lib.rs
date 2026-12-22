@@ -128,6 +128,33 @@ impl HeightMap {
         }
     }
 
+    /// How much higher this scan is than the map: the median over the cells that both know, or None with fewer
+    /// than `least` such cells. Leg odometry drifts in height; this shows the drift on any ground.
+    pub fn height_error(&mut self, points: &[[f32; 3]], pose: &Pose, least: usize) -> Option<f32> {
+        if self.scan_no == u32::MAX {
+            self.seen.fill(0);
+            self.scan_no = 0;
+        }
+        self.scan_no += 1;
+        // Highest point per cell, as in `insert`: comparing single points would be biased.
+        let mut cells = Vec::with_capacity(points.len());
+        for p in points {
+            let w = pose.apply(p);
+            if !w.iter().all(|v| v.is_finite()) || w[2] > pose.t[2] + self.max_above_sensor { continue; }
+            let Some(i) = self.idx((w[0] * self.inv_res).floor() as i32, (w[1] * self.inv_res).floor() as i32) else { continue };
+            if self.h[i].is_nan() { continue; }
+            if self.seen[i] != self.scan_no {
+                self.seen[i] = self.scan_no;
+                self.scan[i] = w[2];
+                cells.push(i);
+            } else if w[2] > self.scan[i] { self.scan[i] = w[2]; }
+        }
+        if cells.len() < least.max(1) { return None; }
+        let mut e: Vec<f32> = cells.iter().map(|&i| self.scan[i] - self.h[i]).collect();
+        let k = e.len() / 2;
+        Some(*e.select_nth_unstable_by(k, f32::total_cmp).1)
+    }
+
     // Small scans keep a bounded list of affected cells on the stack. For
     // dense scans the compiler eliminates the list and its bookkeeping.
     fn fuse<const N: usize>(&mut self, points: &[[f32; 3]], pose: &Pose) {
@@ -218,6 +245,19 @@ pub fn policy_grid() -> Vec<[f32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn height_error_finds_drift_on_rough_ground_with_a_new_obstacle() {
+        let ground = |x: f32, y: f32| 0.1 * (3. * x).sin() + 0.05 * (5. * y).cos();
+        let mut m = HeightMap::new(4., 0.05);
+        let points: Vec<[f32; 3]> = (0..1600).map(|i| { let (x, y) = ((i % 40) as f32 * 0.05 - 0.975, (i / 40) as f32 * 0.05 - 0.975); [x, y, ground(x, y) - 0.3] }).collect();
+        assert_eq!(m.height_error(&points, &Pose::from_xyz_rpy([0., 0., 0.3], 0., 0., 0.), 10), None);
+        m.insert(&points, &Pose::from_xyz_rpy([0., 0., 0.3], 0., 0., 0.));
+        let mut later = points.clone();
+        for p in &mut later[..500] { p[2] += 0.25; } // something stands there now
+        let e = m.height_error(&later, &Pose::from_xyz_rpy([0., 0., 0.34], 0., 0., 0.), 10).unwrap();
+        assert!((e - 0.04).abs() < 1e-3, "{e}");
+    }
 
     /// Points on a plane at height `z` over a rectangle, in the odometry frame.
     fn slab(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> Vec<[f32; 3]> {

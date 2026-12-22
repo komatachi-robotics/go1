@@ -5,6 +5,8 @@
 //! friction, mass, motor strength, damping and delay, and gets pushes. Joint order is that of the
 //! robot: FR, FL, RR, RL x (hip, thigh, calf).
 
+mod ground;
+use ground::{Ground, PERIOD};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -67,6 +69,7 @@ fn jump_path(s: f64, h: f64, d: f64) -> (f64, f64, bool) {
 struct View {
     qpos: *mut f64, qvel: *mut f64, ctrl: *mut f64, geom_xpos: *mut f64, xfrc: *mut f64, time: *mut f64,
     friction: *mut f64, body_mass: *mut f64, damping: *mut f64, frictionloss: *mut f64,
+    body_ipos: *mut f64, body_inertia: *mut f64, field: *mut f32,
     foot: [c_int; 4], trunk: c_int, ngeom: c_int,
 }
 extern "C" {
@@ -78,12 +81,13 @@ extern "C" {
     fn gs_reset(m: *const c_void, d: *mut c_void);
     fn gs_forward(m: *const c_void, d: *mut c_void);
     fn gs_view(m: *mut c_void, d: *mut c_void, v: *mut View) -> c_int;
+    fn gs_field(m: *mut c_void, on: c_int);
     fn gs_self_contact(m: *mut c_void, on: c_int);
     fn gs_contacts(m: *const c_void, d: *const c_void, v: *const View) -> c_int;
 }
 
 /// xorshift64*: fast, one per robot, so results do not depend on the thread count.
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 impl Rng {
     fn unit(&mut self) -> f64 {
         self.0 ^= self.0 >> 12; self.0 ^= self.0 << 25; self.0 ^= self.0 >> 27;
@@ -104,9 +108,11 @@ struct Env {
     drift: [f64; 3],
     /// Get-up task.
     rise: bool,
+    /// Rough task: broken ground, and a load on the back.
+    rough: bool, ground: Ground,
 }
 #[derive(Clone, Copy)]
-struct Base { mass: f64 }
+struct Base { mass: f64, com: [f64; 3], inertia: [f64; 3] }
 unsafe impl Send for Env {}
 
 fn rotate_inv(q: &[f64], v: [f64; 3]) -> [f64; 3] {
@@ -118,7 +124,7 @@ fn rotate_inv(q: &[f64], v: [f64; 3]) -> [f64; 3] {
 }
 fn sq(x: f64) -> f64 { x * x }
 
-/// Settings from the trainer. `task`: 0 walk, 1 jump (command 0 = length, command 3 = height, m), 2 get up. `random` scales every disturbance: 0 none, 1 full.
+/// Settings from the trainer. `task`: 0 walk, 1 jump (command 0 = length, command 3 = height, m), 2 get up, 3 walk on broken ground with a load. `random` scales every disturbance: 0 none, 1 full.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Config { pub random: f64, pub speed: f64, pub fixed: c_int, pub cmd: [f64; CMD], pub task: c_int }
@@ -130,15 +136,32 @@ impl Env {
         assert!(!m.is_null() && !d.is_null(), "MuJoCo allocation failed");
         let mut v = std::mem::zeroed::<View>();
         assert_eq!(gs_view(m, d, &mut v), 0, "model has no Go1 feet or trunk");
-        let base = Base { mass: *v.body_mass.add(v.trunk as usize) };
+        let t = v.trunk as usize;
+        let base = Base { mass: *v.body_mass.add(t), com: std::array::from_fn(|i| *v.body_ipos.add(3 * t + i)), inertia: std::array::from_fn(|i| *v.body_inertia.add(3 * t + i)) };
         Env { m, d, v, rng: Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1), base, cmd: [0.; CMD], act: [0.; ACT], prev: [0.; ACT],
               prev2: [0.; ACT], dq: [0.; 12], target: DEFAULT_Q, goal: DEFAULT_Q, hist: [0.; OBS], phase: 0., t: 0, resample: 0, push: 0,
               strength: 1., kp: KP, kd: KD, delay: 0, mu: 0.8, mass: 0., feet: [[0.; 3]; 4],
-              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false }
+              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false, rough: false, ground: Ground::new() }
     }
     // MuJoCo owns this memory; it lives as long as the robot.
     unsafe fn q<'a>(&self) -> &'a mut [f64] { std::slice::from_raw_parts_mut(self.v.qpos, 19) }
     unsafe fn u<'a>(&self) -> &'a mut [f64] { std::slice::from_raw_parts_mut(self.v.qvel, 18) }
+    /// Height of the ground under the body: mean of the centre and the four hips.
+    unsafe fn floor(&self) -> f64 {
+        if self.ground.flat { return 0.; }
+        let (q, (s, c)) = (self.q(), self.heading().sin_cos());
+        [(0., 0.), (0.19, 0.13), (0.19, -0.13), (-0.19, 0.13), (-0.19, -0.13)].iter()
+            .map(|(a, b)| self.ground.at(q[0] + c * a - s * b, q[1] + s * a + c * b)).sum::<f64>() / 5.
+    }
+    /// The ground repeats: put a robot near the edge one tile back. Nothing under it changes.
+    unsafe fn wrap(&mut self) {
+        let q = self.q();
+        for i in 0..2 {
+            let by = if q[i] > PERIOD / 2. { -PERIOD } else if q[i] < -PERIOD / 2. { PERIOD } else { continue };
+            q[i] += by;
+            for f in &mut self.feet { f[i] += by; }
+        }
+    }
     unsafe fn foot(&self, i: usize) -> [f64; 3] { let p = self.v.geom_xpos.add(3 * self.v.foot[i] as usize); [*p, *p.add(1), *p.add(2)] }
 
     unsafe fn heading(&self) -> f64 { let q = self.q(); (2. * (q[3] * q[6] + q[4] * q[5])).atan2(1. - 2. * (q[5] * q[5] + q[6] * q[6])) }
@@ -164,7 +187,7 @@ impl Env {
         self.resample = self.t + self.rng.range(150., 400.) as u32;
         if c.fixed != 0 { self.cmd = c.cmd; return; }
         let r = &mut self.rng;
-        let s = c.speed;
+        let s = if self.rough { c.speed * 0.6 } else { c.speed };
         self.cmd = [r.range(-0.6 * s, s), r.range(-0.5, 0.5) * s.min(1.2), r.range(-1.2, 1.2), 0., 0., 0.];
         match r.unit() {
             x if x < 0.12 => self.cmd[..3].fill(0.),
@@ -185,8 +208,32 @@ impl Env {
         // Twisting and rolling friction of the rubber feet, m. Rolling friction slows the robot at low speed.
         let (twist, roll) = (r.range(0.02 - 0.015 * k, 0.02 + 0.01 * k), r.range(0.01 - 0.009 * k, 0.01 + 0.004 * k));
         for f in self.v.foot { *self.v.friction.add(3 * f as usize + 1) = twist; *self.v.friction.add(3 * f as usize + 2) = roll; }
-        self.mass = r.range(-1.0, 2.5) * k;
-        *self.v.body_mass.add(self.v.trunk as usize) = self.base.mass + self.mass;
+        self.mass = if c.task == 3 { r.range(-0.5, 1.5 + 3. * k) } else { r.range(-1.0, 2.5) * k };
+        let t = self.v.trunk as usize;
+        *self.v.body_mass.add(t) = self.base.mass + self.mass;
+        if c.task == 3 {
+            // The load sits on the back, not in the middle of the body. It moves the centre of mass and adds inertia.
+            let at = [r.range(-0.10, 0.10), r.range(-0.04, 0.04), r.range(0.05, 0.16)];
+            let (load, all) = (self.mass.max(0.), self.base.mass + self.mass);
+            let arm: [f64; 3] = std::array::from_fn(|i| at[i] - self.base.com[i]);
+            for i in 0..3 {
+                *self.v.body_ipos.add(3 * t + i) = self.base.com[i] + arm[i] * load / all;
+                let off = arm.iter().map(|a| a * a).sum::<f64>() - arm[i] * arm[i];
+                *self.v.body_inertia.add(3 * t + i) = self.base.inertia[i] + off * load * self.base.mass / all;
+            }
+        }
+        if (c.task == 3) != self.rough {
+            self.rough = c.task == 3;
+            if !self.rough {
+                self.ground = Ground::new();
+                for i in 0..3 { *self.v.body_ipos.add(3 * t + i) = self.base.com[i]; *self.v.body_inertia.add(3 * t + i) = self.base.inertia[i]; }
+            }
+            gs_field(self.m, self.rough as c_int);
+        }
+        if self.rough {
+            self.ground.make(r, k);
+            self.ground.write(std::slice::from_raw_parts_mut(self.v.field, ground::SIDE * ground::SIDE));
+        }
         let (damp, loss) = (0.1 + r.range(0., 0.4) * k, 0.2 + r.range(-0.1, 0.3) * k);
         for i in 6..18 { *self.v.damping.add(i) = damp; *self.v.frictionloss.add(i) = loss; }
         self.strength = r.range(1. - 0.12 * k, 1. + 0.08 * k);
@@ -200,6 +247,13 @@ impl Env {
         let q = self.q();
         q[..7].copy_from_slice(&[0., 0., STAND_Z + 0.03, (yaw / 2.).cos(), 0., 0., (yaw / 2.).sin()]);
         q[7..].copy_from_slice(&joints);
+        if self.rough {
+            let r = &mut self.rng;
+            (q[0], q[1]) = (r.range(-1.5, 1.5), r.range(-1.5, 1.5));
+            let mut z = f64::MIN;
+            for i in -3..=3 { for j in -3..=3 { z = z.max(self.ground.at(q[0] + 0.1 * i as f64, q[1] + 0.1 * j as f64)); } }
+            q[2] += z;
+        }
         self.u()[..6].copy_from_slice(&vel);
         if (c.task == 2) != self.rise { self.rise = c.task == 2; gs_self_contact(self.m, self.rise as c_int); }
         if self.rise {
@@ -276,6 +330,7 @@ impl Env {
         }
         self.goal = next;
         self.t += 1;
+        let floor = self.floor();
         self.clock += TICK;
         if !self.rise && self.moving() { self.phase = (self.phase + GAIT_HZ * TICK) % 1.; }
 
@@ -284,7 +339,7 @@ impl Env {
         let g = rotate_inv(&q[3..7], [0., 0., -1.]);
         let v = rotate_inv(&q[3..7], [u[0], u[1], u[2]]);
         let bits = gs_contacts(self.m, self.d, &self.v);
-        let fell = !finite || !self.rise && (g[2] > -0.6 || q[2] < 0.13);
+        let fell = !finite || !self.rise && (g[2] > -0.6 || q[2] - floor < 0.13);
 
         let track = (-(sq(self.cmd[0] - v[0]) + sq(self.cmd[1] - v[1])) / 0.2).exp();
         let turn = (-sq(self.cmd[2] - u[5]) / 0.15).exp();
@@ -293,7 +348,7 @@ impl Env {
         let exact = (-(sq(self.drift[0]) + sq(self.drift[1]) + 0.3 * sq(self.drift[2])) / 0.004).exp();
         let (pitch, roll) = (self.cmd[4], self.cmd[5]);
         let tilt = sq(g[0] - pitch.sin()) + sq(g[1] + roll.sin() * pitch.cos());
-        let height = sq(q[2] - STAND_Z - self.cmd[3]);
+        let height = sq(q[2] - floor - STAND_Z - self.cmd[3]).min(if self.ground.flat { 1. } else { 0.01 });
         // Trot clock: FR and RL together, FL and RR half a period later. Lift is a half sine in swing.
         let (mut gait, mut slip) = (0., 0.);
         for i in 0..4 {
@@ -304,7 +359,7 @@ impl Env {
             let p = (self.phase + if i == 0 || i == 3 { 0. } else { 0.5 }) % 1.;
             let want = if self.moving() && p > 0.5 { SWING * ((p - 0.5) * std::f64::consts::TAU).sin() } else { 0. };
             // Linear in height, so more lift always pays. A foot that stays down in swing gets little.
-            let lift = (f[2] - 0.023).max(0.);
+            let lift = (f[2] - 0.023 - if self.ground.flat { 0. } else { self.ground.top(f[0], f[1], 0.06) }).max(0.);
             gait += (if self.moving() && p > 0.5 { (1. - 1.5 * (lift - want).abs() / SWING).max(-0.5) } else if down { 1. } else { 0. }) / 4.;
             if down { slip += speed.min(3.); }
         }
@@ -317,7 +372,7 @@ impl Env {
             self.dq[i] = u[6 + i];
         }
         let still = if self.moving() { 0. } else { u[6..].iter().map(|x| x.abs()).sum::<f64>() * 0.02 };
-        let cost = 1.0 * sq(v[2]) + 0.05 * (sq(u[3]) + sq(u[4])) + 4. * tilt + 90. * height + 1.5e-4 * tau2 + 5e-4 * power
+        let cost = 1.0 * sq(v[2]) + 0.05 * (sq(u[3]) + sq(u[4])) + if self.ground.flat { 4. } else { 1.5 } * tilt + 90. * height + 1.5e-4 * tau2 + 5e-4 * power
             + 0.012 * rate + 0.006 * jerk + 1e-7 * acc + 0.25 * pose + 0.08 * slip + still + if bits & 16 != 0 { 1. } else { 0. };
         let mut rew = 1.5 * track + 1.0 * turn + 1.0 * exact + 1.5 * gait - cost.min(4.);
         let mut out = [track, turn, gait, -cost.min(4.), power, (v[0] - self.cmd[0]).abs()];
@@ -367,6 +422,7 @@ impl Env {
                 let u = self.u();
                 u[0] += kick[0]; u[1] += kick[1]; u[5] += kick[2];
             }
+            if self.rough { self.wrap(); }
             self.observe(c.random);
         }
         ((rew * TICK) as f32, if fell { 1 } else if timeout { 2 } else { 0 })
@@ -378,8 +434,8 @@ impl Env {
         let bits = gs_contacts(self.m, self.d, &self.v);
         let mut p = [0f64; PRIV];
         p[..3].copy_from_slice(&v);
-        p[3] = (q[2] - STAND_Z) * 5.;
-        for i in 0..4 { p[4 + i] = (bits >> i & 1) as f64; p[13 + i] = (self.foot(i)[2] - 0.023) * 10.; }
+        p[3] = (q[2] - self.floor() - STAND_Z) * 5.;
+        for i in 0..4 { let f = self.foot(i); p[4 + i] = (bits >> i & 1) as f64; p[13 + i] = (f[2] - 0.023 - self.ground.at(f[0], f[1])) * 10.; }
         p[8..13].copy_from_slice(&[self.mu - 0.8, self.mass * 0.3, (self.strength - 1.) * 5., self.delay as f64 - 2., (self.kp / KP - 1.) * 5.]);
         if self.jump { let e = self.jump_error(); for i in 0..3 { p[17 + i] = e[i] * 5.; } }
         else if !self.rise { for i in 0..3 { p[17 + i] = self.drift[i] * 5.; } }

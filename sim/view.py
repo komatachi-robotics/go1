@@ -10,7 +10,10 @@ import cv2
 import mujoco
 import numpy as np
 
-m = mujoco.MjModel.from_xml_path(sys.argv[1])
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import world  # noqa: E402
+
+m = world.load(sys.argv[1])
 d = mujoco.MjData(m)
 draw = mujoco.Renderer(m, 360, 640)
 cam = mujoco.MjvCamera()

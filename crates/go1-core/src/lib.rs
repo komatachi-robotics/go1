@@ -104,6 +104,13 @@ impl Safety {
         true
     }
 
+    /// End driving without a fault. Only when the robot lies folded and still; else the target timeout brakes it.
+    pub fn release(&mut self, st: &LowState) -> bool {
+        if self.mode != CoreMode::Active || !startup_pose(st) { return false; }
+        (self.mode, self.active_s, self.rising) = (CoreMode::Passive, 0.0, None);
+        true
+    }
+
     pub fn trip(&mut self, f: Fault) -> LowCmd {
         if self.mode == CoreMode::Fault { return brake(); }
         self.fault = f;
@@ -394,6 +401,23 @@ mod tests {
         let mut s = Safety::new(500.0);
         s.trip(Fault::Remote);
         assert!(!s.recover(&state([0.0, 1.2, -2.0])));
+    }
+
+    #[test]
+    fn release_needs_a_folded_still_robot_and_allows_a_new_start() {
+        let lying = state([0.0, 1.2, -2.7]);
+        let t = targets([0.0, 1.2, -2.7], 40.0);
+        let mut s = Safety::new(500.0);
+        assert!(!s.release(&lying), "nothing to release");
+        s.step(Some(&lying), Some((&t, 0)));
+        assert!(!s.release(&state(STAND)), "a standing robot would drop");
+        assert_eq!(s.mode(), CoreMode::Active);
+        assert!(s.release(&lying));
+        assert_eq!((s.step(Some(&lying), None), s.fault()), (LowCmd::default(), Fault::None));
+        s.step(Some(&lying), Some((&t, 0)));
+        assert_eq!(s.mode(), CoreMode::Active);
+        s.trip(Fault::Remote);
+        assert!(!s.release(&lying) && s.fault() == Fault::Remote, "a fault stays");
     }
 
     #[test]

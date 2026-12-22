@@ -67,7 +67,13 @@ def main():
                 time.sleep(.5)
                 assert body()[-1][2] > .24, "not standing"
                 print(f"fall and get up: {time.monotonic() - start - .5:.1f} s")
-        ctl("lie-down"); wait("passive", 6)
+        for again in (True, False):
+            ctl("lie-down"); wait("passive", 6)
+            time.sleep(1)  # lying is not a fault: it can stand up again
+            wait("passive", .1)
+            if again:
+                ctl("stand"); wait("standing", 6)
+        print("lie down, stand up again, lie down")
         assert s.board.poll() is None
         print("API chain passed")
     finally:

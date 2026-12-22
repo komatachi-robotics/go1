@@ -6,6 +6,7 @@
 pub mod bms;
 pub mod lockout;
 pub mod core;
+pub mod points;
 pub mod policy;
 pub mod remote;
 pub mod low;

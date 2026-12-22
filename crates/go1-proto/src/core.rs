@@ -14,6 +14,8 @@ pub const TARGET_MAGIC: [u8; 4] = *b"G1LC";
 pub const STOP_MAGIC: [u8; 4] = *b"G1ST";
 /// Ask go1-core for one try to get up. Accepted only after a tilt stop, when the robot lies still.
 pub const RECOVER_MAGIC: [u8; 4] = *b"G1RC";
+/// The robot lies folded: switch the motors off without a fault, ready to stand up again.
+pub const RELEASE_MAGIC: [u8; 4] = *b"G1RL";
 /// Code of go1-core's `Fault::Tilt`.
 pub const TILT_FAULT: u8 = 1;
 pub const SUBSCRIBE_MAGIC: [u8; 4] = *b"G1SB";

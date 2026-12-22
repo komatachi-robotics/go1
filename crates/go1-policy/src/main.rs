@@ -15,7 +15,7 @@
 
 use go1_policy::walk::{self, Walk, JUMP_HEIGHT, JUMP_LENGTH, JUMP_TIME};
 use go1_policy::{gravity, yaw, MAX_YAW, Command, Gait, HeadingHold, Policy, Sensors, DEFAULT_Q, DT};
-use go1_proto::core::{charge_permits_motion, CoreMode, CoreState, JointTarget, Targets, RECOVER_MAGIC, STOP_MAGIC, SUBSCRIBE_MAGIC, TILT_FAULT};
+use go1_proto::core::{charge_permits_motion, CoreMode, CoreState, JointTarget, Targets, RECOVER_MAGIC, RELEASE_MAGIC, STOP_MAGIC, SUBSCRIBE_MAGIC, TILT_FAULT};
 use go1_nav::odom::{Odometry, Sample};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
@@ -270,6 +270,8 @@ fn run(args: &[String]) {
 /// Lying pose, robot order: legs folded under the body (calf at go1-core's limit).
 const LIE_Q: [f32; 12] = [-0.1, 1.2, -2.7, 0.1, 1.2, -2.7, -0.1, 1.2, -2.7, 0.1, 1.2, -2.7];
 /// Loss of the high-level command stream latches Stopped.
+/// Time for go1-core to be ready again after lying down.
+const REST: Duration = Duration::from_secs(1);
 const CMD_STALE: Duration = Duration::from_millis(300);
 
 fn rpy(q: [f32; 4]) -> [f32; 3] {
@@ -323,6 +325,7 @@ fn serve() {
     let mut client = None;
     let mut phase = Phase::Passive;
     let mut blend: Option<Blend> = None;
+    let mut lying: Option<Instant> = None;
     let mut slowing: Option<Instant> = None;
     let mut hold = HeadingHold::default();
     let (mut seq, mut tick, mut sub_tick) = (0u32, 0u64, 0u64);
@@ -385,7 +388,7 @@ fn serve() {
             let _ = sock.send(&STOP_MAGIC);
         }
         match (phase, action) {
-            (Phase::Passive, Action::Stand) => { blend = Some(Blend::new(q_now, DEFAULT_Q, 3.0)); phase = Phase::StandingUp; }
+            (Phase::Passive, Action::Stand) if lying.is_none_or(|t: Instant| t.elapsed() > REST) => { blend = Some(Blend::new(q_now, DEFAULT_Q, 3.0)); phase = Phase::StandingUp; }
             (Phase::StandingUp | Phase::Standing, Action::LieDown) => {
                 let from = blend.as_ref().map_or(DEFAULT_Q, |b| b.at().0);
                 blend = Some(Blend::new(from, LIE_Q, 3.0)); phase = Phase::LyingDown;
@@ -417,7 +420,7 @@ fn serve() {
         let q = match phase {
             Phase::StandingUp | Phase::LyingDown => {
                 let (q, done) = blend.as_ref().unwrap().at();
-                if done { if phase == Phase::StandingUp { phase = Phase::Standing; } else { phase = Phase::Passive; } }
+                if done { if phase == Phase::StandingUp { phase = Phase::Standing; } else { phase = Phase::Passive; lying = Some(Instant::now()); } }
                 Some(q)
             }
             Phase::Standing => Some(DEFAULT_Q),
@@ -482,6 +485,8 @@ fn serve() {
             for i in 0..12 { tg.joints[i] = JointTarget { q: q[i], dq: 0.0, tau: 0.0, kp, kd }; }
             let _ = sock.send(&tg.encode());
         }
+        // Down after lying down: hand the motors back, so that this is not a fault and it can stand up again.
+        if phase == Phase::Passive && st.mode == CoreMode::Active as u8 { let _ = sock.send(&RELEASE_MAGIC); }
         if let Some(to) = client {
             // Heading and position from the pose at the start.
             let mut rpy = rpy(st.quat);

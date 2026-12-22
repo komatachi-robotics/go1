@@ -7,7 +7,7 @@ Model: MuJoCo Menagerie unitree_go1 (position actuators replaced by torque motor
   python3 -I sim/sim_mcu.py <menagerie>/unitree_go1/scene.xml [seconds]
   then: GO1_MCU=127.0.0.1:8007 GO1_CORE_LISTEN=127.0.0.1:8010 GO1_CORE_RT=0 go1-core
         GO1_CORE=127.0.0.1:8010 go1-policy run ...
-Env: SIM_DAMPING (joint damping, default 0.1 N.m.s/rad), SIM_LOG (csv path), SIM_PORT (8007), SIM_VIEW (UDP port of view.py).
+Env: SIM_DAMPING (joint damping, default 0.1 N.m.s/rad), SIM_LOG (csv path), SIM_PORT (8007), SIM_VIEW (UDP ports of view.py and eyes.py), SIM_WORLD, SIM_LOAD (world.py).
 """
 import sys, os, socket, struct, time, math, queue, threading
 import numpy as np
@@ -15,7 +15,9 @@ import mujoco
 
 xml = sys.argv[1]
 duration = float(sys.argv[2]) if len(sys.argv) > 2 else 120.0
-m = mujoco.MjModel.from_xml_path(xml)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import world
+m = world.load(xml)
 d = mujoco.MjData(m)
 TAU_MAX = np.array([23.7, 23.7, 35.55] * 4)
 for i in range(m.nu):  # position servo -> pure torque motor: force = ctrl
@@ -83,7 +85,7 @@ sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.bind(("127.0.0.1", int(os.environ.get("SIM_PORT", "8007"))))
 sock.settimeout(0.002)
 log = open(os.environ["SIM_LOG"], "w", buffering=1) if os.environ.get("SIM_LOG") else None
-view = int(os.environ.get("SIM_VIEW", "0"))
+watchers = [int(p) for p in os.environ.get("SIM_VIEW", "").split(",") if p]
 lines = queue.SimpleQueue()
 def write_log():  # own thread: a busy disk held the 500 Hz loop up for 76 ms
     while (line := lines.get()) is not None: log.write(line)
@@ -117,8 +119,8 @@ while sim_t < duration:
     tilt = math.acos(max(-1, min(1, 1 - 2 * (x * x + y * y))))
     if log and int(sim_t * 50) != int((sim_t - m.opt.timestep) * 50):
         lines.put("%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n" % (sim_t, *d.qpos[:3], *[math.atan2(2*(w*x+y*z),1-2*(x*x+y*y)), math.asin(max(-1,min(1,2*(w*y-z*x)))), math.atan2(2*(w*z+x*y),1-2*(y*y+z*z))], d.qvel[0]))
-    if view and int(sim_t * 25) != int((sim_t - m.opt.timestep) * 25):
-        sock.sendto(d.qpos.tobytes(), ("127.0.0.1", view))
+    if watchers and int(sim_t * 25) != int((sim_t - m.opt.timestep) * 25):
+        for w in watchers: sock.sendto(d.qpos.tobytes(), ("127.0.0.1", w))
     if tilt > 1.2 and not fallen:
         fallen = True; print(f"t={sim_t:.2f} FELL: tilt {tilt:.2f} rad", flush=True)
     if int(sim_t) != last_print:
