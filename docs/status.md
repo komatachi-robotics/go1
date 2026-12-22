@@ -8,6 +8,7 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | Item | State |
 |---|---|
 | `walk.bin`, our own walking policy | Tested in simulation through `go1-core`: 9 motions, no falls. **Not yet on the robot** |
+| `jump.bin`, our own jumping policy: 6-20 cm high, up to 0.6 m long | Tested in simulation through `go1-core`: 6 jumps, all landed; also through `go1ctl`. **Not yet on the robot** |
 | `go1-watch`: battery, remote, joints | Tested against the simulated board. **Not yet on the robot** |
 | Stop from the handheld remote (`L2 + B`) | Fault test in simulation. **Not yet on the robot** |
 | ROS 2 driver + CRC relay: stand, walk, lie down, odometry, IMU, battery | Tested, on a Mac and on the robot's Nano |

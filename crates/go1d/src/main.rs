@@ -268,11 +268,12 @@ fn main() {
     let sim_image = env("GO1_SIM_IMAGE", "");
     {
         let shared = shared.clone();
-        if sim {
+        if sim && !policy {
             eprintln!("go1d: SIMULATION, no robot is commanded");
             std::thread::spawn(move || sim_loop(shared));
         } else if policy {
             let addr = env("GO1_POLICY_ADDR", "127.0.0.1:8011");
+            go1_proto::lockout::simulation(&[&addr]);
             eprintln!("go1d: policy backend, go1-policy serve at {addr}");
             std::thread::spawn(move || policy_loop(shared, addr));
         } else {

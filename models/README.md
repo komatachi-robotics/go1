@@ -18,6 +18,22 @@ Also measured with `walk.bin`: back 0.5 gives 0.46 m/s, turn 0.8 gives 0.77 rad/
 0.5 m/s gives 0.44 m/s. **It has not run on the robot.** `wtw.bin` has.
 
 
+`jump.bin`: our own jumping policy, trained in 20 minutes with `sim/train_walk.py --task jump`. It crouches,
+pushes, pulls the feet up, lands and stands. Rise is the body height above take-off (0.30 m). Measured in
+simulation through the real `go1-core`, one run each, all landed:
+
+| Command | Rise | Length |
+|---|---:|---:|
+| 8 cm, in place | 8.3 cm | 0.03 m |
+| 15 cm, in place | 16.0 cm | 0.00 m |
+| 20 cm, in place | 21.1 cm | 0.02 m |
+| 10 cm, 0.3 m | 10.0 cm | 0.31 m |
+| 15 cm, 0.6 m | 13.5 cm | 0.51 m |
+| 20 cm, 0.6 m | 18.1 cm | 0.53 m |
+
+With random mass, friction, delay, noise and pushes in the fast simulator, 98 to 100 % of 64 robots land and
+stand for each command in its scoreboard. Flat ground only. **It has not run on the robot.**
+
 `wtw.bin`: the pretrained gait-conditioned policy from walk-these-ways
 (Margolis and Agrawal, "Walk These Ways", CoRL 2022, MIT license, see `WTW-LICENSE`),
 checkpoint `gait-conditioned-agility/pretrain-v0`, exported with `sim/export_wtw.py`.

@@ -141,13 +141,16 @@ mod tests {
         b
     }
 
-    /// The released model gives the numbers that PyTorch gives (written by sim/export_walk.py).
+    /// The released models give the numbers that PyTorch gives (written by sim/export_walk.py).
     #[test]
     fn equals_pytorch() {
-        let mut w = Walk::load(include_bytes!("../../../models/walk.bin")).unwrap();
         let x: [f32; INPUT] = std::array::from_fn(|i| ((i as f64 * 0.37).sin() * 0.4) as f32);
-        let want: Vec<f32> = include_str!("walk_ref.txt").split_whitespace().map(|v| v.parse().unwrap()).collect();
-        for (a, b) in w.infer(&x).iter().zip(&want) { assert!((a - b).abs() < 2e-3, "{a} {b}"); }
+        for (model, want) in [(&include_bytes!("../../../models/walk.bin")[..], include_str!("walk_ref.txt")),
+                              (&include_bytes!("../../../models/jump.bin")[..], include_str!("jump_ref.txt"))] {
+            let want: Vec<f32> = want.split_whitespace().map(|v| v.parse().unwrap()).collect();
+            assert_eq!(want.len(), 12);
+            for (a, b) in Walk::load(model).unwrap().infer(&x).iter().zip(&want) { assert!((a - b).abs() < 2e-3, "{a} {b}"); }
+        }
     }
 
     /// The jump command and clock are visible only while the jump runs, as in the simulator.
