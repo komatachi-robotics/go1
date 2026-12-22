@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 go1-proto = { path = "../go1-proto" }
+go1-nav = { path = "../go1-nav" }
 
 [dev-dependencies]
 serde_json = "1"

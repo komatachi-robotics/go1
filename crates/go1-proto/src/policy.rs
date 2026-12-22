@@ -5,7 +5,7 @@ pub const POLICY_PORT: u16 = 8011;
 pub const CMD_MAGIC: [u8; 4] = *b"G1PC";
 pub const STATUS_MAGIC: [u8; 4] = *b"G1PS";
 pub const CMD_LEN: usize = 36;
-pub const STATUS_LEN: usize = 40;
+pub const STATUS_LEN: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[repr(u8)]
@@ -97,6 +97,9 @@ pub struct PolicyStatus {
     pub rpy: [f32; 3],
     pub gyro: [f32; 3],
     pub tick: u32,
+    /// Leg odometry in the frame of the start pose: position, m, and speed, m/s. x forward, y left, z up.
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
 }
 
 impl PolicyStatus {
@@ -110,6 +113,8 @@ impl PolicyStatus {
         for i in 0..3 {
             b[12 + i * 4..16 + i * 4].copy_from_slice(&self.rpy[i].to_le_bytes());
             b[24 + i * 4..28 + i * 4].copy_from_slice(&self.gyro[i].to_le_bytes());
+            b[40 + i * 4..44 + i * 4].copy_from_slice(&self.position[i].to_le_bytes());
+            b[52 + i * 4..56 + i * 4].copy_from_slice(&self.velocity[i].to_le_bytes());
         }
         b[36..40].copy_from_slice(&self.tick.to_le_bytes());
         b
@@ -120,6 +125,7 @@ impl PolicyStatus {
             seq: u32::from_le_bytes(b[4..8].try_into().unwrap()), phase: Phase::from_u8(b[8]), core_fault: b[9], soc: b[10],
             rpy: [f(b, 12), f(b, 16), f(b, 20)], gyro: [f(b, 24), f(b, 28), f(b, 32)],
             tick: u32::from_le_bytes(b[36..40].try_into().unwrap()),
+            position: [f(b, 40), f(b, 44), f(b, 48)], velocity: [f(b, 52), f(b, 56), f(b, 60)],
         })
     }
 }
@@ -135,7 +141,7 @@ mod tests {
         let mut b = c.encode(); b[12..16].copy_from_slice(&f32::NAN.to_le_bytes()); assert_eq!(PolicyCmd::decode(&b), None);
         let mut b = c.encode(); b[8] = 9; assert_eq!(PolicyCmd::decode(&b), None);
         assert_eq!(PolicyCmd::decode(&c.encode()[..35]), None);
-        let s = PolicyStatus { seq: 9, phase: Phase::Walking, core_fault: 0, soc: 80, rpy: [0.1, -0.2, 1.0], gyro: [0.0, 0.5, 0.0], tick: 1234 };
+        let s = PolicyStatus { seq: 9, phase: Phase::Walking, core_fault: 0, soc: 80, rpy: [0.1, -0.2, 1.0], gyro: [0.0, 0.5, 0.0], tick: 1234, position: [1.0, -2.0, 0.3], velocity: [0.5, 0.1, -0.1] };
         assert_eq!(PolicyStatus::decode(&s.encode()), Some(s));
         let (c, s) = (PolicyCmd { action: Action::Jump, ..c }, PolicyStatus { phase: Phase::Jumping, ..s });
         assert_eq!((PolicyCmd::decode(&c.encode()), PolicyStatus::decode(&s.encode())), (Some(c), Some(s)));

@@ -16,6 +16,7 @@
 use go1_policy::walk::{self, Walk, JUMP_HEIGHT, JUMP_LENGTH, JUMP_TIME};
 use go1_policy::{gravity, yaw, MAX_YAW, Command, Gait, HeadingHold, Policy, Sensors, DEFAULT_Q, DT};
 use go1_proto::core::{charge_permits_motion, CoreMode, CoreState, JointTarget, Targets, RECOVER_MAGIC, STOP_MAGIC, SUBSCRIBE_MAGIC, TILT_FAULT};
+use go1_nav::odom::{Odometry, Sample};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
@@ -143,7 +144,7 @@ fn checked_state(packet: &[u8], prev: Option<&CoreState>) -> Result<CoreState, &
     Ok(st)
 }
 
-fn update_state(sock: &UdpSocket, last: &mut Option<CoreState>, at: &mut Instant) -> Result<(), &'static str> {
+fn update_state(sock: &UdpSocket, last: &mut Option<CoreState>, at: &mut Instant, odom: &mut Odometry) -> Result<(), &'static str> {
     // Test elapsed time before draining. Buffered data cannot revive a stalled policy.
     if last.is_some() && at.elapsed() > STATE_DEADLINE { return Err("core telemetry expired"); }
     let mut packet = [0; 512];
@@ -152,7 +153,13 @@ fn update_state(sock: &UdpSocket, last: &mut Option<CoreState>, at: &mut Instant
             Ok(n) => {
                 // The last good state stays, with the new fault, so the control page can show the reason.
                 if let (Some(l), Some(s)) = (last.as_mut(), CoreState::decode(&packet[..n])) { l.fault = s.fault; }
-                *last = Some(checked_state(&packet[..n], last.as_ref())?);
+                let new = checked_state(&packet[..n], last.as_ref())?;
+                // Every 500 Hz sample counts: feet touch down between policy steps.
+                if let Some(old) = last.as_ref() {
+                    let dt = new.tick.wrapping_sub(old.tick) as f32 * 0.002;
+                    odom.update(&Sample { quat: new.quat, gyro: new.gyro, accel: new.accel, q: &new.q, dq: &new.dq, tau: &new.tau }, dt);
+                }
+                *last = Some(new);
                 *at = Instant::now();
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
@@ -189,6 +196,7 @@ fn run(args: &[String]) {
     let t_done = t_end + 3.0;
     let blend = |a: &[f32; 12], b: &[f32; 12], x: f32| { let s = x * x * (3.0 - 2.0 * x); std::array::from_fn(|i| a[i] + s * (b[i] - a[i])) };
 
+    let mut odom = Odometry::default();
     let mut latest = Some(first);
     let mut last_rx = Instant::now();
     let (mut seq, mut worst_us, mut max_tilt) = (0u32, 0f64, 0f32);
@@ -204,7 +212,7 @@ fn run(args: &[String]) {
         let deadline = t0 + Duration::from_millis(20 * tick as u64);
         if let Some(d) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(d); }
         tick += 1;
-        if let Err(why) = update_state(&sock, &mut latest, &mut last_rx) {
+        if let Err(why) = update_state(&sock, &mut latest, &mut last_rx, &mut odom) {
             let fault = latest.and_then(|s| go1_proto::core::fault_text(s.fault));
             stop = Some(fault.map_or(why.to_owned(), |f| format!("{why}: {f}")));
             break;
@@ -309,6 +317,7 @@ fn serve() {
 
     let mut b = [0u8; 512];
     let mut last: Option<CoreState> = None;
+    let (mut odom, mut origin) = (Odometry::default(), None);
     let mut last_rx = Instant::now();
     let mut cmd = PolicyCmd::default();
     let mut cmd_at: Option<Instant> = None;
@@ -323,6 +332,7 @@ fn serve() {
         let deadline = t0 + Duration::from_millis(20 * tick);
         if let Some(d) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(d); }
         tick += 1;
+        let woke = deadline.elapsed();
         if tick >= sub_tick { let _ = sock.send(&SUBSCRIBE_MAGIC); sub_tick = tick + 50; } // keep go1-core streaming
         // After a fall: ask go1-core until it accepts. No stop packets meanwhile.
         let recover = phase == Phase::Stopped && cmd.action == Action::GetUp && rise_ready && riser.is_some()
@@ -334,7 +344,7 @@ fn serve() {
             } else {
                 let _ = sock.send(&RECOVER_MAGIC);
             }
-        } else if let Err(why) = update_state(&sock, &mut last, &mut last_rx) {
+        } else if let Err(why) = update_state(&sock, &mut last, &mut last_rx, &mut odom) {
             halt(&mut phase, why);
             let _ = sock.send(&STOP_MAGIC);
         }
@@ -463,7 +473,8 @@ fn serve() {
             Phase::Passive | Phase::Stopped => None,
         };
         if q.is_some() && deadline.elapsed() >= POLICY_PERIOD {
-            halt(&mut phase, "missed policy deadline");
+            // Woke late: the computer was busy. Otherwise this program was slow.
+            halt(&mut phase, &format!("missed policy deadline: woke {:.1} ms late, done after {:.1} ms", woke.as_secs_f32() * 1e3, deadline.elapsed().as_secs_f32() * 1e3));
             let _ = sock.send(&STOP_MAGIC);
         } else if let Some(q) = q {
             seq += 1;
@@ -473,7 +484,13 @@ fn serve() {
             let _ = sock.send(&tg.encode());
         }
         if let Some(to) = client {
-            let status = PolicyStatus { seq: cmd.seq, phase, core_fault: st.fault, soc: st.soc, rpy: rpy(st.quat), gyro: st.gyro, tick: tick as u32 };
+            // Heading and position from the pose at the start.
+            let mut rpy = rpy(st.quat);
+            let (s, c) = origin.get_or_insert(rpy[2]).sin_cos();
+            rpy[2] = go1_nav::wrap(rpy[2] - origin.unwrap());
+            let level = |v: [f32; 3]| [c * v[0] + s * v[1], c * v[1] - s * v[0], v[2]];
+            let status = PolicyStatus { seq: cmd.seq, phase, core_fault: st.fault, soc: st.soc, rpy, gyro: st.gyro, tick: tick as u32,
+                                        position: level(odom.position), velocity: level(odom.velocity) };
             let _ = api.send_to(&status.encode(), to);
         }
     }

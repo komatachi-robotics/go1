@@ -36,6 +36,8 @@ bench: build
 	bash sim/sim_test.sh "vx=1.0 secs=4" "vx=2.0 secs=4"
 	$(PY) -B sim/check_sim_battery.py
 	$(PY) -B sim/check_api.py
+	$(PY) -B sim/check_mission.py
+	$(PY) -B sim/check_link.py
 
 # Drive a simulated robot in the browser: http://127.0.0.1:8000
 .PHONY: drive

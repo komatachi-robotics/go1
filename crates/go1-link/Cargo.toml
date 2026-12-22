@@ -1,0 +1,10 @@
+[package]
+name = "go1-link"
+description = "Small encrypted messages between operator and robot, over every radio or cable at once"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chacha20poly1305 = "0.10"
+serde_json = "1"

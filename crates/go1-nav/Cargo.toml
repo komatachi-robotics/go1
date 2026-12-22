@@ -1,0 +1,6 @@
+[package]
+name = "go1-nav"
+description = "Where the robot is, from legs and IMU alone, and how it follows a route and comes back"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

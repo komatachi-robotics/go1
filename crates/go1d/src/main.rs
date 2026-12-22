@@ -9,6 +9,7 @@
 //! "policy" drives `go1-policy serve` (learned policy through go1-core) at GO1_POLICY_ADDR (127.0.0.1:8011).
 //! With the policy backend, /move takes "gait": "trot" | "pronk" | "pace" | "bound".
 
+use go1_nav::route::{Point, Route, Step, Trail};
 use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
 use go1_proto::{HighCmd, HighState, Mode};
 use serde_json::{json, Value};
@@ -44,6 +45,7 @@ enum Goal {
     Stand,                      // stand up and hold
     Move { cmd: HighCmd, until: Instant },
     Jump { height: f32, length: f32, until: Instant }, // policy backend: asked for until `until`, then stand
+    Mission,                    // policy backend: follow Shared::route
     GetUp { until: Instant }, // policy backend, after a fall: asked for until `until`, then stand
     LieDown { since: Instant }, // stand down, then motors off (damping)
 }
@@ -53,6 +55,30 @@ struct Shared {
     state: Option<HighState>,
     policy: Option<PolicyStatus>,
     last_rx: Option<Instant>,
+    route: Option<Route>,
+    trail: Trail,
+    /// What the last mission does or how it ended.
+    mission: &'static str,
+}
+
+/// One 50 Hz step of the mission: forward speed and turn. Ends it when the robot arrives or cannot go on.
+fn mission_step(s: &mut Shared) -> [f32; 2] {
+    let fresh = s.last_rx.is_some_and(|t| t.elapsed() < Duration::from_millis(200));
+    let Some(p) = s.policy.filter(|_| fresh) else { return [0.0; 2] };
+    let here = [p.position[0], p.position[1]];
+    if matches!(p.phase, Phase::Standing | Phase::Walking) { s.trail.add(here); }
+    if s.goal != Goal::Mission { return [0.0; 2]; }
+    let end = match (p.phase, s.route.as_mut()) {
+        (Phase::Standing | Phase::Walking, Some(route)) => match route.step(here, p.rpy[2], 0.02) {
+            Step::Go(v, w) => return [v, w],
+            Step::Arrived => "arrived",
+            Step::Stuck => "stuck",
+        },
+        (Phase::StandingUp, Some(_)) => return [0.0; 2],
+        _ => "stopped",
+    };
+    (s.goal, s.route, s.mission) = (Goal::Stand, None, end);
+    [0.0; 2]
 }
 
 /// Policy backend: 50 Hz PolicyCmd to go1-policy serve, PolicyStatus back.
@@ -70,10 +96,12 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String) {
                 if Instant::now() >= until { s.goal = Goal::Stand; }
             }
             seq += 1;
+            let mission = mission_step(&mut s);
             match s.goal {
                 Goal::Passive => PolicyCmd { seq, action: Action::Passive, ..Default::default() },
                 Goal::Stand => PolicyCmd { seq, action: Action::Stand, ..Default::default() },
                 Goal::Jump { height, length, .. } => PolicyCmd { seq, action: Action::Jump, vx: length, height, ..Default::default() },
+                Goal::Mission => PolicyCmd { seq, action: Action::Walk, vx: mission[0], yaw: mission[1], ..Default::default() },
                 Goal::GetUp { .. } => PolicyCmd { seq, action: Action::GetUp, ..Default::default() },
                 Goal::LieDown { .. } => PolicyCmd { seq, action: Action::LieDown, ..Default::default() },
                 Goal::Move { cmd, .. } => PolicyCmd {
@@ -120,7 +148,7 @@ fn control_loop(shared: Arc<Mutex<Shared>>, robot: String) {
                 // Zero-velocity walk mode: the robot stands still and is ready to walk.
                 Goal::Stand if s.state.as_ref().map_or(false, |st| st.mode == Mode::VelWalk as u8 || st.mode == Mode::StandUp as u8 || st.mode == Mode::ForceStand as u8) =>
                     HighCmd { mode: Mode::VelWalk, gait: 1, ..HighCmd::IDLE },
-                Goal::Stand | Goal::Jump { .. } | Goal::GetUp { .. } => HighCmd { mode: Mode::StandUp, gait: 1, ..HighCmd::IDLE },
+                Goal::Stand | Goal::Jump { .. } | Goal::GetUp { .. } | Goal::Mission => HighCmd { mode: Mode::StandUp, gait: 1, ..HighCmd::IDLE },
                 Goal::Move { cmd, .. } => cmd,
                 Goal::LieDown { since } if now.duration_since(since) < Duration::from_secs(3) =>
                     HighCmd { mode: Mode::StandDown, gait: 0, ..HighCmd::IDLE },
@@ -161,7 +189,7 @@ fn sim_loop(shared: Arc<Mutex<Shared>>) {
             }
             let (mode, vx, vy, yaw) = match s.goal {
                 Goal::Passive => (st.mode, 0.0, 0.0, 0.0),
-                Goal::Stand | Goal::Jump { .. } | Goal::GetUp { .. } => (Mode::VelWalk as u8, 0.0, 0.0, 0.0),
+                Goal::Stand | Goal::Jump { .. } | Goal::GetUp { .. } | Goal::Mission => (Mode::VelWalk as u8, 0.0, 0.0, 0.0),
                 Goal::Move { cmd, .. } => (Mode::VelWalk as u8, cmd.vx, cmd.vy, cmd.yaw_speed),
                 Goal::LieDown { since } if now.duration_since(since) < Duration::from_secs(3) => (Mode::StandDown as u8, 0.0, 0.0, 0.0),
                 Goal::LieDown { .. } => (Mode::Damping as u8, 0.0, 0.0, 0.0),
@@ -194,6 +222,7 @@ fn state_json(s: &Shared) -> Value {
         Goal::Move { .. } => "move",
         Goal::Jump { .. } => "jump",
         Goal::GetUp { .. } => "get_up",
+        Goal::Mission => "mission",
         Goal::LieDown { .. } => "lie_down",
     };
     let connected = s.last_rx.map_or(false, |t| t.elapsed() < Duration::from_secs(1));
@@ -206,7 +235,10 @@ fn state_json(s: &Shared) -> Value {
         v["can_get_up"] = json!(connected && p.phase == Phase::Stopped && p.core_fault == go1_proto::core::TILT_FAULT);
         v["fault"] = json!(go1_proto::core::fault_text(p.core_fault));
         v["battery"] = json!({ "percent": p.soc });
-        v["pose"] = json!({ "roll_deg": r3(p.rpy[0].to_degrees()), "pitch_deg": r3(p.rpy[1].to_degrees()), "yaw_deg": r3(p.rpy[2].to_degrees()) });
+        v["pose"] = json!({ "roll_deg": r3(p.rpy[0].to_degrees()), "pitch_deg": r3(p.rpy[1].to_degrees()), "yaw_deg": r3(p.rpy[2].to_degrees()),
+            "x": r3(p.position[0]), "y": r3(p.position[1]), "z": r3(p.position[2]) });
+        v["velocity"] = json!({ "x": r3(p.velocity[0]), "y": r3(p.velocity[1]) });
+        v["mission"] = json!({ "state": s.mission, "left_m": s.route.as_ref().map(|r| r3(r.left([p.position[0], p.position[1]]))), "way_back_m": r3(s.trail.length()) });
         v["imu"] = json!({ "gyro": p.gyro.iter().map(|&x| r3(x)).collect::<Vec<_>>() });
         return v;
     }
@@ -250,6 +282,30 @@ fn num(body: &Value, key: &str, default: f32) -> Result<f32, String> {
     }
 }
 
+/// POST /goto {"x", "y"} or {"points": [[x, y], ...]}, and /return: back along the way the robot came.
+/// Metres in the frame of the start pose. The mission runs here on the robot: it does not need the caller any more.
+fn start_mission(s: &mut Shared, body: &Value, back: bool, max_vx: f32, max_yaw: f32) -> Result<f32, (u16, &'static str)> {
+    let bad = |_| (400, "values must be numbers");
+    let p = s.policy.ok_or((400, "a mission needs GO1_BACKEND=policy"))?;
+    if !matches!(s.goal, Goal::Stand | Goal::Mission) || !matches!(p.phase, Phase::Standing | Phase::Walking) {
+        return Err((409, "the robot must stand; POST /stand and wait until state.phase is standing"));
+    }
+    let speed = num(body, "speed", 0.5).map_err(bad)?;
+    if !(0.2..=max_vx).contains(&speed) { return Err((400, "speed must be 0.2 m/s to the speed limit")); }
+    let here = [p.position[0], p.position[1]];
+    let points: Vec<Point> = if back { s.trail.back() } else if let Some(list) = body.get("points") {
+        let xy = |v: &Value| Some([v.get(0)?.as_f64()? as f32, v.get(1)?.as_f64()? as f32]);
+        list.as_array().and_then(|a| a.iter().map(xy).collect()).ok_or((400, "points must be [[x, y], ...]"))?
+    } else {
+        if body.get("x").is_none() || body.get("y").is_none() { return Err((400, "goto needs x and y, or points")); }
+        vec![[num(body, "x", 0.0).map_err(bad)?, num(body, "y", 0.0).map_err(bad)?]]
+    };
+    let route = Route::new(points, speed, max_yaw).ok_or((400, "no way to go"))?;
+    let left = route.left(here);
+    (s.route, s.goal, s.mission) = (Some(route), Goal::Mission, if back { "returning" } else { "going" });
+    Ok(left)
+}
+
 fn respond(req: tiny_http::Request, code: u16, body: Value) {
     let header = tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap();
     let _ = req.respond(tiny_http::Response::from_string(body.to_string()).with_status_code(code).with_header(header));
@@ -267,7 +323,7 @@ fn main() {
         .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
         .collect();
 
-    let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, policy: None, last_rx: None }));
+    let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, policy: None, last_rx: None, route: None, trail: Trail::default(), mission: "none" }));
     let backend = env("GO1_BACKEND", "sport");
     let policy = backend == "policy";
     if !policy && backend != "sport" { panic!("GO1_BACKEND must be sport or policy"); }
@@ -318,7 +374,7 @@ fn main() {
                     let _ = req.respond(tiny_http::Response::from_string(PAGE).with_header(h));
                 }
                 (false, "/" | "/info") => respond(req, 200, json!({
-                    "endpoints": ["GET /", "GET /info", "GET /state", "GET /camera/{name}.jpg", "POST /move", "POST /jump", "POST /get_up", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
+                    "endpoints": ["GET /", "GET /info", "GET /state", "GET /camera/{name}.jpg", "POST /move", "POST /jump", "POST /get_up", "POST /goto", "POST /return", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
                     "cameras": if sim_image.is_empty() { cameras.iter().map(|c| c.0.clone()).collect::<Vec<_>>() } else { vec!["sim".into()] }, "limits": limits })),
                 (false, "/state") => {
                     let v = state_json(&shared.lock().unwrap());
@@ -350,7 +406,8 @@ fn main() {
                 (true, "/stand") | (true, "/stop") => {
                     let mut s = shared.lock().unwrap();
                     // /stop never makes a lying robot stand up.
-                    if url == "/stand" || matches!(s.goal, Goal::Move { .. }) {
+                    if s.goal == Goal::Mission { (s.route, s.mission) = (None, "cancelled"); }
+                    if url == "/stand" || matches!(s.goal, Goal::Move { .. } | Goal::Mission) {
                         s.goal = Goal::Stand;
                     }
                     drop(s);
@@ -363,6 +420,15 @@ fn main() {
                 (true, "/passive") => {
                     shared.lock().unwrap().goal = Goal::Passive;
                     respond(req, 200, json!({ "ok": true }))
+                }
+                (true, "/goto") | (true, "/return") => {
+                    let mut s = shared.lock().unwrap();
+                    let answer = start_mission(&mut s, &body, url == "/return", max_vx, max_yaw);
+                    drop(s);
+                    match answer {
+                        Ok(m) => respond(req, 202, json!({ "ok": true, "metres": r3(m) })),
+                        Err((code, why)) => respond(req, code, json!({ "error": why })),
+                    }
                 }
                 (true, "/get_up") => {
                     let mut s = shared.lock().unwrap();

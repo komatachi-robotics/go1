@@ -79,6 +79,8 @@ def main():
     N, T, gamma, lam = a.robots, 24, .99, .95
     env = Go1(N, a.threads, a.seed, task=a.task)
     net = Agent(env.obs_n, env.priv_n, env.act_n)
+    if a.task == "rise":
+        nn.init.constant_(net.log_std, .2)  # large first motions, or it never rolls over
     opt = torch.optim.Adam(net.parameters(), 1e-3)
     it, lr, level, best = 0, 1e-3, 0., 0.
     if a.resume:
@@ -134,7 +136,7 @@ def main():
                 v = net.value(o, p)
                 clipped = v0 + (v - v0).clamp(-.2, .2)
                 loss = (-torch.min(ratio * ad, ratio.clamp(.8, 1.2) * ad).mean()
-                        + torch.max((v - rt) ** 2, (clipped - rt) ** 2).mean() - .004 * net.log_std.sum())
+                        + torch.max((v - rt) ** 2, (clipped - rt) ** 2).mean() - (.01 if a.task == "rise" else .004) * net.log_std.sum())
                 opt.zero_grad(); loss.backward()
                 nn.utils.clip_grad_norm_(net.parameters(), 1.)
                 with torch.no_grad():
