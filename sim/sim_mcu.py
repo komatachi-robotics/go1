@@ -56,7 +56,7 @@ def state():
     w, x, y, z = d.qpos[3:7]
     struct.pack_into("<4f", b, 22, w, x, y, z)
     struct.pack_into("<3f", b, 38, *d.qvel[3:6])  # free joint angular velocity is in the body frame
-    R = np.empty(9); mujoco.mju_quat2Mat(R, d.qpos[3:7]); g = R.reshape(3, 3).T @ np.array([0, 0, 9.81])
+    R = np.empty(9); mujoco.mju_quat2Mat(R, d.qpos[3:7]); g = R.reshape(3, 3).T @ (d.qacc[:3] + np.array([0, 0, 9.81]))
     struct.pack_into("<3f", b, 50, *g)
     roll = math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)); pitch = math.asin(max(-1, min(1, 2 * (w * y - z * x))))
     yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))

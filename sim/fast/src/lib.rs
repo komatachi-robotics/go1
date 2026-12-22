@@ -340,15 +340,17 @@ impl Env {
             out = [rise, place, feet, -cost.min(4.), power, e[0].abs()];
         }
         if self.rise {
-            let up = sq((1. - g[2]) / 2.);
+            // Linear, so the first part of a roll from the back pays as much as the last.
+            let turned = (1. - g[2]) / 2.;
+            let up = sq(turned);
             let high = up * ((q[2] - 0.08) / (STAND_Z - 0.08)).clamp(0., 1.);
             let near = up * (-(0..12).map(|i| sq(q[7 + i] - DEFAULT_Q[i])).sum::<f64>() / 1.5).exp();
             let feet = up * (bits & 15).count_ones() as f64 / 4.;
             let fast = u[6..].iter().map(|x| sq((x.abs() - 10.).max(0.))).sum::<f64>();
             // Quiet once it stands: the walking policy takes over from there.
             let calm = near * u[6..].iter().map(|x| x.abs()).sum::<f64>() * 0.03;
-            let cost = 1.0e-4 * tau2 + 0.01 * rate + 0.005 * jerk + 5e-8 * acc + 0.01 * fast + calm + 0.3 * (bits >> 4 & 1) as f64;
-            rew = 1.0 * up + 1.5 * high + 2.0 * near + 0.5 * feet - cost.min(3.);
+            let cost = 3.0e-5 * tau2 + 0.003 * rate + 0.0015 * jerk + 1e-8 * acc + 0.01 * fast + calm + 0.3 * up * (bits >> 4 & 1) as f64;
+            rew = 2.0 * turned + 1.5 * high + 2.0 * near + 0.5 * feet - cost.min(3.);
             out = [up, high, near, -cost.min(3.), power, (q[2] - STAND_Z).abs()];
         }
         if !finite { rew = 0.; }

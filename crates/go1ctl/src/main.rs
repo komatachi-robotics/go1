@@ -2,6 +2,7 @@
 //!
 //!   go1ctl state | battery | stand | stop | lie-down | get-up | passive
 //!   go1ctl move <vx> <vy> <yaw> <seconds>
+//!   go1ctl goto <x m> <y m> [speed m/s] | return      go to a point; go back the same way
 //!   go1ctl jump <height m> [length m]
 //!   go1ctl camera <name> <file.jpg>
 //!
@@ -45,6 +46,13 @@ fn run() -> Result<(), String> {
         }
         ["stand"] => request("POST", "/stand", None)?,
         ["stop"] => request("POST", "/stop", None)?,
+        ["goto", x, y, v @ ..] if v.len() < 2 => {
+            let n = |s: &str| s.parse::<f64>().map_err(|_| format!("not a number: {s}"));
+            let mut b = json!({ "x": n(x)?, "y": n(y)? });
+            if let [v] = v { b["speed"] = json!(n(v)?); }
+            request("POST", "/goto", Some(&b))?
+        }
+        ["return"] => request("POST", "/return", None)?,
         ["get-up"] => request("POST", "/get_up", None)?,
         ["lie-down"] => request("POST", "/lie_down", None)?,
         ["passive"] => request("POST", "/passive", None)?,
@@ -74,7 +82,7 @@ fn run() -> Result<(), String> {
             println!("{} bytes -> {file}", b.len());
             return Ok(());
         }
-        _ => return Err("usage: go1ctl state|battery|stand|stop|lie-down|get-up|passive | move <vx> <vy> <yaw> <s> | jump <height> [length] | camera <name> <file>".into()),
+        _ => return Err("usage: go1ctl state|battery|stand|stop|lie-down|get-up|passive | move <vx> <vy> <yaw> <s> | goto <x> <y> [speed] | return | jump <height> [length] | camera <name> <file>".into()),
     };
     println!("{}", String::from_utf8_lossy(&body));
     if status < 300 { Ok(()) } else { Err(format!("http {status}")) }

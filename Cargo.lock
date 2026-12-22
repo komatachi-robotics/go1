@@ -463,9 +463,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "go1-nav"
+version = "0.2.0"
+
+[[package]]
 name = "go1-policy"
 version = "0.2.0"
 dependencies = [
+ "go1-nav",
  "go1-proto",
  "serde_json",
 ]
@@ -497,6 +502,7 @@ dependencies = [
 name = "go1d"
 version = "0.2.0"
 dependencies = [
+ "go1-nav",
  "go1-proto",
  "serde_json",
  "tiny_http",
