@@ -63,6 +63,8 @@ pub fn startup_pose(st: &LowState) -> bool {
 const GENTLE_RATE: f32 = 0.5;
 const GENTLE_KP: f32 = 15.0;
 const GENTLE_TAU: f32 = 5.0;
+/// On a stand limp legs fall inward and cross. The hips open to this angle first, then the legs unfold.
+const GENTLE_HIP: f32 = 0.25;
 
 /// Longest try to get up, s. The tilt limit returns after RISEN_S within 0.4 rad of upright.
 pub const RISE_LIMIT_S: f32 = 6.0;
@@ -203,9 +205,10 @@ impl Safety {
         let rate = if self.gentle { GENTLE_RATE } else if self.active_s < SOFT_START_S { RATE_SOFT } else { RATE_MAX };
         let max_step = rate * self.dt;
         let mut cmd = LowCmd::default();
+        let crossed = self.gentle && st.motors.iter().step_by(3).any(|m| m.q.abs() > GENTLE_HIP);
         for i in 0..JOINTS {
             let (k, j) = (i % 3, &t.joints[i]);
-            let want = j.q.clamp(Q_MIN[k], Q_MAX[k]);
+            let want = if crossed && k != 0 { self.cmd_q[i] } else { j.q.clamp(Q_MIN[k], Q_MAX[k]) };
             let q = self.cmd_q[i] + (want - self.cmd_q[i]).clamp(-max_step, max_step);
             self.cmd_q[i] = q;
             if self.gentle {
@@ -455,6 +458,12 @@ mod tests {
         t.joints[1].tau = 20.0;
         let mut c = s.step(Some(&hanging), Some((&t, 0)));
         assert!((c.motors[1].q - 0.301).abs() < 1e-4, "0.5 rad/s: {}", c.motors[1].q);
+        let mut crossed = state([0.0, 0.3, -2.7]);
+        crossed.motors[3].q = -0.67;
+        let mut s = Safety::gentle(500.0);
+        for _ in 0..500 { c = s.step(Some(&crossed), Some((&t, 0))); }
+        assert!(c.motors[1].q == 0.3 && c.motors[5].q == -2.7 && c.motors[3].q > -0.67, "hips first");
+        let mut s = Safety::gentle(500.0);
         // The leg is held fast: the torque stays small however long it takes.
         for _ in 0..5000 { c = s.step(Some(&hanging), Some((&t, 0))); }
         for (m, st) in c.motors.iter().zip(&hanging.motors) { assert!(m.kp * (m.q - st.q).abs() <= GENTLE_TAU + 1e-3 && m.tau == 0.0); }

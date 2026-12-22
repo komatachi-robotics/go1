@@ -14,7 +14,7 @@ from stack import BIN, Stack
 
 
 def run(gentle):
-    s = Stack(60, port=18920, world="stand", gentle=gentle)
+    s = Stack(60, port=18980, world="stand", gentle=gentle)
 
     def ctl(*args):
         return json.loads(subprocess.run([BIN / "go1ctl", *args], env=s.env, capture_output=True, text=True, check=True).stdout)

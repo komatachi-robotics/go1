@@ -15,7 +15,7 @@ from stack import BIN, Stack
 
 
 def main():
-    s = Stack(150)
+    s = Stack(150, port=18920)
 
     def ctl(*args):
         r = subprocess.run([BIN / "go1ctl", *map(str, args)], env=s.env, capture_output=True, text=True, timeout=10)
