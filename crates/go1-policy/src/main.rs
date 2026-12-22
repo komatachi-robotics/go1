@@ -7,7 +7,7 @@
 //!   go1-policy run jump=0.15 [dist=0.3]      one jump: rise 0.06-0.20 m, length 0-0.6 m
 //!
 //! Sequence: stand up from the measured pose (3 s), hold (1 s), policy (secs), blend to static stance and hold (1 s),
-//! back to the start pose (3 s). Any fault, stale state or tilt over 0.8 rad stops sending, and go1-core brakes.
+//! back to the start pose (3 s). Any fault or stale state stops sending, and go1-core brakes. go1-core also has the tilt limit.
 //! Env: GO1_CORE (default 192.168.123.161:8010), GO1_POLICY (default models/walk.bin),
 //!      GO1_JUMP_POLICY (default models/jump.bin), GO1_RISE_POLICY (get up after a fall; default models/rise.bin),
 //!      GO1_HEADING_HOLD (default 1: hold the commanded heading with the IMU; 0 = off),
@@ -138,9 +138,8 @@ fn checked_state(packet: &[u8], prev: Option<&CoreState>) -> Result<CoreState, &
         || st.q.iter().all(|q| *q == 0.0) {
         return Err("invalid core measurements");
     }
-    if 1.0 - 2.0 * (st.quat[1].powi(2) + st.quat[2].powi(2)) / norm < 0.8f32.cos() {
-        return Err("excessive tilt");
-    }
+    // No tilt check here. go1-core has the only limit: it must record a fall as a fall, and it
+    // lets a lying robot get up.
     Ok(st)
 }
 

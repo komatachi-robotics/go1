@@ -35,6 +35,16 @@ simulation through the real `go1-core`, one run each, all landed:
 With random mass, friction, delay, noise and pushes in the fast simulator, 98 to 100 % of 64 robots land and
 stand for each command in its scoreboard. Flat ground only. **It has not run on the robot.**
 
+`rise.bin`: our own get-up policy, trained in 25 minutes with `sim/train_walk.py --task rise`. Scoreboard
+(`sim/score_rise.py`, 512 robots dropped at random attitudes, up to 6 s to stand):
+
+| Conditions | Stood up | Median time |
+|---|---:|---:|
+| Calm | 99.6 % | 1.4 s |
+| Random mass, friction, delay, noise and pushes | 94.9 % | 1.7 s |
+
+Flat ground only. **It has not run on the robot.**
+
 `wtw.bin`: the pretrained gait-conditioned policy from walk-these-ways
 (Margolis and Agrawal, "Walk These Ways", CoRL 2022, MIT license, see `WTW-LICENSE`),
 checkpoint `gait-conditioned-agility/pretrain-v0`, exported with `sim/export_wtw.py`.

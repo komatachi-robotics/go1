@@ -146,7 +146,8 @@ mod tests {
     fn equals_pytorch() {
         let x: [f32; INPUT] = std::array::from_fn(|i| ((i as f64 * 0.37).sin() * 0.4) as f32);
         for (model, want) in [(&include_bytes!("../../../models/walk.bin")[..], include_str!("walk_ref.txt")),
-                              (&include_bytes!("../../../models/jump.bin")[..], include_str!("jump_ref.txt"))] {
+                              (&include_bytes!("../../../models/jump.bin")[..], include_str!("jump_ref.txt")),
+                              (&include_bytes!("../../../models/rise.bin")[..], include_str!("rise_ref.txt"))] {
             let want: Vec<f32> = want.split_whitespace().map(|v| v.parse().unwrap()).collect();
             assert_eq!(want.len(), 12);
             for (a, b) in Walk::load(model).unwrap().infer(&x).iter().zip(&want) { assert!((a - b).abs() < 2e-3, "{a} {b}"); }
