@@ -38,16 +38,18 @@ impl Battery {
         }
     }
 
-    /// Plausibility filter for six-cell diagnostics. No inference from voltage.
-    pub fn pack_mv(&self) -> Option<u32> {
-        if self.soc > 100
-            || self.cell_mv[6..] != [0; 4]
-            || self.cell_mv[..6].iter().any(|v| !(1500..=5000).contains(v))
-        {
-            return None;
-        }
-        Some(self.cell_mv[..6].iter().map(|&v| u32::from(v)).sum())
+    /// The six cells, in mV. None when the reading is not plausible. No inference from voltage.
+    /// The pack monitor has ten places. This robot's pack (read 2026-12-22) uses 0, 1, 4, 5, 6 and 9;
+    /// an unused place reads 32 mV there. The simulator uses the first six.
+    pub fn cells(&self) -> Option<[u16; 6]> {
+        const PLACES: [[usize; 6]; 2] = [[0, 1, 4, 5, 6, 9], [0, 1, 2, 3, 4, 5]];
+        if self.soc > 100 { return None; }
+        PLACES.iter().find(|p| (0..10).all(|i| {
+            if p.contains(&i) { (1500..=5000).contains(&self.cell_mv[i]) } else { self.cell_mv[i] <= 32 }
+        })).map(|p| p.map(|i| self.cell_mv[i]))
     }
+
+    pub fn pack_mv(&self) -> Option<u32> { self.cells().map(|c| c.iter().map(|&v| u32::from(v)).sum()) }
 }
 
 #[cfg(test)]
@@ -84,5 +86,15 @@ mod tests {
             bad[i] = v;
             assert_eq!(Battery::from_low(&bad).pack_mv(), None);
         }
+    }
+
+    /// Values the real pack sent on 2026-12-22.
+    #[test]
+    fn real_pack_uses_six_of_ten_places() {
+        let mut b = Battery { soc: 61, cell_mv: [3680, 3680, 32, 32, 3680, 3680, 3680, 32, 32, 3648], ..Default::default() };
+        assert_eq!(b.cells(), Some([3680, 3680, 3680, 3680, 3680, 3648]));
+        assert_eq!(b.pack_mv(), Some(22048));
+        b.cell_mv[4] = 32;
+        assert_eq!(b.pack_mv(), None);
     }
 }

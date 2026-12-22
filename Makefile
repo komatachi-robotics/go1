@@ -37,6 +37,11 @@ bench: build
 	$(PY) -B sim/check_sim_battery.py
 	$(PY) -B sim/check_api.py
 
+# Drive a simulated robot in the browser: http://127.0.0.1:8000
+.PHONY: drive
+drive: build
+	$(PY) -B sim/stack.py
+
 # Many robots in parallel, for training on this computer.
 .PHONY: fast-sim train
 fast-sim:

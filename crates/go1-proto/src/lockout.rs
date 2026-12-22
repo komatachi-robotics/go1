@@ -10,6 +10,7 @@ fn local(value: &str) -> bool {
 /// Reject unset, malformed, DNS and non-loopback endpoints. A localhost
 /// forwarder can still reach hardware, so use an isolated simulation host.
 pub fn simulation(endpoints: &[&str]) {
+    prefer();
     if std::env::var("GO1_SIM").as_deref() != Ok("1") || !endpoints.iter().all(|s| local(s)) {
         eprintln!("Go1 hardware locked out. Simulation requires GO1_SIM=1 and literal 127.0.0.1 endpoints.");
         std::process::exit(78);
@@ -31,3 +32,15 @@ fn literal_loopback_only() {
         assert!(!local(addr), "{addr}");
     }
 }
+/// Simulation on a Mac shares it with other work. Ask for the class of threads that must answer at once,
+/// or a 20 ms policy deadline is missed under load. The robot's Linux programs set real-time priority instead.
+#[cfg(target_os = "macos")]
+fn prefer() {
+    extern "C" { fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32; }
+    const USER_INTERACTIVE: u32 = 0x21;
+    // SAFETY: plain integers; it changes only the calling thread. A refusal leaves the old class.
+    unsafe { pthread_set_qos_class_self_np(USER_INTERACTIVE, 0); }
+}
+#[cfg(not(target_os = "macos"))]
+fn prefer() {}
+

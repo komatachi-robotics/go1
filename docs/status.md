@@ -9,8 +9,10 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 |---|---|
 | `walk.bin`, our own walking policy | Tested in simulation through `go1-core`: 9 motions, no falls. **Not yet on the robot** |
 | `jump.bin`, our own jumping policy: 6-20 cm high, up to 0.6 m long | Tested in simulation through `go1-core`: 6 jumps, all landed; also through `go1ctl`. **Not yet on the robot** |
-| `go1-watch`: battery, remote, joints | Tested against the simulated board. **Not yet on the robot** |
+| `go1-watch`: battery, remote, joints | Reads all of them on the robot (2026-12-22): 57 %, 21.86 V, 2.52 A, 123 Hz. The remote was off |
 | Stop from the handheld remote (`L2 + B`) | Fault test in simulation. **Not yet on the robot** |
+| Control page and `make drive` | Tested in a browser with the simulated robot |
+| Get up after a fall: `go1-core` allows one try after a tilt stop | Unit tests. The policy is in training |
 | ROS 2 driver + CRC relay: stand, walk, lie down, odometry, IMU, battery | Tested, on a Mac and on the robot's Nano |
 | Python API on ROS 2: state, camera, move, limits, token | Tested |
 | `go1-cam`: all five cameras, with Unitree's point cloud still at 10.6 Hz | Tested on the robot |

@@ -343,3 +343,11 @@ is not connected yet. The byte layout comes from the Unitree SDK and is not yet 
 ## Low-level joint protocol
 
 `go1_proto::low` has the joint-level command (`LowCmd`: angle, velocity, torque, Kp, Kd for 12 joints, UDP `192.168.123.10:8007`) and the state decoder. This is the base for learned locomotion policies (jumps, steps, rough ground). The encoder clamps torque and gains and replaces non-finite numbers with zero. Unitree's own controller must be out of the loop when you use it.
+
+## Control page
+
+`make drive` starts a simulated robot. Open http://127.0.0.1:8000. The page
+shows the picture, battery, attitude and faults. Drive with the pads, a gamepad,
+or W A S D and Q E. Space stops. Commands last 0.3 s, so the robot also stops when the
+page closes. After a fault the page shows the reason and a new robot starts.
+`go1d` serves the page. Other clients get JSON from `/info` and `/state`.

@@ -2,37 +2,21 @@
 
   MENAGERIE=.../unitree_go1 python sim/check_api.py
 
-Stand up, walk, jump twice, lie down. Checks the motion of the simulated body, not only the replies.
+Stand up, walk, jump twice, fall and get up twice, lie down. Checks the motion of the simulated body, not only the replies.
 """
 import csv
 import json
-import os
 from pathlib import Path
-import select
 import subprocess
-import sys
-import tempfile
 import time
+import urllib.request
 
-ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
-MCU, CORE, POLICY, HTTP = (f"127.0.0.1:{p}" for p in (18900, 18901, 18902, 18903))
+from stack import BIN, Stack
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp())
-    path = tmp / "body.csv"
-    env = dict(os.environ, GO1_SIM="1", GO1_CORE_RT="0", GO1_MCU=MCU, GO1_CORE_LISTEN=CORE, GO1_CORE=CORE,
-               GO1_POLICY=str(ROOT / "models/walk.bin"), GO1_JUMP_POLICY=str(ROOT / "models/jump.bin"),
-               GO1_POLICY_LISTEN=POLICY, GO1_POLICY_ADDR=POLICY, GO1_BACKEND="policy", GO1_LISTEN=HTTP, GO1_API=HTTP,
-               SIM_PORT="18900", SIM_LOG=str(path))
-    procs, logs = [], []
-
-    def start(name, args, **kw):
-        log = open(tmp / f"{name}.log", "w")
-        logs.append(log)
-        procs.append(subprocess.Popen(args, env=env, stderr=log, **kw))
-        return procs[-1]
+    s = Stack(60)
+    env = s.env
 
     def ctl(*args, ok=True):
         r = subprocess.run([BIN / "go1ctl", *map(str, args)], env=env, capture_output=True, text=True, timeout=10)
@@ -46,28 +30,19 @@ def main():
             state = json.loads(ctl("state").stdout)
             if state.get("phase") == phase:
                 return
-            if state.get("phase") == "stopped":
+            if state.get("phase") == "stopped" and phase != "getting_up":
                 break
             time.sleep(.05)
-        raise SystemExit(f"wanted phase {phase}: {state}\n" + (tmp / "policy.log").read_text())
+        raise SystemExit(f"wanted phase {phase}: {state}\n" + s.text("policy"))
 
     def body():
-        with open(path) as f:
+        with open(s.log) as f:
             rows = list(csv.DictReader(f))[:-1]
         return [(float(r["x"]), float(r["y"]), float(r["z"])) for r in rows]
     try:
-        board = start("board", [sys.executable, "-I", ROOT / "sim/sim_mcu.py", Path(os.environ["MENAGERIE"]) / "scene.xml", "60"],
-                      stdout=subprocess.DEVNULL)
-        time.sleep(1.5)
-        core = start("core", [BIN / "go1-core"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        if not select.select([core.stdout], [], [], 3)[0]:
-            raise SystemExit("go1-core did not start")
-        core.stdin.write(core.stdout.readline(128)); core.stdin.flush()
-        time.sleep(.5)
-        start("policy", [BIN / "go1-policy", "serve"], stdout=subprocess.DEVNULL)
-        start("api", [BIN / "go1d"], stdout=subprocess.DEVNULL)
-        time.sleep(.7)
         assert ctl("jump", .1, ok=False).returncode, "a lying robot must refuse to jump"
+        page = urllib.request.urlopen(urllib.request.Request(f"http://{env['GO1_LISTEN']}/", headers={"Accept": "text/html"}), timeout=2).read()
+        assert b"<title>Go1</title>" in page, "no control page"
         ctl("stand"); wait("standing", 6)
         ctl("move", .5, 0, 0, 2); wait("walking", 1); wait("standing", 5)
         for height, length in ((.15, 0), (.10, .3)):
@@ -80,16 +55,23 @@ def main():
             rise, far = max(r[2] for r in rows[k:]) - .30, ((rows[-1][0] - x) ** 2 + (rows[-1][1] - y) ** 2) ** .5
             print(f"jump {height*100:.0f} cm, {length:.1f} m: rise {rise*100:.1f} cm, length {far:.2f} m")
             assert abs(rise - height) < .04 and abs(far - length) < .1, "jump is wrong"
+        if Path(env["GO1_RISE_POLICY"]).exists():
+            for roll in (9, -9):
+                s.push(0, 0, 2, roll, 0, 0)
+                wait("stopped", 3)
+                time.sleep(1.5)
+                state = json.loads(ctl("state").stdout)
+                assert state["can_get_up"], state
+                start = time.monotonic()
+                ctl("get-up"); wait("getting_up", 2); wait("standing", 8)
+                time.sleep(.5)
+                assert body()[-1][2] > .24, "not standing"
+                print(f"fall and get up: {time.monotonic() - start - .5:.1f} s")
         ctl("lie-down"); wait("passive", 6)
-        assert board.poll() is None
+        assert s.board.poll() is None
         print("API chain passed")
     finally:
-        for p in reversed(procs):
-            p.terminate()
-        for p in procs:
-            p.wait(timeout=5)
-        for log in logs:
-            log.close()
+        s.close()
 
 
 if __name__ == "__main__":

@@ -77,7 +77,7 @@ fn show(s: &LowState, m: &Meter, hz: f64, json: bool) {
     let remote = Remote::decode(&s.remote);
     let hot = s.motors.iter().map(|m| m.temperature).max().unwrap();
     let q: Vec<String> = s.motors.iter().map(|m| format!("{:.2}", m.q)).collect();
-    let cells = &b.cell_mv[..6];
+    let cells = b.cells().unwrap_or_default();
     let pack = b.pack_mv();
     if json {
         let or = |v: Option<String>| v.unwrap_or_else(|| "null".into());

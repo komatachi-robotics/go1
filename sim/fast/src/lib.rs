@@ -15,7 +15,7 @@ pub const FRAME: usize = 3 + 3 + CMD + 12 + 12 + 12 + 2;
 pub const HIST: usize = 5;
 pub const OBS: usize = FRAME * HIST;
 /// What only the simulator knows, for the critic: clean velocity, height, contacts, robot parameters,
-/// and the position and heading error of a jump.
+/// and the position and heading error of a jump (walk: the mean velocity error).
 pub const PRIV: usize = 3 + 1 + 4 + 5 + 4 + 3;
 /// Reward terms reported for the log.
 pub const TERMS: usize = 6;
@@ -43,6 +43,11 @@ const CROUCH_TIME: f64 = 0.3;
 const CROUCH_Z: f64 = 0.19;
 const TAKEOFF_Z: f64 = 0.30;
 const G: f64 = 9.81;
+/// Get up: ticks per episode, and seconds the robot falls and lies with braked joints before it starts.
+const RISE_EPISODE: u32 = 300;
+const RISE_FALL: f64 = 1.0;
+/// Joint damping of go1-core after a fault.
+const KD_BRAKE: f64 = 3.0;
 
 /// Body path of a jump of height `h` and length `d`: (height, forward, in flight) at time `s`.
 fn jump_path(s: f64, h: f64, d: f64) -> (f64, f64, bool) {
@@ -73,6 +78,7 @@ extern "C" {
     fn gs_reset(m: *const c_void, d: *mut c_void);
     fn gs_forward(m: *const c_void, d: *mut c_void);
     fn gs_view(m: *mut c_void, d: *mut c_void, v: *mut View) -> c_int;
+    fn gs_self_contact(m: *mut c_void, on: c_int);
     fn gs_contacts(m: *const c_void, d: *const c_void, v: *const View) -> c_int;
 }
 
@@ -94,6 +100,10 @@ struct Env {
     strength: f64, kp: f64, kd: f64, delay: usize, mu: f64, mass: f64, feet: [[f64; 3]; 4],
     /// Jump task: seconds since the jump began (negative: waiting), and where it began (x, y, heading).
     jump: bool, clock: f64, from: [f64; 3],
+    /// Walk task: velocity error (forward, side, turn), averaged over about one gait cycle.
+    drift: [f64; 3],
+    /// Get-up task.
+    rise: bool,
 }
 #[derive(Clone, Copy)]
 struct Base { mass: f64 }
@@ -108,7 +118,7 @@ fn rotate_inv(q: &[f64], v: [f64; 3]) -> [f64; 3] {
 }
 fn sq(x: f64) -> f64 { x * x }
 
-/// Settings from the trainer. `task`: 0 walk, 1 jump (command 0 = length, command 3 = height, m). `random` scales every disturbance: 0 none, 1 full.
+/// Settings from the trainer. `task`: 0 walk, 1 jump (command 0 = length, command 3 = height, m), 2 get up. `random` scales every disturbance: 0 none, 1 full.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Config { pub random: f64, pub speed: f64, pub fixed: c_int, pub cmd: [f64; CMD], pub task: c_int }
@@ -124,7 +134,7 @@ impl Env {
         Env { m, d, v, rng: Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1), base, cmd: [0.; CMD], act: [0.; ACT], prev: [0.; ACT],
               prev2: [0.; ACT], dq: [0.; 12], target: DEFAULT_Q, goal: DEFAULT_Q, hist: [0.; OBS], phase: 0., t: 0, resample: 0, push: 0,
               strength: 1., kp: KP, kd: KD, delay: 0, mu: 0.8, mass: 0., feet: [[0.; 3]; 4],
-              jump: false, clock: 0., from: [0.; 3] }
+              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false }
     }
     // MuJoCo owns this memory; it lives as long as the robot.
     unsafe fn q<'a>(&self) -> &'a mut [f64] { std::slice::from_raw_parts_mut(self.v.qpos, 19) }
@@ -141,6 +151,7 @@ impl Env {
     }
     unsafe fn command(&mut self, c: &Config) {
         self.jump = c.task == 1;
+        if self.rise { self.cmd = [0.; CMD]; self.resample = u32::MAX; return; }
         if self.jump {
             let r = &mut self.rng;
             self.clock = -r.range(0.2, 0.8);
@@ -171,6 +182,9 @@ impl Env {
         let r = &mut self.rng;
         self.mu = r.range(0.8 - 0.45 * k, 0.8 + 0.45 * k);
         for g in 0..self.v.ngeom as usize { *self.v.friction.add(3 * g) = self.mu; }
+        // Twisting and rolling friction of the rubber feet, m. Rolling friction slows the robot at low speed.
+        let (twist, roll) = (r.range(0.02 - 0.015 * k, 0.02 + 0.01 * k), r.range(0.01 - 0.009 * k, 0.01 + 0.004 * k));
+        for f in self.v.foot { *self.v.friction.add(3 * f as usize + 1) = twist; *self.v.friction.add(3 * f as usize + 2) = roll; }
         self.mass = r.range(-1.0, 2.5) * k;
         *self.v.body_mass.add(self.v.trunk as usize) = self.base.mass + self.mass;
         let (damp, loss) = (0.1 + r.range(0., 0.4) * k, 0.2 + r.range(-0.1, 0.3) * k);
@@ -181,14 +195,30 @@ impl Env {
         self.delay = 1 + (r.range(0., 3.) * k) as usize;
         self.phase = if k > 0. { r.unit() } else { 0. };
         let yaw = r.range(-3.14, 3.14) * k;
-        let joints: [f64; 12] = std::array::from_fn(|i| DEFAULT_Q[i] + r.range(-0.15, 0.15) * k);
+        let mut joints: [f64; 12] = std::array::from_fn(|i| DEFAULT_Q[i] + r.range(-0.15, 0.15) * k);
         let vel: [f64; 6] = std::array::from_fn(|_| r.range(-0.3, 0.3) * k);
         let q = self.q();
         q[..7].copy_from_slice(&[0., 0., STAND_Z + 0.03, (yaw / 2.).cos(), 0., 0., (yaw / 2.).sin()]);
         q[7..].copy_from_slice(&joints);
         self.u()[..6].copy_from_slice(&vel);
+        if (c.task == 2) != self.rise { self.rise = c.task == 2; gs_self_contact(self.m, self.rise as c_int); }
+        if self.rise {
+            // Any attitude, any legs, then fall with the brake on.
+            let r = &mut self.rng;
+            let mut o: [f64; 4] = std::array::from_fn(|_| r.unit() + r.unit() + r.unit() - 1.5);
+            if r.unit() < 0.2 { o = [1., 0., 0., 0.]; }
+            let n = o.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-3);
+            q[..7].copy_from_slice(&[0., 0., 0.45, o[0] / n, o[1] / n, o[2] / n, o[3] / n]);
+            for i in 0..12 { q[7 + i] = r.range(Q_MIN[i % 3], [0.8, 2.6, -0.92][i % 3]); }
+            for _ in 0..(RISE_FALL / DT) as usize {
+                let u = self.u();
+                for i in 0..12 { *self.v.ctrl.add(i) = (-KD_BRAKE * u[6 + i]).clamp(-TAU[i % 3], TAU[i % 3]); }
+                gs_step(self.m, self.d);
+            }
+            joints = std::array::from_fn(|i| q[7 + i]);
+        }
         gs_forward(self.m, self.d);
-        (self.act, self.prev, self.prev2, self.dq) = ([0.; ACT], [0.; ACT], [0.; ACT], [0.; 12]);
+        (self.act, self.prev, self.prev2, self.dq, self.drift) = ([0.; ACT], [0.; ACT], [0.; ACT], [0.; 12], [0.; 3]);
         (self.target, self.goal) = (joints, joints);
         self.feet = std::array::from_fn(|i| self.foot(i));
         self.t = 0;
@@ -247,17 +277,20 @@ impl Env {
         self.goal = next;
         self.t += 1;
         self.clock += TICK;
-        if self.moving() { self.phase = (self.phase + GAIT_HZ * TICK) % 1.; }
+        if !self.rise && self.moving() { self.phase = (self.phase + GAIT_HZ * TICK) % 1.; }
 
         let (q, u) = (self.q(), self.u());
         let finite = q.iter().chain(u.iter()).all(|x| x.is_finite());
         let g = rotate_inv(&q[3..7], [0., 0., -1.]);
         let v = rotate_inv(&q[3..7], [u[0], u[1], u[2]]);
         let bits = gs_contacts(self.m, self.d, &self.v);
-        let fell = !finite || g[2] > -0.6 || q[2] < 0.13;
+        let fell = !finite || !self.rise && (g[2] > -0.6 || q[2] < 0.13);
 
         let track = (-(sq(self.cmd[0] - v[0]) + sq(self.cmd[1] - v[1])) / 0.2).exp();
         let turn = (-sq(self.cmd[2] - u[5]) / 0.15).exp();
+        for (m, e) in self.drift.iter_mut().zip([v[0] - self.cmd[0], v[1] - self.cmd[1], u[5] - self.cmd[2]]) { *m += (e - *m) * TICK * GAIT_HZ; }
+        // The wide reward above hardly sees a steady error of 0.05 m/s. This one does.
+        let exact = (-(sq(self.drift[0]) + sq(self.drift[1]) + 0.3 * sq(self.drift[2])) / 0.004).exp();
         let (pitch, roll) = (self.cmd[4], self.cmd[5]);
         let tilt = sq(g[0] - pitch.sin()) + sq(g[1] + roll.sin() * pitch.cos());
         let height = sq(q[2] - STAND_Z - self.cmd[3]);
@@ -286,7 +319,7 @@ impl Env {
         let still = if self.moving() { 0. } else { u[6..].iter().map(|x| x.abs()).sum::<f64>() * 0.02 };
         let cost = 1.0 * sq(v[2]) + 0.05 * (sq(u[3]) + sq(u[4])) + 4. * tilt + 90. * height + 1.5e-4 * tau2 + 5e-4 * power
             + 0.012 * rate + 0.006 * jerk + 1e-7 * acc + 0.25 * pose + 0.08 * slip + still + if bits & 16 != 0 { 1. } else { 0. };
-        let mut rew = 2.0 * track + 1.0 * turn + 1.5 * gait - cost.min(4.);
+        let mut rew = 1.5 * track + 1.0 * turn + 1.0 * exact + 1.5 * gait - cost.min(4.);
         let mut out = [track, turn, gait, -cost.min(4.), power, (v[0] - self.cmd[0]).abs()];
         if self.jump {
             let (z, _, air) = jump_path(self.clock, self.cmd[3], self.cmd[0]);
@@ -306,17 +339,29 @@ impl Env {
             rew = 2.0 * rise + 1.0 * place + 1.5 * feet - cost.min(4.);
             out = [rise, place, feet, -cost.min(4.), power, e[0].abs()];
         }
+        if self.rise {
+            let up = sq((1. - g[2]) / 2.);
+            let high = up * ((q[2] - 0.08) / (STAND_Z - 0.08)).clamp(0., 1.);
+            let near = up * (-(0..12).map(|i| sq(q[7 + i] - DEFAULT_Q[i])).sum::<f64>() / 1.5).exp();
+            let feet = up * (bits & 15).count_ones() as f64 / 4.;
+            let fast = u[6..].iter().map(|x| sq((x.abs() - 10.).max(0.))).sum::<f64>();
+            // Quiet once it stands: the walking policy takes over from there.
+            let calm = near * u[6..].iter().map(|x| x.abs()).sum::<f64>() * 0.03;
+            let cost = 1.0e-4 * tau2 + 0.01 * rate + 0.005 * jerk + 5e-8 * acc + 0.01 * fast + calm + 0.3 * (bits >> 4 & 1) as f64;
+            rew = 1.0 * up + 1.5 * high + 2.0 * near + 0.5 * feet - cost.min(3.);
+            out = [up, high, near, -cost.min(3.), power, (q[2] - STAND_Z).abs()];
+        }
         if !finite { rew = 0.; }
-        if fell { rew -= 20.; }
+        if fell { rew -= 100.; }
         for (o, x) in terms.iter_mut().zip(out) { *o = if x.is_finite() { x as f32 } else { 0. }; }
 
-        let timeout = self.t >= EPISODE;
+        let timeout = self.t >= if self.rise { RISE_EPISODE } else { EPISODE };
         if !fell && !timeout {
             if self.t >= self.resample { self.command(c); }
             if self.t >= self.push && c.random > 0. {
                 self.push = self.t + self.rng.range(150., 400.) as u32;
                 let k = c.random;
-                let kick: [f64; 3] = std::array::from_fn(|_| self.rng.range(-0.8, 0.8) * k);
+                let kick: [f64; 3] = std::array::from_fn(|_| self.rng.range(-1.0, 1.0) * k);
                 let u = self.u();
                 u[0] += kick[0]; u[1] += kick[1]; u[5] += kick[2];
             }
@@ -335,6 +380,7 @@ impl Env {
         for i in 0..4 { p[4 + i] = (bits >> i & 1) as f64; p[13 + i] = (self.foot(i)[2] - 0.023) * 10.; }
         p[8..13].copy_from_slice(&[self.mu - 0.8, self.mass * 0.3, (self.strength - 1.) * 5., self.delay as f64 - 2., (self.kp / KP - 1.) * 5.]);
         if self.jump { let e = self.jump_error(); for i in 0..3 { p[17 + i] = e[i] * 5.; } }
+        else if !self.rise { for i in 0..3 { p[17 + i] = self.drift[i] * 5.; } }
         for (o, x) in o.iter_mut().zip(p) { *o = if x.is_finite() { x.clamp(-20., 20.) as f32 } else { 0. }; }
     }
 }

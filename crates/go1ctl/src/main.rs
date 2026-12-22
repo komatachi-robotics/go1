@@ -1,6 +1,6 @@
 //! go1ctl: command-line client for the go1d HTTP API.
 //!
-//!   go1ctl state | battery | stand | stop | lie-down | passive
+//!   go1ctl state | battery | stand | stop | lie-down | get-up | passive
 //!   go1ctl move <vx> <vy> <yaw> <seconds>
 //!   go1ctl jump <height m> [length m]
 //!   go1ctl camera <name> <file.jpg>
@@ -45,6 +45,7 @@ fn run() -> Result<(), String> {
         }
         ["stand"] => request("POST", "/stand", None)?,
         ["stop"] => request("POST", "/stop", None)?,
+        ["get-up"] => request("POST", "/get_up", None)?,
         ["lie-down"] => request("POST", "/lie_down", None)?,
         ["passive"] => request("POST", "/passive", None)?,
         ["move", vx, vy, yaw, d, opts @ ..] => {
@@ -73,7 +74,7 @@ fn run() -> Result<(), String> {
             println!("{} bytes -> {file}", b.len());
             return Ok(());
         }
-        _ => return Err("usage: go1ctl state|battery|stand|stop|lie-down|passive | move <vx> <vy> <yaw> <s> | jump <height> [length] | camera <name> <file>".into()),
+        _ => return Err("usage: go1ctl state|battery|stand|stop|lie-down|get-up|passive | move <vx> <vy> <yaw> <s> | jump <height> [length] | camera <name> <file>".into()),
     };
     println!("{}", String::from_utf8_lossy(&body));
     if status < 300 { Ok(()) } else { Err(format!("http {status}")) }

@@ -12,6 +12,10 @@ pub fn charge_permits_motion(soc: u8, active: bool) -> bool {
 pub const CORE_PORT: u16 = 8010;
 pub const TARGET_MAGIC: [u8; 4] = *b"G1LC";
 pub const STOP_MAGIC: [u8; 4] = *b"G1ST";
+/// Ask go1-core for one try to get up. Accepted only after a tilt stop, when the robot lies still.
+pub const RECOVER_MAGIC: [u8; 4] = *b"G1RC";
+/// Code of go1-core's `Fault::Tilt`.
+pub const TILT_FAULT: u8 = 1;
 pub const SUBSCRIBE_MAGIC: [u8; 4] = *b"G1SB";
 pub const STATE_MAGIC: [u8; 4] = *b"G1LS";
 pub const TARGET_LEN: usize = 8 + JOINTS * 20;
@@ -136,6 +140,15 @@ impl CoreState {
         s.last_seq = u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
         Some(s)
     }
+}
+
+/// Why go1-core stopped, in words. None: no fault. The order is that of go1-core's `Fault`.
+pub fn fault_text(code: u8) -> Option<&'static str> {
+    const TEXT: [&str; 14] = ["The body tilted too far", "A motor is too hot", "A joint moved too fast", "Bad joint target",
+        "The motor board stopped answering", "Bad data from the motor board", "The walking program stopped sending",
+        "Two programs sent commands", "Old command repeated", "Motion is switched off", "The control loop was too slow",
+        "The robot did not lie flat at the start", "The battery is too low or unreadable", "Stopped by the remote"];
+    match code { 0 => None, n => Some(TEXT.get(n as usize - 1).copied().unwrap_or("Unknown fault")) }
 }
 
 #[cfg(test)]

@@ -36,9 +36,12 @@ mjModel *gs_load(const char *path, double dt, char *err, int n) {
     int robot = m->geom_bodyid[g] != 0;
     m->geom_contype[g] = robot ? 0 : 1;
     m->geom_conaffinity[g] = robot ? 1 : 0;
-    if (m->geom_condim[g] > 3) m->geom_condim[g] = 3;
   }
   return m;
+}
+// Robot parts touch each other. For getting up, where the legs push past the body.
+void gs_self_contact(mjModel *m, int on) {
+  for (int g = 0; g < m->ngeom; g++) if (m->geom_bodyid[g] && (m->geom_conaffinity[g] || m->geom_contype[g])) m->geom_contype[g] = on ? 2 : 0, m->geom_conaffinity[g] = on ? 3 : 1;
 }
 mjModel *gs_copy(const mjModel *m) { return mj_copyModel(0, m); }
 mjData *gs_data(const mjModel *m) { return mj_makeData(m); }
@@ -63,7 +66,9 @@ int gs_contacts(const mjModel *m, const mjData *d, const View *v) {
   int bits = 0;
   for (int i = 0; i < d->ncon; i++) {
     if (d->contact[i].dist > 0.001) continue;
-    int g = d->contact[i].geom[0], h = d->contact[i].geom[1], r = m->geom_bodyid[g] ? g : h, foot = 0;
+    int g = d->contact[i].geom[0], h = d->contact[i].geom[1];
+    if (m->geom_bodyid[g] && m->geom_bodyid[h]) continue;
+    int r = m->geom_bodyid[g] ? g : h, foot = 0;
     for (int k = 0; k < 4; k++) if (r == v->foot[k]) { bits |= 1 << k; foot = 1; }
     if (!foot) bits |= 16;
   }

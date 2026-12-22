@@ -52,10 +52,15 @@ def observe(ip):
         return dict(source=kind,error='invalid SOC')
     if not any(fields):
         return dict(source=kind,error='empty BMS')
-    valid = not any(cells[6:]) and all(1500 <= c <= 5000 for c in cells[:6])
+    # Ten places, six cells. The real pack leaves 2, 3, 7 and 8 empty (32 mV); the simulator the last four.
+    used = next((p for p in ((0,1,4,5,6,9),range(6))
+                 if all(1500 <= c <= 5000 if i in p else c <= 32 for i,c in enumerate(cells))),None)
+    valid = used is not None
+    if valid:
+        cells = [cells[i] for i in used]
     return dict(source=kind,version=[major,minor],status=status,soc=soc,
                 current_ma=current,cycles=cycles,bq_c=list(fields[6:8]),
-                mcu_c=list(fields[8:10]),cell_mv=cells[:6] if valid else cells,
+                mcu_c=list(fields[8:10]),cell_mv=cells,
                 sum_mv=sum(cells) if valid else None)
 
 
