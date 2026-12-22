@@ -332,6 +332,7 @@ fn serve() {
         let deadline = t0 + Duration::from_millis(20 * tick);
         if let Some(d) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(d); }
         tick += 1;
+        let woke = deadline.elapsed();
         if tick >= sub_tick { let _ = sock.send(&SUBSCRIBE_MAGIC); sub_tick = tick + 50; } // keep go1-core streaming
         // After a fall: ask go1-core until it accepts. No stop packets meanwhile.
         let recover = phase == Phase::Stopped && cmd.action == Action::GetUp && rise_ready && riser.is_some()
@@ -472,7 +473,8 @@ fn serve() {
             Phase::Passive | Phase::Stopped => None,
         };
         if q.is_some() && deadline.elapsed() >= POLICY_PERIOD {
-            halt(&mut phase, "missed policy deadline");
+            // Woke late: the computer was busy. Otherwise this program was slow.
+            halt(&mut phase, &format!("missed policy deadline: woke {:.1} ms late, done after {:.1} ms", woke.as_secs_f32() * 1e3, deadline.elapsed().as_secs_f32() * 1e3));
             let _ = sock.send(&STOP_MAGIC);
         } else if let Some(q) = q {
             seq += 1;

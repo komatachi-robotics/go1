@@ -73,9 +73,12 @@ def state():
     struct.pack_into("<I", b, 755, tick)
     return bytes(b)
 
-if sys.platform == "darwin":  # threads that must answer at once, see go1-proto/src/lockout.rs
+if sys.platform == "darwin":  # real-time class, see go1-proto/src/lockout.rs
     import ctypes
-    ctypes.CDLL(None).pthread_set_qos_class_self_np(0x21, 0)
+    libc, base = ctypes.CDLL(None), (ctypes.c_uint32 * 2)()
+    libc.mach_timebase_info(base)
+    us = lambda n: n * 1000 * base[1] // base[0]
+    libc.thread_policy_set(libc.mach_thread_self(), 2, (ctypes.c_uint32 * 4)(us(2000), us(500), us(1000), 1), 4)
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.bind(("127.0.0.1", int(os.environ.get("SIM_PORT", "8007"))))
 sock.settimeout(0.002)

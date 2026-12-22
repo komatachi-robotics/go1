@@ -32,14 +32,28 @@ fn literal_loopback_only() {
         assert!(!local(addr), "{addr}");
     }
 }
-/// Simulation on a Mac shares it with other work. Ask for the class of threads that must answer at once,
-/// or a 20 ms policy deadline is missed under load. The robot's Linux programs set real-time priority instead.
+/// Simulation on a Mac shares it with other work. Under load the normal class woke a thread up to 38 ms late.
+/// This is the real-time class that audio uses: up to 0.5 ms of work every 2 ms.
+/// The robot's Linux programs set their own real-time priority.
 #[cfg(target_os = "macos")]
 fn prefer() {
-    extern "C" { fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32; }
-    const USER_INTERACTIVE: u32 = 0x21;
-    // SAFETY: plain integers; it changes only the calling thread. A refusal leaves the old class.
-    unsafe { pthread_set_qos_class_self_np(USER_INTERACTIVE, 0); }
+    #[repr(C)]
+    struct Timebase { numer: u32, denom: u32 }
+    extern "C" {
+        fn mach_timebase_info(t: *mut Timebase) -> i32;
+        fn mach_thread_self() -> u32;
+        fn thread_policy_set(thread: u32, flavor: u32, policy: *const u32, count: u32) -> i32;
+    }
+    const TIME_CONSTRAINT: u32 = 2;
+    // SAFETY: plain integers in the layout of thread_time_constraint_policy; only the calling thread changes.
+    // A refusal leaves the old class.
+    unsafe {
+        let mut t = Timebase { numer: 1, denom: 1 };
+        mach_timebase_info(&mut t);
+        let us = |n: u64| (n * 1000 * u64::from(t.denom) / u64::from(t.numer.max(1))) as u32;
+        let policy = [us(2000), us(500), us(1000), 1];
+        thread_policy_set(mach_thread_self(), TIME_CONSTRAINT, policy.as_ptr(), 4);
+    }
 }
 #[cfg(not(target_os = "macos"))]
 fn prefer() {}
