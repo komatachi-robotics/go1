@@ -1,7 +1,5 @@
 # go1
 
-**Hardware locked out after a startup collision.** Keep the robot powered off. This checkout supports simulation only. Read the [incident and release criteria](docs/incident-lockout.md). Existing installations can still move on boot.
-
 An open-source Rust controller for Go1 simulation by Komatachi Robotics.
 
 The [controller guide](docs/open-controller.md) shows how to build and test
@@ -97,7 +95,7 @@ GO1_SIM=1 GO1_API=127.0.0.1:8017 go1ctl state
 
 The API stop endpoint can request a standing posture. It cannot provide
 independent emergency stopping. For offline packet analysis see
-[receive-only diagnostics](docs/incident-lockout.md).
+[battery usage and packet replay](docs/go1-battery-path.md).
 
 ## go1-agent: see and drive
 

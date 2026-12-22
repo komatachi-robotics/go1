@@ -4,7 +4,7 @@ This is a recording benchmark. It opens no camera, network or motor
 interface. The installed copy at `/home/pi/go1/releases/stereo-replay-v1`
 is on demand only. The stock Nano camera process continues to own the
 live stereo pair. Its shared-memory preview exposes one eye. This work
-does not change live depth frequency or the [lockout](incident-lockout.md).
+does not change live depth frequency.
 
 ## Geometry
 

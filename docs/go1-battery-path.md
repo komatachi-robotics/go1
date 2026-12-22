@@ -1,5 +1,32 @@
 # Go1 Pro battery telemetry investigation
 
+## Measure battery usage
+
+Run `make go1-battery` for a 20-second passive session, or set
+`GO1_SECONDS=1800 make go1-battery` for half an hour. For an existing
+classic Ethernet capture, run `python3 tools/passive_state.py --usage < recording.pcap`.
+Both paths work independently of the motion controller.
+
+The first valid six-cell reading gives instantaneous power. The meter
+assumes negative current means discharge, matching the simulator. Verify
+this convention against the installed pack. Positive watts indicate drain.
+The meter integrates power and current using the trapezoidal rule.
+
+| Field | Meaning |
+| --- | --- |
+| `usage` | Direct LowState readings |
+| `unverified_usage` | Separate estimates for each forwarded source. Never add these to the direct total. |
+| `power_w`, `peak_w`, `mean_w` | Latest, maximum observed and time-weighted mean power |
+| `net_wh`, `net_mah` | Energy and charge drawn, less any returned to the pack |
+| `covered_s` | Duration of valid intervals included in the totals |
+
+Duplicate ticks cannot extend coverage. A tick reset, invalid cell data
+or gap over 750 ms breaks the interval. Totals persist across gaps and
+remain null until two usable samples form an interval. Compare covered
+seconds with the full session length before interpreting totals.
+The [simulation check](open-controller.md) uses a fixed 24.576 V and
+−1.2 A regardless of gait, so it only tests the measurement pipeline.
+
 ## Findings on this robot
 
 The prior session recorded 27%, 55% and 42% at different times. Both
@@ -16,7 +43,7 @@ offset 835 into a separate buffer and supplies that buffer to the
 bms/state MQTT publication. The archived webMonitor reads SOC at byte
 3 of the payload, matching byte 838 in the historical high-level
 reader. The same executable handles control commands and transmits UDP.
-The bridge and sport controller remain disabled after the collision.
+The bridge and sport controller remain disabled.
 
 ## Independent cross-checks
 
@@ -119,16 +146,16 @@ this test. No controller request or power command was sent.
 
 Run `make go1-battery` with the trusted Pi SSH alias or set
 `GO1_TRANSPORT="$HOME/go1/tools"` for this operator's wrapper directory.
-The reader runs for 20 seconds by default. GO1_SECONDS accepts 1–300.
+The reader accepts a positive integer duration in seconds.
 It reads the Linux packet socket and parses the compressed feedback
 directly. It never binds a controller UDP endpoint, sends an SDK request,
 or loads Unitree libraries. The systemd transient unit limits address
 families and blocks network send calls. Only aggregate counts and decoded
 battery observations leave the observer.
 
-The live display requires three advancing LowState ticks, plausible
-six-cell values and receipt within 750 ms. It reports null and exits
-nonzero if fresh data is absent at completion. A real 0% remains valid.
+The battery_pct field requires three advancing LowState ticks, plausible
+six-cell values and receipt within 750 ms. A real 0% remains valid.
+The live command exits nonzero if no source has fresh power at completion.
 The counter check cannot authenticate telemetry, distinguish an entire
 replayed stream or prove the BMS refreshed its own samples. Do not feed
 these records into the independent monitor or shutdown automation.
@@ -234,7 +261,7 @@ as AppState. It also checks the ordinary 8082 HighState path. These
 messages lack the LowState board tick. The live display shows forwarded
 charge under unverified_pct only after three distinct, agreeing payloads
 within 750 ms. It keeps battery_pct null without direct advancing
-LowState. A forwarded display alone leaves the command exit nonzero.
+LowState. Forwarded power remains separately labeled.
 No reader sends a request to these endpoints.
 
 In a private namespace the drill recognized 20 simulated AppState and

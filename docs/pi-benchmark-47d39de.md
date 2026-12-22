@@ -41,5 +41,4 @@ under this workload only. It cannot establish physical response time.
 
 The installed core and policy run and serve modes refused startup without
 simulation settings (exit 78). No controller was left running and no live
-motion command was sent. The [incident lockout](incident-lockout.md) remains
-in effect. The collision cause is unresolved.
+motion command was sent.

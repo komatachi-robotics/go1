@@ -59,12 +59,45 @@ def observe(ip):
                 sum_mv=sum(cells) if valid else None)
 
 
+class Usage:
+    """Net consumption over contiguous sample intervals. Negative current drains."""
+    def __init__(self):
+        self.previous = None
+        self.seconds = self.wh = self.mah = 0.0
+        self.peak = None
+
+    def interrupt(self):
+        self.previous = None
+
+    def sample(self, now, mv, ma):
+        watts = -mv * ma / 1e6
+        self.peak = watts if self.peak is None else max(self.peak, watts)
+        if self.previous is not None:
+            stamp, power, current = self.previous
+            dt = now - stamp
+            if 0 < dt <= .75:
+                self.seconds += dt
+                self.wh += (power + watts) * dt / 7200
+                self.mah -= (current + ma) * dt / 7200
+        self.previous = now, watts, ma
+
+    def report(self, now):
+        fresh = self.previous and 0 <= now - self.previous[0] <= .75
+        return dict(power_w=self.previous[1] if fresh else None,
+                    peak_w=self.peak, covered_s=self.seconds,
+                    mean_w=self.wh * 3600 / self.seconds if self.seconds else None,
+                    net_wh=self.wh if self.seconds else None,
+                    net_mah=self.mah if self.seconds else None)
+
+
 class LivePack:
     """Keep forwarded observations separate from tick-checked board feedback."""
     def __init__(self):
         self.last = None
         self.count = 0
         self.forwarded = {}
+        self.usage = Usage()
+        self.forwarded_usage = {}
 
     def accept(self, ip, row, now):
         if row is None:
@@ -73,7 +106,9 @@ class LivePack:
         if kind in ('HighState','AppState','LCM_Low_State','LCM_High_State'):
             # No board tick in HighState. Show only a separate, unverified
             # indication. Repeated payloads do not extend its lifetime.
+            meter = self.forwarded_usage.setdefault(kind, Usage())
             if not row.get('sum_mv'):
+                meter.interrupt()
                 self.forwarded.pop(kind,None)
                 return
             history = self.forwarded.setdefault(kind,[])
@@ -89,13 +124,16 @@ class LivePack:
                     return
                 if delta >= 1<<31:
                     history.clear()
+                    meter.interrupt()
             if not any(prev==payload for _,prev,_ in history):
+                meter.sample(now, row['sum_mv'], row['current_ma'])
                 history.append((now,payload,row))
                 del history[:-3]
             return
         if kind!='LowState':
             return
         if not row.get('sum_mv'):
+            self.usage.interrupt()
             self.last = None
             self.count = 0
             return
@@ -106,11 +144,20 @@ class LivePack:
             if delta==0:
                 return
             if delta>=1<<31 or not 0 <= now-stamp <= .75:
+                self.usage.interrupt()
                 self.count = 0
         self.last = tick,now,row
         self.count += 1
+        self.usage.sample(now, row["sum_mv"], row["current_ma"])
 
     def display(self,now):
+        result = self._charge(now)
+        result["usage"] = self.usage.report(now)
+        if self.forwarded_usage:
+            result["unverified_usage"] = {k: m.report(now) for k,m in self.forwarded_usage.items()}
+        return result
+
+    def _charge(self,now):
         if self.count<3 or not 0 <= now-self.last[1] <= .75:
             result = dict(battery_pct=None,source='LowState',diagnostic_only=True)
             for kind,history in self.forwarded.items():
@@ -162,7 +209,7 @@ def listen(seconds=20,live=False):
             recent[key] = dict(row,age_s=round(now-stamp,3))
     if live:
         return dict(pack.display(now),packets=counts,board_ipv4=board,state_port_udp=state_ports,seconds=round(now-start,2))
-    return dict(seconds=round(now-start,2),packets=counts,recent=recent,
+    return dict(usage=pack.usage.report(now),seconds=round(now-start,2),packets=counts,recent=recent,
                 ipv4=ipv4,board_ipv4=board,state_port_udp=state_ports,diagnostic_only=True)
 
 
@@ -170,9 +217,12 @@ if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live',action='store_true')
-    parser.add_argument('--seconds',type=int,default=20,choices=range(1,301),metavar='1..300')
+    parser.add_argument('--seconds',type=int,default=20,metavar='SECONDS')
     args = parser.parse_args()
+    if args.seconds <= 0:
+        parser.error('seconds must be positive')
     result = listen(args.seconds,args.live)
     print(json.dumps(result,sort_keys=True))
-    if args.live and result['battery_pct'] is None:
+    if (args.live and result['usage']['power_w'] is None
+            and not any(m['power_w'] is not None for m in result.get('unverified_usage',{}).values())):
         raise SystemExit(1)

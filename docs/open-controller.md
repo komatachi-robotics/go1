@@ -21,7 +21,7 @@ The repository's [MIT license](../LICENSE) covers the project code.
 External firmware, model assets and dependencies retain their own licenses.
 The Pi controller and policy do not link the Unitree SDK. A firmware
 replacement, a hardware release and a validated automatic shutdown system
-are still outstanding. See the [incident record](incident-lockout.md).
+are still outstanding. See the [simulation benchmarks](controller-benchmarks.md).
 
 ## Reproduce the simulation
 

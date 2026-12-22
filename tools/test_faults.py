@@ -223,7 +223,7 @@ class FaultTests(unittest.TestCase):
         self.reject_pose([-.325, .306, -2.791, .251, .533, -2.797,
                           -.452, 1.145, -2.758, .343, 1.22, -2.777])
 
-    def test_after_collision_rear_legs(self):
+    def test_reject_extended_rear_legs(self):
         self.reject_pose([.071, 1.514, -2.722, -.124, 1.527, -2.542,
                           .632, .952, -.928, -.691, .983, -.966])
 

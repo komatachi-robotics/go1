@@ -2,7 +2,7 @@
 
 Print selected evidence as JSON. 'blocked' is always true: matching a text
 fixture cannot prove that motors are inhibited. Only script names and counts
-are emitted. Keep the underlying archive for incident analysis.
+are emitted. Keep the underlying archive for offline analysis.
 """
 import argparse
 import json

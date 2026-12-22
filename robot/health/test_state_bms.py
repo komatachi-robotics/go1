@@ -129,3 +129,45 @@ class StateBMS(unittest.TestCase):
                 bad = ip.copy()
                 bad[offset] ^= 1
                 self.assertIsNone(observe(bad))
+
+
+class UsageTests(unittest.TestCase):
+    def test_signed_energy(self):
+        from state_bms import Usage
+        meter = Usage()
+        self.assertIsNone(meter.report(0)['power_w'])
+        meter.sample(0,24000,-2000)
+        self.assertIsNone(meter.report(0)['net_wh'])
+        meter.sample(.5,22000,-1000)
+        meter.sample(1,22000,1000)
+        data = meter.report(1)
+        self.assertEqual(data['power_w'],-22)
+        self.assertEqual(data['peak_w'],48)
+        self.assertAlmostEqual(data['mean_w'],17.5)
+        self.assertAlmostEqual(data['net_wh'],17.5/3600)
+        self.assertAlmostEqual(data['net_mah'],750/3600)
+        self.assertIsNone(meter.report(2)['power_w'])
+
+    def test_gaps_duplicates_resets_and_bad_cells(self):
+        from state_bms import LivePack
+        pack = LivePack()
+        for stamp,tick in [(0,1),(.1,2),(.3,2),(.4,1),(.5,2),(.6,3),(.7,4),(2,5)]:
+            ip = packet()
+            struct.pack_into('<I',ip,28+755,tick)
+            if tick==3:
+                ip[28+729] = 0
+            pack.accept(ip,observe(ip),stamp)
+        data = pack.display(2)['usage']
+        self.assertAlmostEqual(data['covered_s'],.2)
+        self.assertAlmostEqual(data['net_wh'],21.6*1.234*.2/3600)
+
+    def test_forwarded_power_is_separate(self):
+        from state_bms import LivePack
+        pack = LivePack()
+        ip = packet(False)
+        for t in (0,.25,.5):
+            ip[50] = int(t>0)
+            pack.accept(ip,observe(ip),t)
+        data = pack.display(.5)
+        self.assertIsNone(data['usage']['net_wh'])
+        self.assertEqual(data['unverified_usage']['HighState']['covered_s'],.25)

@@ -21,7 +21,7 @@ class Lockout(unittest.TestCase):
         self.assertIn("#triggerSport", words)
         self.assertTrue(all(w.startswith("#") and w[1:].isalnum() for w in words))
 
-    def test_incident_archive(self):
+    def test_autostart_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"boot.tar"
             with tarfile.open(path, "w") as archive:
@@ -82,6 +82,24 @@ class Lockout(unittest.TestCase):
                 struct.pack_into("<f", frame, 42+76+i*(32 if low else 38), i/8)
         return (struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
                 + struct.pack("<IIII", 1, 2, len(frame), len(frame)) + frame)
+
+    def test_usage_replay(self):
+        from passive_state import battery_usage
+        capture = self.capture(low=True)
+        record = bytearray(capture[24:])
+        record[16+42+2] = 255
+        struct.pack_into("<i",record,16+42+719,-1000)
+        record[16+42+729:16+42+735] = bytes([125])*6
+        stream = bytearray(capture[:24])
+        for tick in range(5):
+            struct.pack_into("<II",record,0,1+tick//4,(tick%4)*250000)
+            struct.pack_into("<I",record,16+42+755,tick)
+            stream.extend(record)
+        result = battery_usage(io.BytesIO(stream))
+        self.assertEqual(result["usage"]["covered_s"],1)
+        self.assertAlmostEqual(result["usage"]["net_wh"],24/3600)
+        with self.assertRaises(ValueError):
+            battery_usage(io.BytesIO(stream + stream[24:]))
 
     def test_both_motor_layouts(self):
         for low in (True, False):

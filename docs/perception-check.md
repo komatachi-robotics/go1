@@ -1,6 +1,6 @@
 # Go1 perception diagnostic, 21 December 2026
 
-Keep the [motion lockout](incident-lockout.md) in place. The Pi release
+The Pi release
 `/home/pi/go1/releases/cloud-check-v3` is an on-demand diagnostic.
 It has no startup service and no connection to the policy. The ROS 1
 subscriber reads existing front, left and right PointCloud2 topics for

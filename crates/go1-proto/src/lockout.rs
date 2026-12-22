@@ -1,4 +1,4 @@
-//! Incident lockout. No hardware override. Validate before creating sockets.
+//! Hardware lockout. No hardware override. Validate before creating sockets.
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 fn local(value: &str) -> bool {
