@@ -143,7 +143,25 @@ fn checked_state(packet: &[u8], prev: Option<&CoreState>) -> Result<CoreState, &
     Ok(st)
 }
 
-fn update_state(sock: &UdpSocket, last: &mut Option<CoreState>, at: &mut Instant, odom: &mut Odometry) -> Result<(), &'static str> {
+type Record = Option<std::sync::mpsc::Sender<Vec<u8>>>;
+
+/// GO1_RECORD=<file>: every 500 Hz state packet, one after the other. A thread of its own writes: a disk may be slow.
+fn recorder() -> Record {
+    use std::io::Write;
+    let path = std::env::var("GO1_RECORD").ok()?;
+    let file = std::fs::File::create(&path).unwrap_or_else(|e| fail(&format!("cannot write {path}: {e}")));
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut out = std::io::BufWriter::new(file);
+        while let Ok(b) = rx.recv() {
+            if out.write_all(&b).is_err() { return; }
+            if b.is_empty() { let _ = out.flush(); }
+        }
+    });
+    Some(tx)
+}
+
+fn update_state(sock: &UdpSocket, last: &mut Option<CoreState>, at: &mut Instant, odom: &mut Odometry, record: &Record) -> Result<(), &'static str> {
     // Test elapsed time before draining. Buffered data cannot revive a stalled policy.
     if last.is_some() && at.elapsed() > STATE_DEADLINE { return Err("core telemetry expired"); }
     let mut packet = [0; 512];
@@ -152,6 +170,7 @@ fn update_state(sock: &UdpSocket, last: &mut Option<CoreState>, at: &mut Instant
             Ok(n) => {
                 // The last good state stays, with the new fault, so the control page can show the reason.
                 if let (Some(l), Some(s)) = (last.as_mut(), CoreState::decode(&packet[..n])) { l.fault = s.fault; }
+                if let Some(r) = record { let _ = r.send(packet[..n].to_vec()); }
                 let new = checked_state(&packet[..n], last.as_ref())?;
                 // Every 500 Hz sample counts: feet touch down between policy steps.
                 if let Some(old) = last.as_ref() {
@@ -211,7 +230,7 @@ fn run(args: &[String]) {
         let deadline = t0 + Duration::from_millis(20 * tick as u64);
         if let Some(d) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(d); }
         tick += 1;
-        if let Err(why) = update_state(&sock, &mut latest, &mut last_rx, &mut odom) {
+        if let Err(why) = update_state(&sock, &mut latest, &mut last_rx, &mut odom, &None) {
             let fault = latest.and_then(|s| go1_proto::core::fault_text(s.fault));
             stop = Some(fault.map_or(why.to_owned(), |f| format!("{why}: {f}")));
             break;
@@ -318,6 +337,7 @@ fn serve() {
 
     let mut b = [0u8; 512];
     let mut last: Option<CoreState> = None;
+    let record = recorder();
     let (mut odom, mut origin) = (Odometry::default(), None);
     let mut last_rx = Instant::now();
     let mut cmd = PolicyCmd::default();
@@ -335,6 +355,7 @@ fn serve() {
         if let Some(d) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(d); }
         tick += 1;
         let woke = deadline.elapsed();
+        if tick % 50 == 0 { if let Some(r) = &record { let _ = r.send(Vec::new()); } } // write to the disk once per second
         if tick >= sub_tick { let _ = sock.send(&SUBSCRIBE_MAGIC); sub_tick = tick + 50; } // keep go1-core streaming
         // After a fall: ask go1-core until it accepts. No stop packets meanwhile.
         let recover = phase == Phase::Stopped && cmd.action == Action::GetUp && rise_ready && riser.is_some()
@@ -346,7 +367,7 @@ fn serve() {
             } else {
                 let _ = sock.send(&RECOVER_MAGIC);
             }
-        } else if let Err(why) = update_state(&sock, &mut last, &mut last_rx, &mut odom) {
+        } else if let Err(why) = update_state(&sock, &mut last, &mut last_rx, &mut odom, &record) {
             halt(&mut phase, why);
             let _ = sock.send(&STOP_MAGIC);
         }

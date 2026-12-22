@@ -14,6 +14,9 @@ const G: f32 = 9.81;
 const LOAD: (f32, f32) = (15.0, 40.0);
 /// Time constant of the correction by the legs, s.
 const TAU: f32 = 0.03;
+/// A foot this far from the expected speed counts a quarter, m/s. The torque that swings a leg looks like weight,
+/// and a foot in the air moves forward: without this the distance came out 6 to 23 % short.
+const DOUBT: f32 = 0.3;
 /// Longer without weight on a foot than any jump, s: the robot lies or hangs. The accelerometer alone drifts away.
 const AIR: f32 = 0.6;
 
@@ -62,7 +65,9 @@ impl Odometry {
         if !(dt > 0. && dt < 0.1) { return; }
         let r = matrix(s.quat);
         let up = r[2]; // world up, in the body frame
-        let (mut sum, mut weight) = ([0f32; 3], 0f32);
+        let (mut sum, mut weight, mut loaded) = ([0f32; 3], 0f32, false);
+        let a = add(turn(&r, s.accel), [0., 0., -G]);
+        let expected = add(self.velocity, scale(a, dt));
         for leg in 0..4 {
             let at = |a: &[f32; 12]| -> V3 { [a[3 * leg], a[3 * leg + 1], a[3 * leg + 2]] };
             let (dq, tau) = (at(s.dq), at(s.tau));
@@ -81,15 +86,18 @@ impl Odometry {
             let bend = dq[1] + dq[2];
             let spin = add(s.gyro, [dq[0], bend * ca, bend * sa]);
             let v = add(cross(spin, scale(up, FOOT_R)), scale(add(swing, cross(s.gyro, p)), -1.));
+            let v = turn(&r, v);
+            let e = add(v, scale(expected, -1.));
+            let w = w / (1. + dot(e, e) / (DOUBT * DOUBT)).powi(2);
+            loaded = true;
             sum = add(sum, scale(v, w));
             weight += w;
         }
-        self.air = if weight > 0. { 0. } else { self.air + dt };
+        self.air = if loaded { 0. } else { self.air + dt };
         if self.air > AIR { self.velocity = [0.; 3]; return; }
-        let a = add(turn(&r, s.accel), [0., 0., -G]);
-        self.velocity = add(self.velocity, scale(a, dt));
+        self.velocity = expected;
         if weight > 0. {
-            let v = turn(&r, scale(sum, 1. / weight));
+            let v = scale(sum, 1. / weight);
             let k = (dt / TAU * weight.min(1.)).min(1.);
             for i in 0..3 { self.velocity[i] += k * (v[i] - self.velocity[i]); }
         }
@@ -139,6 +147,21 @@ mod tests {
         let s = Sample { quat: [1., 0., 0., 0.], gyro: [0.; 3], accel: [0.05, 0.1, G - 0.1], q: &q, dq: &[0.; 12], tau: &[0.; 12] };
         for _ in 0..30_000 { o.update(&s, 0.002); }
         assert!(o.position.iter().all(|p| p.abs() < 0.03) && o.velocity == [0.; 3], "{o:?}");
+    }
+
+    /// Three feet stand still. The fourth swings forward at 2 m/s and its torque looks like weight.
+    #[test]
+    fn swinging_foot_does_not_count() {
+        let q = [0f32, 0.8, -1.6];
+        let j = foot(0, q).1;
+        let tau: [f32; 12] = std::array::from_fn(|i| dot(j[i % 3], [0., 0., -30.]));
+        let mut dq = [0f32; 12];
+        dq[1] = 2. / j[1][0];
+        let q12: [f32; 12] = std::array::from_fn(|i| q[i % 3]);
+        let mut o = Odometry::default();
+        let s = Sample { quat: [1., 0., 0., 0.], gyro: [0.; 3], accel: [0., 0., G], q: &q12, dq: &dq, tau: &tau };
+        for _ in 0..500 { o.update(&s, 0.002); }
+        assert!(o.velocity[0].abs() < 0.02, "{:?}", o.velocity);
     }
 
     /// All feet swing back at 0.5 m/s under load: the body goes forward at that speed.

@@ -7,7 +7,7 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 
 | Item | State |
 |---|---|
-| `walk.bin`, our own walking policy | Tested in simulation through `go1-core`: 9 motions, no falls. **Not yet on the robot** |
+| `walk.bin`, our own walking policy, also for rough ground with up to 4.5 kg | Tested in simulation, one fall per 3 to 4 minutes on rough ground with pushes ([numbers](../models/README.md)). **Not yet on the robot** |
 | `jump.bin`, our own jumping policy: 6-20 cm high, up to 0.6 m long | Tested in simulation through `go1-core`: 6 jumps, all landed; also through `go1ctl`. **Not yet on the robot** |
 | `go1-watch`: battery, remote, joints | Reads all of them on the robot (2026-12-22): 57 %, 21.86 V, 2.52 A, 123 Hz. The remote was off |
 | Stop from the handheld remote (`L2 + B`) | Fault test in simulation. **Not yet on the robot** |
