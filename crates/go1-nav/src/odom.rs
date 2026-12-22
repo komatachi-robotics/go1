@@ -14,6 +14,8 @@ const G: f32 = 9.81;
 const LOAD: (f32, f32) = (15.0, 40.0);
 /// Time constant of the correction by the legs, s.
 const TAU: f32 = 0.03;
+/// Longer without weight on a foot than any jump, s: the robot lies or hangs. The accelerometer alone drifts away.
+const AIR: f32 = 0.6;
 
 fn add(a: V3, b: V3) -> V3 { std::array::from_fn(|i| a[i] + b[i]) }
 fn scale(a: V3, k: f32) -> V3 { a.map(|v| v * k) }
@@ -51,6 +53,8 @@ pub struct Odometry {
     pub velocity: V3,
     /// Weight on each foot, N, from the joint torques.
     pub load: [f32; 4],
+    /// Time without weight on any foot, s.
+    air: f32,
 }
 
 impl Odometry {
@@ -80,6 +84,8 @@ impl Odometry {
             sum = add(sum, scale(v, w));
             weight += w;
         }
+        self.air = if weight > 0. { 0. } else { self.air + dt };
+        if self.air > AIR { self.velocity = [0.; 3]; return; }
         let a = add(turn(&r, s.accel), [0., 0., -G]);
         self.velocity = add(self.velocity, scale(a, dt));
         if weight > 0. {
@@ -123,6 +129,16 @@ mod tests {
         for _ in 0..500 { o.update(&s, 0.002); }
         assert!(o.load.iter().all(|n| (n - 30.).abs() < 0.1), "{:?}", o.load);
         assert!(o.position.iter().all(|p| p.abs() < 1e-3), "{:?}", o.position);
+    }
+
+    /// Lying on the belly with a small error of the accelerometer, as on the real robot.
+    #[test]
+    fn lying_does_not_drift() {
+        let q: [f32; 12] = std::array::from_fn(|i| [0., 1.2, -2.7][i % 3]);
+        let mut o = Odometry::default();
+        let s = Sample { quat: [1., 0., 0., 0.], gyro: [0.; 3], accel: [0.05, 0.1, G - 0.1], q: &q, dq: &[0.; 12], tau: &[0.; 12] };
+        for _ in 0..30_000 { o.update(&s, 0.002); }
+        assert!(o.position.iter().all(|p| p.abs() < 0.03) && o.velocity == [0.; 3], "{o:?}");
     }
 
     /// All feet swing back at 0.5 m/s under load: the body goes forward at that speed.

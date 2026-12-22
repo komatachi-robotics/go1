@@ -60,6 +60,21 @@ class Lockout(unittest.TestCase):
                 self.assertEqual(result.returncode, 78, result.stderr)
                 self.assertIn(b"locked out", result.stderr)
 
+    def test_robot_mode_is_narrow(self):
+        target = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug"
+        # --robot: local addresses only, never together with simulation, and the motors only from the robot's Pi.
+        cases = [("go1-policy serve --robot", dict(GO1_CORE="192.0.2.1:8010")), ("go1d --robot", dict(GO1_LISTEN="0.0.0.0:19803")),
+                 ("go1d --robot", dict(GO1_LISTEN="127.0.0.1:19803", GO1_BACKEND="sport")), ("go1ctl --robot state", dict(GO1_API="192.0.2.1:8000")),
+                 ("go1-policy serve --robot", dict(GO1_SIM="1", GO1_CORE="127.0.0.1:19802")),
+                 ("go1-core --robot", dict(GO1_SIM="1", GO1_CORE_LISTEN="127.0.0.1:19802"))]
+        if os.uname().machine != "aarch64":
+            cases.append(("go1-core --robot", dict(GO1_CORE_LISTEN="127.0.0.1:19802")))
+        for cmd, extra in cases:
+            with self.subTest(cmd=cmd, extra=extra):
+                binary, *args = cmd.split()
+                result = subprocess.run([target/binary, *args], env=dict(PATH=os.environ["PATH"], **extra), timeout=4, capture_output=True)
+                self.assertEqual(result.returncode, 78, result.stderr)
+
     def test_simulation_battery_rejects_non_loopback(self):
         target = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug"
         env = dict(PATH=os.environ["PATH"], GO1_SIM="1", GO1_MCU="127.0.0.1:19801",

@@ -6,14 +6,20 @@
 //!
 //! Unitree's Legged_sport must be stopped first: two controllers on one set of motors fight.
 //!
-//! Environment: GO1_MCU (192.168.123.10:8007), GO1_CORE_LISTEN (0.0.0.0:8010), GO1_CORE_HZ (500),
+//!   go1-core                      simulation: GO1_SIM=1 and local addresses only
+//!   go1-core --robot [--gentle]   the real motors, on the robot's Pi only
+//!
+//! It prints one line at the start. Motion needs the same line on standard input; any further input or its end
+//! takes the permission back. --gentle is for first tests on a stand: 0.5 rad/s and 5 N.m.
+//!
+//! Environment: GO1_MCU (simulation only), GO1_CORE_LISTEN (0.0.0.0:8010), GO1_CORE_HZ (500),
 //!              GO1_CORE_RT (1: FIFO priority 80 + memory lock), GO1_CORE_CPU (pin to this CPU),
 //!              GO1_CORE_ARM_S (5: stop if no target arrives this long after the core is ready).
 
 mod battery;
 mod permit;
 
-use go1_core::{battery_ready, startup_pose, Fault, Safety, TARGET_TIMEOUT_MS};
+use go1_core::{battery_ready, Fault, Safety, TARGET_TIMEOUT_MS};
 use go1_proto::core::{CoreMode, CoreState, Targets, CORE_PORT, RECOVER_MAGIC, RELEASE_MAGIC, STOP_MAGIC, SUBSCRIBE_MAGIC};
 use go1_proto::low::{LowCmd, LowState};
 use go1_proto::remote::Remote;
@@ -54,6 +60,22 @@ fn sleep_until(start: Instant, ns: u64, _: &()) {
     if let Some(r) = d.checked_sub(start.elapsed()) { std::thread::sleep(r) }
 }
 
+const BOARD: &str = "192.168.123.10:8007";
+
+/// The real motors need the robot's own Linux computer, and no second controller.
+fn on_robot() -> Result<(), String> {
+    if !cfg!(all(target_os = "linux", target_arch = "aarch64")) { return Err("--robot runs on the robot's Pi only".into()); }
+    // Any doubt is a no: a list that cannot be read may hide the other controller.
+    for entry in std::fs::read_dir("/proc").map_err(|e| format!("/proc: {e}"))?.flatten() {
+        let args = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        let args = String::from_utf8_lossy(&args).replace('\0', " ");
+        if args.contains("Legged_sport") || args.contains("keep_sport_alive") {
+            return Err(format!("Unitree's controller runs (process {}): stop it first", entry.file_name().to_string_lossy()));
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
     let hz: u64 = env("GO1_CORE_HZ", "500").parse().expect("GO1_CORE_HZ");
@@ -61,21 +83,32 @@ fn main() {
     let period_ns = 1_000_000_000 / hz;
     let target = env("GO1_MCU", "192.168.123.10:8007");
     let listen = env("GO1_CORE_LISTEN", &format!("127.0.0.1:{CORE_PORT}"));
-    go1_proto::lockout::simulation(&[&target, &listen]);
-    let mcu = UdpSocket::bind("127.0.0.1:0").expect("bind");
-    mcu.connect(target).expect("connect");
+    let gentle = std::env::args().any(|a| a == "--gentle");
+    let robot = std::env::args().any(|a| a == "--robot");
+    if robot {
+        go1_proto::lockout::local_or_robot(&[&listen]);
+        if let Err(why) = on_robot() {
+            eprintln!("go1-core: locked out: {why}");
+            std::process::exit(78);
+        }
+    } else {
+        go1_proto::lockout::simulation(&[&target, &listen]);
+    }
+    let mcu = UdpSocket::bind(if robot { "0.0.0.0:0" } else { "127.0.0.1:0" }).expect("bind");
+    mcu.connect(if robot { BOARD.to_string() } else { target }).expect("connect");
     mcu.set_nonblocking(true).unwrap();
     let api = UdpSocket::bind(listen).expect("bind listen");
     api.set_nonblocking(true).unwrap();
 
     let arm = Duration::from_secs(env("GO1_CORE_ARM_S", "5").parse().expect("GO1_CORE_ARM_S"));
 
-    let mut battery = battery::Monitor::configured();
-    permit::start();
+    let mut battery = if robot { None } else { battery::Monitor::configured() };
+    permit::start(if robot { "ROBOT" } else { "SIM" });
     let rt = if env("GO1_CORE_RT", "1") == "1" { realtime(env("GO1_CORE_CPU", "").parse().ok()) } else { "off".into() };
     eprintln!("go1-core: {hz} Hz, real-time: {rt}");
 
-    let mut safety = Safety::new(hz as f32);
+    let mut safety = if gentle { Safety::gentle(hz as f32) } else { Safety::new(hz as f32) };
+    eprintln!("go1-core: {}{}", if robot { "REAL MOTORS" } else { "simulation" }, if gentle { ", gentle" } else { "" });
     let mut buf = [0u8; 2048];
     let mut state: Option<LowState> = None;
     let mut last_state = Instant::now();
@@ -145,7 +178,7 @@ fn main() {
                 steady_since = now;
                 if armed_since.is_some() { safety.trip(Fault::Battery); }
             }
-            if targets.is_none() && !safety.rising() && !startup_pose(&s) {
+            if targets.is_none() && !safety.rising() && !safety.start_ok(&s) {
                 steady_since = now;
                 if armed_since.is_some() { safety.trip(Fault::StartupPose); }
             }
@@ -204,7 +237,7 @@ fn main() {
                 safety.trip(Fault::Battery);
                 break;
             }
-            if fresh.is_some_and(|s| !startup_pose(s)) && targets.is_none() && !safety.rising() {
+            if fresh.is_some_and(|s| !safety.start_ok(s)) && targets.is_none() && !safety.rising() {
                 safety.trip(Fault::StartupPose);
                 break;
             }

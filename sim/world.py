@@ -1,5 +1,6 @@
 """Worlds for the simulated robot. SIM_WORLD=field: a trench, a wall and rubble between the start and x = 6 m.
 
+SIM_WORLD=stand: the body is fixed 0.5 m above the floor and the legs hang.
 SIM_LOAD=2 puts 2 kg on the back of the robot.
 """
 import os
@@ -23,6 +24,9 @@ def load(scene):
             low = -.7 if top <= 0 else 0
             s.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[(x1 - x0) / 2, (y1 - y0) / 2, (top - low) / 2],
                                  pos=[(x0 + x1) / 2, (y0 + y1) / 2, (top + low) / 2], rgba=[.55, .5, .42, 1] if top <= 0 else [.45, .4, .36, 1])
+    elif name == "stand":
+        s.body("trunk").pos = [0, 0, .5]
+        s.add_equality(type=mujoco.mjtEq.mjEQ_WELD, objtype=mujoco.mjtObj.mjOBJ_BODY, name1="trunk", name2="world", solref=[.005, 1], solimp=[.99, .999, .001, .5, 2])
     elif name:
         raise SystemExit(f"no world {name}")
     return s.compile()

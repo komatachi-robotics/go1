@@ -22,7 +22,7 @@ BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
 
 
 class Stack:
-    def __init__(self, secs, port=18900, http=None, view=False, world="", load=0, eyes=False):
+    def __init__(self, secs, port=18900, http=None, view=False, world="", load=0, eyes=False, gentle=False):
         self.tmp = Path(tempfile.mkdtemp())
         self.log = self.tmp / "body.csv"
         mcu, core, policy = (f"127.0.0.1:{port + i}" for i in range(3))
@@ -52,7 +52,7 @@ class Stack:
                 select.select([e.stdout], [], [], 20)
             self.board = self.start("board", [sys.executable, "-I", ROOT / "sim/sim_mcu.py", self.scene(), str(secs)])
             time.sleep(1.5)
-            p = self.start("core", [BIN / "go1-core"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            p = self.start("core", [BIN / "go1-core", *["--gentle"] * gentle], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             if not select.select([p.stdout], [], [], 3)[0]:
                 raise SystemExit("go1-core did not start:\n" + self.text("core"))
             p.stdin.write(p.stdout.readline(128)); p.stdin.flush()

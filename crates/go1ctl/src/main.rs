@@ -6,7 +6,8 @@
 //!   go1ctl jump <height m> [length m]
 //!   go1ctl camera <name> <file.jpg>
 //!
-//! Environment: GO1_API (default 192.168.123.15:8000), GO1_API_TOKEN.
+//! --robot: go1d drives the real robot. From another computer use an SSH tunnel to its port 8000.
+//! Environment: GO1_API (default 127.0.0.1:8000), GO1_API_TOKEN.
 
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -14,8 +15,8 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 fn request(method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Vec<u8>), String> {
-    let host = std::env::var("GO1_API").unwrap_or_else(|_| "192.168.123.15:8000".into());
-    go1_proto::lockout::simulation(&[&host]);
+    let host = std::env::var("GO1_API").unwrap_or_else(|_| "127.0.0.1:8000".into());
+    go1_proto::lockout::local_or_robot(&[&host]);
     let token = std::env::var("GO1_API_TOKEN").unwrap_or_default();
     let addr = host.parse().map_err(|_| format!("GO1_API must be ip:port, got {host}"))?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| format!("cannot reach go1d at {host}: {e}"))?;
@@ -34,7 +35,7 @@ fn request(method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Vec<u
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args().skip(1).filter(|a| a != "--robot").collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let (status, body) = match a.as_slice() {
         ["state"] => request("GET", "/state", None)?,

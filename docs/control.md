@@ -23,6 +23,24 @@ The Pi controller and policy do not link the Unitree SDK. A firmware
 replacement, a hardware release and a validated automatic shutdown system
 are still outstanding. See the simulation benchmarks below.
 
+## On the robot
+
+`make arm`, then `python tools/robot.py look | gentle | full`. It copies the programs to the Pi, starts them, and
+forwards the control page to http://127.0.0.1:8000.
+
+| Mode | Motors | Robot |
+|---|---|---|
+| `look` | No permission, zero torque | Lying folded |
+| `gentle` | At most 0.5 rad/s and 5 N·m per joint | On a stand, legs hanging or folded |
+| `full` | All skills | On the floor, lying folded |
+
+Only `go1-core --robot` reaches the motor board, only on the Pi, and only after the operator types `go`. It refuses
+to start while Unitree's controller runs. Enter, Ctrl-C or a lost SSH connection takes the permission back and
+brakes the joints. A braked robot sinks to the floor. The handheld remote stops it too.
+
+Rehearse in simulation first: `sim/check_stand.py`. Measured with `look` on 2026-12-22: loop wake-up at most 31 µs
+late in 15 s, one policy step 0.12 ms (median). `gentle` and `full` have not run on the robot yet.
+
 ## Reproduce the simulation
 
 Use an isolated host with no forwarding to hardware. Install Rust, Python
