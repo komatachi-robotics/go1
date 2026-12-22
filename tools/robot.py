@@ -6,7 +6,7 @@
 
 gentle and full ask for "go" on the keyboard. Then drive at http://127.0.0.1:8000 or with
 `go1ctl --robot ...` here. Enter or Ctrl-C stops: go1-core takes the permission back and brakes the joints.
-A lost SSH connection does the same. Build first: make arm. GO1_PI: address, default pi@192.168.1.182.
+A lost SSH connection does the same. Each run is recorded in ~/go1/runs/robot (GO1_RECORDS). Build first: make arm. GO1_PI: address, default pi@192.168.1.182.
 """
 import json
 import os
@@ -26,7 +26,7 @@ DIR = "/home/pi/go1/live"
 FILES = [ARM / n for n in ("go1-core", "go1-policy", "go1d")] + [ROOT / "models" / n for n in ("walk.bin", "jump.bin", "rise.bin")]
 # The controller has CPU 3 for itself and the policy CPU 2: the kernel keeps both free of other work.
 CORE = f"cd {DIR} && exec sudo -n env GO1_CORE_CPU=3 GO1_CORE_ARM_S=600 ./go1-core --robot"
-REST = f"""cd {DIR}; export GO1_POLICY=walk.bin GO1_JUMP_POLICY=jump.bin GO1_RISE_POLICY=rise.bin GO1_BACKEND=policy
+REST = f"""cd {DIR}; export GO1_POLICY=walk.bin GO1_JUMP_POLICY=jump.bin GO1_RISE_POLICY=rise.bin GO1_BACKEND=policy GO1_RECORD=/dev/shm/go1.rec
 sudo -n -E chrt -f 50 taskset -c 2 ./go1-policy serve --robot & sleep .5; ./go1d --robot & cat > /dev/null; sudo -n pkill -x go1-policy; pkill -x go1d"""
 
 
@@ -82,6 +82,10 @@ def main():
             rest.wait(timeout=10)
         subprocess.run([*SSH, PI, "sudo -n pkill -x go1-core"], stdin=subprocess.DEVNULL)
         core.wait(timeout=10)
+        if rest:
+            keep = Path(os.environ.get("GO1_RECORDS", Path.home() / "go1/runs/robot"))
+            keep.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["rsync", "-e", " ".join(SSH), f"{PI}:/dev/shm/go1.rec", str(keep / time.strftime(f"%Y%m%d-%H%M%S-{mode}.rec"))])
 
 
 if __name__ == "__main__":

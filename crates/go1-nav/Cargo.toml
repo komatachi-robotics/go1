@@ -4,3 +4,6 @@ description = "Where the robot is, from legs and IMU alone, and how it follows a
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dev-dependencies]
+go1-proto = { path = "../go1-proto" }

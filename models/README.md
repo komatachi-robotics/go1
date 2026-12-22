@@ -1,22 +1,23 @@
 # models
 
-`walk.bin` is the default policy: our own, trained on a Mac mini in about 55 minutes (102 million steps) with
-`sim/train_walk.py`. Trot with speed, turn and body height. 0.05 ms per step on an M4.
+`walk.bin` is the default policy: our own, trained on a Mac mini with `sim/train_walk.py`, first on flat ground, then
+with `--task rough`: broken ground, and up to 4.5 kg on the back. Trot with speed, turn and body height. One step takes
+0.12 ms on the robot's Raspberry Pi.
 
-Measured in simulation through the real `go1-core` and `go1-policy`, 3 s per case, no falls:
+Measured with `sim/score.py` and `sim/score_rough.py` in the fast simulator, with random friction, mass, delay, noise and
+pushes. "Before" is the policy without rough training:
 
-| Command | `walk.bin` | `wtw.bin` |
-|---|---:|---:|
-| forward 0.5 m/s | 0.47 | 0.45 |
-| forward 1.0 m/s | 0.98 | 0.87 |
-| forward 1.5 m/s | 1.44 | 1.26 |
-| forward 2.0 m/s | 1.95 | 1.36 |
-| side 0.4 m/s | 0.41 | 0.42 |
-| sideways drift at 1.5 m/s | 0.03 | 0.12 |
+| Command | Ground | Speed before | Speed | Falls per robot-minute before | Falls per robot-minute |
+|---|---|---:|---:|---:|---:|
+| 0.5 m/s | rough | 0.37 | 0.47 | 1.53 | 0.25 |
+| 0.8 m/s | rough | | 0.74 | 2.06 | 0.31 |
+| turn 0.8 rad/s | rough | | 0.76 | 1.36 | 0.28 |
+| 0.5 m/s | flat | 0.48 | 0.51 | 0 | 0 |
+| 1.0 m/s | flat | 0.99 | 1.02 | 0 | 0 |
+| 1.5 m/s | flat | 1.50 | 1.53 | 0 | 0 |
 
-Also measured with `walk.bin`: back 0.5 gives 0.49 m/s, turn 0.8 gives 0.76 to 0.80 rad/s, body 8 cm lower at
-0.5 m/s gives 0.47 m/s. Falls in the fast simulator, with random commands, mass, friction, delay, noise and pushes up
-to 1 m/s: 11 in 683 robot-minutes up to 1.5 m/s, 21 in 683 up to 2 m/s. Without disturbance: none in 683. **It has not run on the robot.** `wtw.bin` has.
+Weak points: without disturbance 1.5 m/s gives 1.59, and "8 cm lower" gives 4 to 5 cm. **It has not walked on the
+robot.** `wtw.bin` has.
 
 
 `jump.bin`: our own jumping policy, trained in 20 minutes with `sim/train_walk.py --task jump`. It crouches,

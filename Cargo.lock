@@ -548,6 +548,9 @@ dependencies = [
 [[package]]
 name = "go1-nav"
 version = "0.2.0"
+dependencies = [
+ "go1-proto",
+]
 
 [[package]]
 name = "go1-policy"

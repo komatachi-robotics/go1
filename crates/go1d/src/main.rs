@@ -127,7 +127,7 @@ fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32) {
         if got.is_some() {
             map.recenter(p.position[0], p.position[1]);
             let pose = |drift: f32| go1_terrain::Pose::from_xyz_rpy([p.position[0], p.position[1], p.position[2] - drift], p.rpy[0], p.rpy[1], p.rpy[2]);
-            if let Some(e) = map.height_error(&points, &pose(drift), 40) { drift += 0.5 * e; }
+            if let Some(e) = map.height_error(&points, &pose(drift), 40) { drift += e; } // in full: a part left over sinks into the map and makes a step
             map.insert(&points, &pose(drift));
         }
         if Instant::now() < due { continue; }

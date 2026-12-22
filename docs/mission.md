@@ -6,7 +6,7 @@ Go to a point, deliver, come back. Everything below runs in simulation. **Not ye
 
 `go1-nav` computes speed and position 500 times per second from the joint angles, joint torques and the IMU. A
 foot that carries weight does not move, so the body moves against it. No GPS and no camera is needed. In
-`sim/check_mission.py` the position was 15 cm wrong after 3 m, and grows with distance. On the robot the
+`sim/check_mission.py` the position was 11 cm wrong after 3 m, and grows with distance. On the robot the
 heading of the IMU also drifts. Cameras must correct both on long ways: open work.
 
 ## Go and return
@@ -29,12 +29,16 @@ With `GO1_POINTS_LISTEN` set, `go1d` takes ground points from a camera (`crates/
 - A step higher or deeper than `GO1_MAX_STEP` (0.08 m) is blocked, with room for the body.
 - Ground that the camera should see but does not is a hole. The edge of a trench hides its bottom.
 - The legs measure height with a drift of up to 3 cm per second. Each picture is compared with the map, which removes it.
+- The legs measure distance 1 to 3 % too long, checked in simulation with two gaits. A swinging leg needs torque that looks
+  like weight, so a foot that disagrees with the expected speed counts less.
+- `GO1_RECORD=<file>` on `go1-policy serve` records every state. `cargo run --release -p go1-nav --example replay` computes the
+  way from it again. `tools/robot.py` records each test on the robot.
 - No picture for 0.6 s: the robot waits. After 5 s the mission ends as `blind`; without any way, as `blocked`.
 - Without `GO1_POINTS_LISTEN` the robot walks straight and sees nothing.
 
 `sim/check_field.py`: a trench 0.6 m wide and deep, a wall and low rubble, 2 kg on the back, and a simulated
 stereo camera with 2 m range and noise. The target is 6 m away. Five of five runs went there and back: 9 to 10 m each
-way in 22 to 26 s, 8 to 19 cm from the target.
+way in 21 to 24 s, 29 to 31 cm from the target and 11 to 12 cm from the start after the return.
 
 The trench is walked around, not crossed. The camera of the real robot does not send these points yet.
 
