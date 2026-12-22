@@ -30,6 +30,8 @@ const TAU: [f64; 3] = [23.7, 23.7, 35.55];
 /// Joint limits of go1-core.
 const Q_MIN: [f64; 3] = [-0.80, -0.60, -2.70];
 const Q_MAX: [f64; 3] = [0.80, 3.90, -0.92];
+/// go1-core moves a joint target no faster than this, rad/s.
+const RATE: f64 = 25.0;
 const STAND_Z: f64 = 0.28;
 const GAIT_HZ: f64 = 2.5;
 const SWING: f64 = 0.09;
@@ -68,7 +70,7 @@ struct Env {
     m: *mut c_void, d: *mut c_void, v: View, rng: Rng,
     base: Base,
     cmd: [f64; CMD], act: [f64; ACT], prev: [f64; ACT], prev2: [f64; ACT], dq: [f64; 12],
-    target: [f64; 12], hist: [f32; OBS], phase: f64, t: u32, resample: u32, push: u32,
+    target: [f64; 12], goal: [f64; 12], hist: [f32; OBS], phase: f64, t: u32, resample: u32, push: u32,
     strength: f64, kp: f64, kd: f64, delay: usize, mu: f64, mass: f64, feet: [[f64; 3]; 4],
 }
 #[derive(Clone, Copy)]
@@ -98,7 +100,7 @@ impl Env {
         assert_eq!(gs_view(m, d, &mut v), 0, "model has no Go1 feet or trunk");
         let base = Base { mass: *v.body_mass.add(v.trunk as usize) };
         Env { m, d, v, rng: Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1), base, cmd: [0.; CMD], act: [0.; ACT], prev: [0.; ACT],
-              prev2: [0.; ACT], dq: [0.; 12], target: DEFAULT_Q, hist: [0.; OBS], phase: 0., t: 0, resample: 0, push: 0,
+              prev2: [0.; ACT], dq: [0.; 12], target: DEFAULT_Q, goal: DEFAULT_Q, hist: [0.; OBS], phase: 0., t: 0, resample: 0, push: 0,
               strength: 1., kp: KP, kd: KD, delay: 0, mu: 0.8, mass: 0., feet: [[0.; 3]; 4] }
     }
     // MuJoCo owns this memory; it lives as long as the robot.
@@ -145,7 +147,8 @@ impl Env {
         q[7..].copy_from_slice(&joints);
         self.u()[..6].copy_from_slice(&vel);
         gs_forward(self.m, self.d);
-        (self.act, self.prev, self.prev2, self.dq, self.target) = ([0.; ACT], [0.; ACT], [0.; ACT], [0.; 12], joints);
+        (self.act, self.prev, self.prev2, self.dq) = ([0.; ACT], [0.; ACT], [0.; ACT], [0.; 12]);
+        (self.target, self.goal) = (joints, joints);
         self.feet = std::array::from_fn(|i| self.foot(i));
         self.t = 0;
         self.push = self.rng.range(100., 400.) as u32;
@@ -186,7 +189,8 @@ impl Env {
         let next: [f64; 12] = std::array::from_fn(|i| (DEFAULT_Q[i] + SCALE[i % 3] * self.act[i]).clamp(Q_MIN[i % 3], Q_MAX[i % 3]));
         let (mut tau2, mut power) = (0., 0.);
         for s in 0..SUB {
-            if s == self.delay.min(SUB) { self.target = next; }
+            if s == self.delay { self.goal = next; }
+            for i in 0..12 { self.target[i] += (self.goal[i] - self.target[i]).clamp(-RATE * DT, RATE * DT); }
             let (q, u) = (self.q(), self.u());
             for i in 0..12 {
                 // The available torque falls near the top joint speed (about 30 rad/s; the calf has a lower gear).
@@ -198,7 +202,7 @@ impl Env {
             }
             gs_step(self.m, self.d);
         }
-        self.target = next;
+        self.goal = next;
         self.t += 1;
         if self.moving() { self.phase = (self.phase + GAIT_HZ * TICK) % 1.; }
 
@@ -209,7 +213,7 @@ impl Env {
         let bits = gs_contacts(self.m, self.d, &self.v);
         let fell = !finite || g[2] > -0.6 || q[2] < 0.13;
 
-        let track = (-(sq(self.cmd[0] - v[0]) + sq(self.cmd[1] - v[1])) / 0.15).exp();
+        let track = (-(sq(self.cmd[0] - v[0]) + sq(self.cmd[1] - v[1])) / 0.2).exp();
         let turn = (-sq(self.cmd[2] - u[5]) / 0.15).exp();
         let (pitch, roll) = (self.cmd[4], self.cmd[5]);
         let tilt = sq(g[0] - pitch.sin()) + sq(g[1] + roll.sin() * pitch.cos());
@@ -223,7 +227,7 @@ impl Env {
             let down = bits >> i & 1 == 1;
             let p = (self.phase + if i == 0 || i == 3 { 0. } else { 0.5 }) % 1.;
             let want = if self.moving() && p > 0.5 { SWING * ((p - 0.5) * std::f64::consts::TAU).sin() } else { 0. };
-            gait += (-sq((f[2] - 0.023).max(0.) - want) / 0.0008).exp() / 4.;
+            gait += (-sq((f[2] - 0.023).max(0.) - want) / 0.004).exp() / 4.;
             if down { slip += speed.min(3.); }
         }
         let (mut rate, mut jerk, mut acc, mut pose) = (0., 0., 0., 0.);
@@ -235,9 +239,9 @@ impl Env {
             self.dq[i] = u[6 + i];
         }
         let still = if self.moving() { 0. } else { u[6..].iter().map(|x| x.abs()).sum::<f64>() * 0.02 };
-        let cost = 1.0 * sq(v[2]) + 0.05 * (sq(u[3]) + sq(u[4])) + 4. * tilt + 25. * height + 1.5e-4 * tau2 + 5e-4 * power
+        let cost = 1.0 * sq(v[2]) + 0.05 * (sq(u[3]) + sq(u[4])) + 4. * tilt + 90. * height + 1.5e-4 * tau2 + 5e-4 * power
             + 0.012 * rate + 0.006 * jerk + 1e-7 * acc + 0.25 * pose + 0.08 * slip + still + if bits & 16 != 0 { 1. } else { 0. };
-        let mut rew = 1.6 * track + 0.8 * turn + 0.7 * gait - cost.min(4.);
+        let mut rew = 2.0 * track + 1.0 * turn + 1.2 * gait - cost.min(4.);
         if !finite { rew = 0.; }
         if fell { rew -= 20.; }
         for (o, x) in terms.iter_mut().zip([track, turn, gait, -cost.min(4.), power, (v[0] - self.cmd[0]).abs()]) { *o = if x.is_finite() { x as f32 } else { 0. }; }

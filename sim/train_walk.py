@@ -150,7 +150,7 @@ def main():
         if it % 10 == 0:
             m = mean / ends
             fpm = falls / (ends * N * .02 / 60)
-            if m[0] > .72 and m[1] > .6 and fpm < 1.5: level = min(1., level + .02)
+            if m[0] > .75 and m[1] > .65 and m[2] > .8 and fpm < 1.5: level = min(1., level + .02)
             elif fpm > 6 and level > 0: level = max(0., level - .02)
             env.set(.3 + .7 * level, .6 + 1.4 * level)
             log.write(f"{it},{(time.time()-start)/60:.2f},{10*N*T/(time.time()-tick):.0f},{level:.2f}," + ",".join(f"{x:.3f}" for x in m)
