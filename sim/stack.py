@@ -22,7 +22,7 @@ BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
 
 
 class Stack:
-    def __init__(self, secs, port=18900, http=None, view=False):
+    def __init__(self, secs, port=18900, http=None, view=False, world="", load=0, eyes=False):
         self.tmp = Path(tempfile.mkdtemp())
         self.log = self.tmp / "body.csv"
         mcu, core, policy = (f"127.0.0.1:{port + i}" for i in range(3))
@@ -32,12 +32,24 @@ class Stack:
             GO1_POLICY=str(ROOT / "models/walk.bin"), GO1_JUMP_POLICY=str(ROOT / "models/jump.bin"), GO1_RISE_POLICY=str(ROOT / "models/rise.bin"),
             GO1_POLICY_LISTEN=policy,
             GO1_POLICY_ADDR=policy, GO1_BACKEND="policy", GO1_LISTEN=http, GO1_API=http, SIM_PORT=str(port), SIM_LOG=str(self.log))
+        if world:
+            env["SIM_WORLD"] = world
+        if load:
+            env["SIM_LOAD"] = str(load)
+        watchers = [port + 4] * view + [port + 5] * eyes
+        if watchers:
+            env["SIM_VIEW"] = ",".join(map(str, watchers))
+        if eyes:
+            env["GO1_POINTS_LISTEN"] = f"127.0.0.1:{port + 6}"
         self.procs, self.logs = [], []
         try:
             if view:
-                env.update(SIM_VIEW=str(port + 4), GO1_SIM_IMAGE=str(self.tmp / "view.jpg"), GO1_MAX_VX="1.5", GO1_MAX_VY="0.5", GO1_MAX_YAW="1.0", GO1_CORE_ARM_S="86400")
+                env.update(GO1_SIM_IMAGE=str(self.tmp / "view.jpg"), GO1_MAX_VX="1.5", GO1_MAX_VY="0.5", GO1_MAX_YAW="1.0", GO1_CORE_ARM_S="86400")
                 v = self.start("view", [sys.executable, "-I", ROOT / "sim/view.py", self.scene(), str(port + 4), env["GO1_SIM_IMAGE"]], stdout=subprocess.PIPE)
                 select.select([v.stdout], [], [], 20)  # opening the graphics card would disturb the 500 Hz board
+            if eyes:
+                e = self.start("eyes", [sys.executable, "-I", ROOT / "sim/eyes.py", self.scene(), str(port + 5), str(port + 6)], stdout=subprocess.PIPE)
+                select.select([e.stdout], [], [], 20)
             self.board = self.start("board", [sys.executable, "-I", ROOT / "sim/sim_mcu.py", self.scene(), str(secs)])
             time.sleep(1.5)
             p = self.start("core", [BIN / "go1-core"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)

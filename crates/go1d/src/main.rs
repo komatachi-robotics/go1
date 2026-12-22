@@ -9,6 +9,7 @@
 //! "policy" drives `go1-policy serve` (learned policy through go1-core) at GO1_POLICY_ADDR (127.0.0.1:8011).
 //! With the policy backend, /move takes "gait": "trot" | "pronk" | "pace" | "bound".
 
+use go1_nav::plan::{Planner, View, Way};
 use go1_nav::route::{Point, Route, Step, Trail};
 use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
 use go1_proto::{HighCmd, HighState, Mode};
@@ -59,7 +60,12 @@ struct Shared {
     trail: Trail,
     /// What the last mission does or how it ended.
     mission: &'static str,
+    sight: Sight,
 }
+
+/// What the cameras say about the way. `at` None: no camera points ever came.
+#[derive(Default)]
+struct Sight { at: Option<Instant>, via: Option<Point>, blocked: Option<Instant> }
 
 /// One 50 Hz step of the mission: forward speed and turn. Ends it when the robot arrives or cannot go on.
 fn mission_step(s: &mut Shared) -> [f32; 2] {
@@ -68,8 +74,18 @@ fn mission_step(s: &mut Shared) -> [f32; 2] {
     let here = [p.position[0], p.position[1]];
     if matches!(p.phase, Phase::Standing | Phase::Walking) { s.trail.add(here); }
     if s.goal != Goal::Mission { return [0.0; 2]; }
+    // With cameras: only walk on a planned way. Wait while there is none; end the mission if that lasts.
+    let sees = s.sight.at.map(|t| t.elapsed());
     let end = match (p.phase, s.route.as_mut()) {
-        (Phase::Standing | Phase::Walking, Some(route)) => match route.step(here, p.rpy[2], 0.02) {
+        (Phase::Standing | Phase::Walking, Some(_)) if sees.is_some_and(|t| t > Duration::from_millis(600)) => {
+            if sees.unwrap() < Duration::from_secs(5) { return [0.0; 2]; }
+            "blind"
+        }
+        (Phase::Standing | Phase::Walking, Some(_)) if sees.is_some() && s.sight.via.is_none() => {
+            if s.sight.blocked.is_none_or(|t| t.elapsed() < Duration::from_secs(5)) { return [0.0; 2]; }
+            "blocked"
+        }
+        (Phase::Standing | Phase::Walking, Some(route)) => match route.step(here, p.rpy[2], s.sight.via, 0.02) {
             Step::Go(v, w) => return [v, w],
             Step::Arrived => "arrived",
             Step::Stuck => "stuck",
@@ -79,6 +95,55 @@ fn mission_step(s: &mut Shared) -> [f32; 2] {
     };
     (s.goal, s.route, s.mission) = (Goal::Stand, None, end);
     [0.0; 2]
+}
+
+/// Camera points to a height map around the robot, and 5 times per second a way for the mission.
+fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32) {
+    use go1_proto::points;
+    let sock = UdpSocket::bind(&listen).unwrap_or_else(|e| panic!("bind {listen}: {e}"));
+    const SIDE: usize = 240; // 12 m: remembers a dead end
+    let mut map = go1_terrain::HeightMap::new(12.0, 0.05);
+    let (mut planner, mut points, mut buf) = (Planner::new(step), Vec::new(), [0u8; points::MAX_LEN + 1]);
+    // Height of the odometry above the height in the map: its drift.
+    let mut drift = 0f32;
+    let mut due = Instant::now();
+    loop {
+        // One picture is many packets, close together. Take them all: the height error needs a wide view.
+        points.clear();
+        let mut got = None;
+        sock.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        while let Some(n) = sock.recv(&mut buf).ok().filter(|_| points.len() < 20_000) {
+            got = points::decode(&buf[..n], &mut points).or(got);
+            sock.set_read_timeout(Some(Duration::from_millis(8))).unwrap();
+        }
+        let (p, target) = {
+            let mut s = shared.lock().unwrap();
+            if got.is_some() { s.sight.at = Some(Instant::now()); }
+            let Some(p) = s.policy else { continue };
+            (p, s.route.as_ref().map(|r| r.target([p.position[0], p.position[1]])))
+        };
+        // A robot that does not stand sees its own legs, and its odometry is not valid.
+        if !matches!(p.phase, Phase::Standing | Phase::Walking) { continue; }
+        if got.is_some() {
+            map.recenter(p.position[0], p.position[1]);
+            let pose = |drift: f32| go1_terrain::Pose::from_xyz_rpy([p.position[0], p.position[1], p.position[2] - drift], p.rpy[0], p.rpy[1], p.rpy[2]);
+            if let Some(e) = map.height_error(&points, &pose(drift), 40) { drift += 0.5 * e; }
+            map.insert(&points, &pose(drift));
+        }
+        if Instant::now() < due { continue; }
+        due = Instant::now() + Duration::from_millis(200);
+        let Some((goal, near)) = target else {
+            let mut s = shared.lock().unwrap();
+            (s.sight.via, s.sight.blocked) = (None, None);
+            continue;
+        };
+        let way = planner.plan(&View { side: SIDE, cell: 0.05, height: &|x, y| map.height(x, y) }, [p.position[0], p.position[1]], p.rpy[2], goal, near);
+        let mut s = shared.lock().unwrap();
+        match way {
+            Way::To(to) => (s.sight.via, s.sight.blocked) = (Some(to), None),
+            Way::None => { s.sight.via = None; s.sight.blocked.get_or_insert(Instant::now()); }
+        }
+    }
 }
 
 /// Policy backend: 50 Hz PolicyCmd to go1-policy serve, PolicyStatus back.
@@ -238,7 +303,9 @@ fn state_json(s: &Shared) -> Value {
         v["pose"] = json!({ "roll_deg": r3(p.rpy[0].to_degrees()), "pitch_deg": r3(p.rpy[1].to_degrees()), "yaw_deg": r3(p.rpy[2].to_degrees()),
             "x": r3(p.position[0]), "y": r3(p.position[1]), "z": r3(p.position[2]) });
         v["velocity"] = json!({ "x": r3(p.velocity[0]), "y": r3(p.velocity[1]) });
-        v["mission"] = json!({ "state": s.mission, "left_m": s.route.as_ref().map(|r| r3(r.left([p.position[0], p.position[1]]))), "way_back_m": r3(s.trail.length()) });
+        v["mission"] = json!({ "state": s.mission, "left_m": s.route.as_ref().map(|r| r3(r.left([p.position[0], p.position[1]]))), "way_back_m": r3(s.trail.length()),
+            "to": s.sight.via.map(|p| p.map(r3)), "blocked": s.sight.blocked.is_some(),
+            "sees": s.sight.at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) });
         v["imu"] = json!({ "gyro": p.gyro.iter().map(|&x| r3(x)).collect::<Vec<_>>() });
         return v;
     }
@@ -300,7 +367,7 @@ fn start_mission(s: &mut Shared, body: &Value, back: bool, max_vx: f32, max_yaw:
         if body.get("x").is_none() || body.get("y").is_none() { return Err((400, "goto needs x and y, or points")); }
         vec![[num(body, "x", 0.0).map_err(bad)?, num(body, "y", 0.0).map_err(bad)?]]
     };
-    let route = Route::new(points, speed, max_yaw).ok_or((400, "no way to go"))?;
+    let route = Route::new(points, back, speed, max_yaw).ok_or((400, "no way to go"))?;
     let left = route.left(here);
     (s.route, s.goal, s.mission) = (Some(route), Goal::Mission, if back { "returning" } else { "going" });
     Ok(left)
@@ -323,7 +390,7 @@ fn main() {
         .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
         .collect();
 
-    let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, policy: None, last_rx: None, route: None, trail: Trail::default(), mission: "none" }));
+    let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, policy: None, last_rx: None, route: None, trail: Trail::default(), mission: "none", sight: Sight::default() }));
     let backend = env("GO1_BACKEND", "sport");
     let policy = backend == "policy";
     if !policy && backend != "sport" { panic!("GO1_BACKEND must be sport or policy"); }
@@ -338,6 +405,14 @@ fn main() {
             let addr = env("GO1_POLICY_ADDR", "127.0.0.1:8011");
             go1_proto::lockout::simulation(&[&addr]);
             eprintln!("go1d: policy backend, go1-policy serve at {addr}");
+            // GO1_POINTS_LISTEN: camera points (go1-proto points.rs). GO1_MAX_STEP: highest step to walk over, m.
+            let points = env("GO1_POINTS_LISTEN", "");
+            if !points.is_empty() {
+                go1_proto::lockout::simulation(&[&points]);
+                let step = env("GO1_MAX_STEP", "0.08").parse::<f32>().ok().filter(|v| (0.02..=0.15).contains(v)).expect("GO1_MAX_STEP must be 0.02 to 0.15");
+                let shared = shared.clone();
+                std::thread::spawn(move || sight_loop(shared, points, step));
+            }
             std::thread::spawn(move || policy_loop(shared, addr));
         } else {
             std::thread::spawn(move || control_loop(shared, robot));

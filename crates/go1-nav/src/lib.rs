@@ -6,6 +6,7 @@
 //! Frame: x forward and y left of the pose at the start, z up, metres.
 
 pub mod odom;
+pub mod plan;
 pub mod route;
 
 /// Angle in -pi..pi.

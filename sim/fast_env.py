@@ -17,7 +17,7 @@ class Go1:
     """`n` robots. Arrays returned by step() are reused by the next step."""
 
     def __init__(self, n, threads=6, seed=1, random=1., speed=1., cmd=None, task="walk"):
-        self.task = ("walk", "jump", "rise").index(task)
+        self.task = ("walk", "jump", "rise", "rough").index(task)
         ext = "dylib" if os.uname().sysname == "Darwin" else "so"
         lib = self.lib = C.CDLL(str(ROOT / f"target/fast/release/libgo1_fast_sim.{ext}"))
         lib.go1_new.restype = C.c_void_p

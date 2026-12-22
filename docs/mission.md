@@ -1,6 +1,6 @@
 # Missions
 
-Go to a point, deliver, come back. Everything below runs in simulation on flat ground. **Not yet on the robot.**
+Go to a point, deliver, come back. Everything below runs in simulation. **Not yet on the robot.**
 
 ## Position without GPS
 
@@ -19,7 +19,24 @@ go1ctl stop
 ```
 
 `POST /goto` also takes `{"points": [[x, y], ...], "speed": 0.5}`. The mission runs in `go1d` on the robot. When
-the robot does not get closer for 6 s it stops and reports `stuck`. It does not yet see obstacles or trenches.
+the robot does not move for 6 s it stops and reports `stuck`.
+
+## Around obstacles and trenches
+
+With `GO1_POINTS_LISTEN` set, `go1d` takes ground points from a camera (`crates/go1-proto/src/points.rs`), builds a
+12 m height map around the robot, and plans a way 5 times per second.
+
+- A step higher or deeper than `GO1_MAX_STEP` (0.08 m) is blocked, with room for the body.
+- Ground that the camera should see but does not is a hole. The edge of a trench hides its bottom.
+- The legs measure height with a drift of up to 3 cm per second. Each picture is compared with the map, which removes it.
+- No picture for 0.6 s: the robot waits. After 5 s the mission ends as `blind`; without any way, as `blocked`.
+- Without `GO1_POINTS_LISTEN` the robot walks straight and sees nothing.
+
+`sim/check_field.py`: a trench 0.6 m wide and deep, a wall and low rubble, 2 kg on the back, and a simulated
+stereo camera with 2 m range and noise. The target is 6 m away. Five of five runs went there and back: 9 to 10 m each
+way in 22 to 26 s, 8 to 19 cm from the target.
+
+The trench is walked around, not crossed. The camera of the real robot does not send these points yet.
 
 ## Orders over bad radio
 

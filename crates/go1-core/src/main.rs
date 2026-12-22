@@ -14,7 +14,7 @@ mod battery;
 mod permit;
 
 use go1_core::{battery_ready, startup_pose, Fault, Safety, TARGET_TIMEOUT_MS};
-use go1_proto::core::{CoreMode, CoreState, Targets, CORE_PORT, RECOVER_MAGIC, STOP_MAGIC, SUBSCRIBE_MAGIC};
+use go1_proto::core::{CoreMode, CoreState, Targets, CORE_PORT, RECOVER_MAGIC, RELEASE_MAGIC, STOP_MAGIC, SUBSCRIBE_MAGIC};
 use go1_proto::low::{LowCmd, LowState};
 use go1_proto::remote::Remote;
 use std::net::{SocketAddr, UdpSocket};
@@ -186,6 +186,13 @@ fn main() {
                 if permit::open() && fresh.is_some_and(|s| safety.recover(s)) {
                     targets = None;
                     armed_since = Some(now);
+                }
+                continue;
+            }
+            if buf[..n] == RELEASE_MAGIC {
+                if fresh.is_some_and(|s| safety.release(s)) {
+                    // Limp legs settle a little. Ready again once the robot lies still.
+                    (targets, armed_since, steady_since) = (None, None, now);
                 }
                 continue;
             }

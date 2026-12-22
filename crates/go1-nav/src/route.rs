@@ -11,7 +11,7 @@ const CRUMBS: usize = 20_000;
 /// A point on the way counts as reached at this distance, the last one at ARRIVE.
 const PASS: f32 = 0.3;
 pub const ARRIVE: f32 = 0.12;
-/// Stuck: less than STUCK_M closer in STUCK_S seconds.
+/// Stuck: less than STUCK_M away from the same place for STUCK_S seconds.
 const STUCK_M: f32 = 0.15;
 const STUCK_S: f32 = 6.0;
 
@@ -46,13 +46,14 @@ pub enum Step {
     Stuck,
 }
 
-pub struct Route { points: Vec<Point>, next: usize, speed: f32, max_yaw: f32, best: f32, slow: f32 }
+/// `trail`: the points only show the way, so an obstacle on one of them does not matter.
+pub struct Route { points: Vec<Point>, trail: bool, next: usize, speed: f32, max_yaw: f32, anchor: Point, slow: f32, turn: f32 }
 
 impl Route {
     /// `points` in order. Empty routes and values that are not finite are refused.
-    pub fn new(points: Vec<Point>, speed: f32, max_yaw: f32) -> Option<Route> {
+    pub fn new(points: Vec<Point>, trail: bool, speed: f32, max_yaw: f32) -> Option<Route> {
         let ok = !points.is_empty() && points.iter().flatten().all(|v| v.is_finite()) && speed > 0. && max_yaw > 0.;
-        ok.then(|| Route { points, next: 0, speed, max_yaw, best: f32::MAX, slow: 0. })
+        ok.then(|| Route { points, trail, next: 0, speed, max_yaw, anchor: [f32::MAX; 2], slow: 0., turn: 0. })
     }
 
     /// Metres still to walk from `p`.
@@ -61,16 +62,33 @@ impl Route {
         dist(p, rest[0]) + rest.windows(2).map(|w| dist(w[0], w[1])).sum::<f32>()
     }
 
-    pub fn step(&mut self, p: Point, yaw: f32, dt: f32) -> Step {
+    /// Where a path planner should go now, and how near is enough. On a trail 1.5 m ahead.
+    pub fn target(&self, p: Point) -> (Point, f32) {
         let last = self.points.len() - 1;
+        if !self.trail { return (self.points[self.next], 0.1); }
+        let i = (self.next..last).find(|i| dist(self.points[*i], p) > 1.5).unwrap_or(last);
+        (self.points[i], if i == last { 0.1 } else { 0.5 })
+    }
+
+    /// `via`: a point on the planned way around obstacles. None: straight to the next point.
+    pub fn step(&mut self, p: Point, yaw: f32, via: Option<Point>, dt: f32) -> Step {
+        let last = self.points.len() - 1;
+        if self.trail {
+            // The nearest of the next points counts, so a detour does not lead back to a missed one.
+            let end = (self.next + 12).min(last);
+            let near = (self.next..=end).min_by(|a, b| dist(p, self.points[*a]).total_cmp(&dist(p, self.points[*b]))).unwrap();
+            self.next = (near + 1).min(last);
+        }
         while self.next < last && dist(p, self.points[self.next]) < PASS { self.next += 1; }
-        let to = self.points[self.next];
-        let away = dist(p, to);
+        let away = dist(p, self.points[self.next]);
+        let to = via.unwrap_or(self.points[self.next]);
         if self.next == last && away < ARRIVE { return Step::Arrived; }
-        let left = self.left(p);
-        let turn = wrap((to[1] - p[1]).atan2(to[0] - p[0]) - yaw);
-        // Half a turn on the spot takes under 4 s.
-        if left < self.best - STUCK_M { (self.best, self.slow) = (self.best.min(left), 0.); } else { self.slow += dt; }
+        let mut turn = wrap((to[1] - p[1]).atan2(to[0] - p[0]) - yaw);
+        // A point behind: finish the turn in the direction it began.
+        if turn.abs() > 2.0 && turn * self.turn < 0. { turn += self.turn.signum() * std::f32::consts::TAU; }
+        self.turn = turn;
+        // Half a turn on the spot takes under 4 s. A detour may lead away from the point: only movement counts.
+        if dist(p, self.anchor) > STUCK_M { (self.anchor, self.slow) = (p, 0.); } else { self.slow += dt; }
         if self.slow > STUCK_S { return Step::Stuck; }
         let ahead = turn.cos().max(0.).powi(3);
         // Slow down for the last point; below 0.15 m/s the gait does not advance well.
@@ -87,7 +105,7 @@ mod tests {
     fn walk(r: &mut Route, p: &mut Point, yaw: &mut f32, trail: &mut Trail, wall: Option<f32>) -> (Step, f32) {
         let (dt, mut v, mut w, mut t) = (0.02, 0f32, 0f32, 0f32);
         loop {
-            match r.step(*p, *yaw, dt) {
+            match r.step(*p, *yaw, None, dt) {
                 Step::Go(a, b) => { v += (a - v) * 0.1; w += (b - w) * 0.1; }
                 end => return (end, t),
             }
@@ -105,13 +123,13 @@ mod tests {
     fn goes_there_and_returns_the_same_way() {
         let (mut p, mut yaw, mut trail) = ([0., 0.], 0., Trail::default());
         trail.add(p);
-        let mut r = Route::new(vec![[4., 0.], [4., 3.]], 0.6, 1.).unwrap();
+        let mut r = Route::new(vec![[4., 0.], [4., 3.]], false, 0.6, 1.).unwrap();
         assert_eq!(walk(&mut r, &mut p, &mut yaw, &mut trail, None).0, Step::Arrived);
         assert!(dist(p, [4., 3.]) < ARRIVE);
         assert!((5.5..8.5).contains(&trail.length()), "{}", trail.length());
         let back = trail.back();
         assert!(back.iter().any(|q| dist(*q, [3.9, 0.2]) < 0.5), "must use the corner, not the diagonal");
-        let mut r = Route::new(back, 0.6, 1.).unwrap();
+        let mut r = Route::new(back, true, 0.6, 1.).unwrap();
         assert_eq!(walk(&mut r, &mut p, &mut yaw, &mut trail, None).0, Step::Arrived);
         assert!(dist(p, [0., 0.]) < ARRIVE);
         assert!(trail.length() < 1., "the way back is used up: {}", trail.length());
@@ -120,14 +138,22 @@ mod tests {
     #[test]
     fn target_behind_is_reached() {
         let (mut p, mut yaw) = ([0., 0.], 0.);
-        let mut r = Route::new(vec![[-2., 0.]], 0.6, 1.).unwrap();
+        let mut r = Route::new(vec![[-2., 0.]], false, 0.6, 1.).unwrap();
         assert_eq!(walk(&mut r, &mut p, &mut yaw, &mut Trail::default(), None).0, Step::Arrived);
+    }
+
+    #[test]
+    fn target_that_moves_behind_does_not_change_the_turn() {
+        let mut r = Route::new(vec![[-2., 0.]], false, 0.6, 1.).unwrap();
+        for side in [0.1, -0.1, 0.1, -0.1] {
+            assert!(matches!(r.step([0., 0.], 0., Some([-1., side]), 0.02), Step::Go(v, w) if v == 0. && w > 0.));
+        }
     }
 
     #[test]
     fn a_wall_is_noticed() {
         let (mut p, mut yaw) = ([0., 0.], 0.);
-        let mut r = Route::new(vec![[4., 0.]], 0.6, 1.).unwrap();
+        let mut r = Route::new(vec![[4., 0.]], false, 0.6, 1.).unwrap();
         let (end, t) = walk(&mut r, &mut p, &mut yaw, &mut Trail::default(), Some(1.));
         assert_eq!(end, Step::Stuck);
         assert!(t < 12., "{t}");
@@ -144,7 +170,7 @@ mod tests {
 
     #[test]
     fn bad_routes_are_refused() {
-        assert!(Route::new(vec![], 0.5, 1.).is_none());
-        assert!(Route::new(vec![[f32::NAN, 0.]], 0.5, 1.).is_none());
+        assert!(Route::new(vec![], false, 0.5, 1.).is_none());
+        assert!(Route::new(vec![[f32::NAN, 0.]], false, 0.5, 1.).is_none());
     }
 }
