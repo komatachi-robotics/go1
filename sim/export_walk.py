@@ -1,9 +1,11 @@
 """Write a trained walking policy for go1-policy, and check the Rust program against PyTorch.
 
   python sim/export_walk.py ~/go1/runs/walk/last.pt models/walk.bin
+  python sim/export_walk.py ~/go1/runs/jump/last.pt models/jump.bin
 
 The observation scaling is folded into the first layer, so the runtime needs no extra step.
 """
+from pathlib import Path
 import struct
 import sys
 
@@ -35,7 +37,7 @@ def main():
             f.write(struct.pack("<II", *w.shape) + w.astype("<f4").tobytes() + b.astype("<f4").tobytes())
     # Fixed input and expected output, for the Rust test.
     x = np.sin(np.arange(250) * .37) * .4
-    with open("crates/go1-policy/src/walk_ref.txt", "w") as f:
+    with open(f"crates/go1-policy/src/{Path(sys.argv[2]).stem}_ref.txt", "w") as f:
         f.write(" ".join(f"{v:.6f}" for v in forward(ls, x)) + "\n")
 
 

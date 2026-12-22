@@ -1,5 +1,5 @@
-//! Our own walking policy, trained with `sim/train_walk.py`. One small network, 5 frames of history.
-//! The observation must equal `Env::observe` in `sim/fast/src/lib.rs`; `walk_ref.json` tests it.
+//! Our own walking and jumping policies, trained with `sim/train_walk.py`. One small network, 5 frames of history.
+//! The observation must equal `Env::observe` in `sim/fast/src/lib.rs`; the `_ref.txt` files test the network.
 
 use crate::{gravity, Command, Sensors, DEFAULT_Q, DT};
 
@@ -12,6 +12,12 @@ const SCALE: [f32; 3] = [0.15, 0.3, 0.3];
 const GAIT_HZ: f32 = 2.5;
 const CMD_SCALE: [f32; 6] = [1.0, 1.0, 1.0, 5.0, 2.0, 2.0];
 
+/// One jump on the policy's clock, s. Equal to JUMP_TIME in the simulator.
+pub const JUMP_TIME: f32 = 1.2;
+/// Trained range of the jump command, m.
+pub const JUMP_HEIGHT: (f32, f32) = (0.06, 0.20);
+pub const JUMP_LENGTH: (f32, f32) = (0.0, 0.60);
+
 struct Layer { i: usize, w: Vec<f32>, b: Vec<f32> }
 
 pub struct Walk {
@@ -20,6 +26,8 @@ pub struct Walk {
     fresh: bool,
     action: [f32; 12],
     phase: f32,
+    /// Jump policy: seconds since the jump began; negative while it waits. None: walking policy.
+    jump: Option<f32>,
     a: Vec<f32>,
     b: Vec<f32>,
 }
@@ -53,25 +61,35 @@ impl Walk {
         }
         if width != 12 || next().is_ok() { return Err("unexpected network shape".into()); }
         let widest = layers.iter().map(|l| l.b.len()).max().unwrap();
-        Ok(Walk { layers, hist: [0.0; INPUT], fresh: true, action: [0.0; 12], phase: 0.0, a: Vec::with_capacity(widest), b: Vec::with_capacity(widest) })
+        Ok(Walk { layers, hist: [0.0; INPUT], fresh: true, action: [0.0; 12], phase: 0.0, jump: None, a: Vec::with_capacity(widest), b: Vec::with_capacity(widest) })
     }
 
     pub fn reset(&mut self) {
         (self.fresh, self.action, self.phase) = (true, [0.0; 12], 0.0);
     }
 
+    /// Start one jump after `wait` seconds of standing. In a jump `vx` is the length and `height` the rise, in m.
+    pub fn start_jump(&mut self, wait: f32) { self.reset(); self.jump = Some(-wait); }
+    pub fn jump_clock(&self) -> Option<f32> { self.jump }
+    fn moving(&self, c: &Command) -> bool {
+        match self.jump { Some(t) => (0.0..JUMP_TIME).contains(&t), None => c.vx != 0.0 || c.vy != 0.0 || c.yaw != 0.0 }
+    }
+
     fn frame(&self, s: &Sensors, c: &Command) -> [f32; FRAME] {
         let mut o = [0f32; FRAME];
         for i in 0..3 { o[i] = s.gyro[i] * 0.25; }
         o[3..6].copy_from_slice(&gravity(s.quat));
-        for (i, v) in [c.vx, c.vy, c.yaw, c.height, c.pitch, c.roll].into_iter().enumerate() { o[6 + i] = v * CMD_SCALE[i]; }
+        let active = self.moving(c);
+        if active || self.jump.is_none() {
+            for (i, v) in [c.vx, c.vy, c.yaw, c.height, c.pitch, c.roll].into_iter().enumerate() { o[6 + i] = v * CMD_SCALE[i]; }
+        }
         for i in 0..12 {
             o[12 + i] = s.q[i] - DEFAULT_Q[i];
             o[24 + i] = s.dq[i] * 0.05;
             o[36 + i] = self.action[i];
         }
-        if moving(c) {
-            let a = self.phase * std::f32::consts::TAU;
+        if active {
+            let a = self.jump.map_or(self.phase, |t| t / JUMP_TIME) * std::f32::consts::TAU;
             (o[48], o[49]) = a.sin_cos();
         }
         o
@@ -106,12 +124,11 @@ impl Walk {
         let a = self.infer(&input);
         if !a.iter().all(|v| v.is_finite()) { return None; }
         self.action = a.map(|v| v.clamp(-6.0, 6.0));
-        if moving(c) { self.phase = (self.phase + GAIT_HZ * DT) % 1.0; }
+        if let Some(t) = &mut self.jump { *t += DT; }
+        else if self.moving(c) { self.phase = (self.phase + GAIT_HZ * DT) % 1.0; }
         Some(std::array::from_fn(|i| DEFAULT_Q[i] + SCALE[i % 3] * self.action[i]))
     }
 }
-
-fn moving(c: &Command) -> bool { c.vx != 0.0 || c.vy != 0.0 || c.yaw != 0.0 }
 
 #[cfg(test)]
 mod tests {
@@ -131,6 +148,25 @@ mod tests {
         let x: [f32; INPUT] = std::array::from_fn(|i| ((i as f64 * 0.37).sin() * 0.4) as f32);
         let want: Vec<f32> = include_str!("walk_ref.txt").split_whitespace().map(|v| v.parse().unwrap()).collect();
         for (a, b) in w.infer(&x).iter().zip(&want) { assert!((a - b).abs() < 2e-3, "{a} {b}"); }
+    }
+
+    /// The jump command and clock are visible only while the jump runs, as in the simulator.
+    #[test]
+    fn jump_clock_runs_once() {
+        let mut w = Walk::load(&file(&vec![0.0; 12 * (INPUT + 1)])).unwrap();
+        let s = Sensors { quat: [1.0, 0.0, 0.0, 0.0], gyro: [0.0; 3], q: DEFAULT_Q, dq: [0.0; 12] };
+        let c = Command { vx: 0.3, height: 0.1, ..Default::default() };
+        w.start_jump(0.1);
+        let mut on = 0;
+        for i in 0..100 {
+            w.try_step(&s, &c).unwrap();
+            let seen = w.hist[6] != 0.0;
+            assert_eq!(seen, w.hist[9] != 0.0);
+            assert_eq!(seen, w.hist[48] != 0.0 || w.hist[49] != 0.0);
+            if i < 4 || i > 66 { assert!(!seen, "{i}"); }
+            on += seen as u32;
+        }
+        assert!((59..=61).contains(&on), "{on}");
     }
 
     #[test]
