@@ -1,0 +1,9 @@
+[Unit]
+Description=Stop Unitree's camera, picture, sound and obstacle programs, which our own programs replace
+
+[Service]
+# Unitree starts its programs in the first two minutes after power-on. Exact process names only.
+ExecStart=/bin/bash -c 'for i in {1..40}; do pkill -x "point_cloud_nod|example_point|mqttControlNode|wsaudio|node_lcm|node_obstacle_.*"; sleep 5; done; true'
+
+[Install]
+WantedBy=default.target

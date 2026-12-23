@@ -28,6 +28,7 @@ check-python: build
 check-faults: build
 	$(PY) -B tests/test_lockout.py
 	$(PY) -B tests/test_faults.py
+	mkdir -p target && $(CXX) -std=c++14 -O2 -Wall -Wextra cameras/check.cc -o target/matcher-check && target/matcher-check
 
 # Closed loop: the real go1-core and go1-policy against a MuJoCo motor board.
 # Two runs at a time: more load makes the Python board miss its 500 Hz rate.

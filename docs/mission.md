@@ -40,7 +40,7 @@ With `GO1_POINTS_LISTEN` set, `go1d` takes ground points from a camera (`crates/
 stereo camera with 2 m range and noise. The target is 6 m away. Five of five runs went there and back: 9 to 10 m each
 way in 21 to 24 s, 29 to 31 cm from the target and 11 to 12 cm from the start after the return.
 
-The trench is walked around, not crossed. The camera of the real robot does not send these points yet.
+The trench is walked around, not crossed. The real cameras send these points since 2026-12-24 ([perception](perception.md)). The robot has not walked with them yet.
 
 ## Orders over bad radio
 
