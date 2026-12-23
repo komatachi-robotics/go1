@@ -14,7 +14,9 @@ h1{font:400 28px/1 "Space Grotesk","Helvetica Neue",sans-serif;letter-spacing:.0
 dl{display:grid;grid-template-columns:repeat(4,1fr);margin:0;border-bottom:1px solid var(--line)}
 dl div{padding:12px 0}dt{color:var(--dim);font-size:14px}dd{margin:0;font-size:22px;font-variant-numeric:tabular-nums}
 #video{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px;margin-top:16px}
-#video img{width:100%;display:block;background:#111}
+#video img{width:100%;height:auto;display:block;background:#111}
+#map{width:100%;max-width:560px;aspect-ratio:1;display:block;margin:0 auto;background:#111;cursor:crosshair}
+#where{color:var(--dim);font-size:14px;margin:8px 0 0}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
 button{flex:1;min-width:96px;min-height:48px;background:none;color:#fff;border:1px solid var(--line);font:inherit;cursor:pointer}
 button:disabled{opacity:.35;cursor:default}
@@ -40,6 +42,7 @@ input{accent-color:var(--green);width:100%}output{text-align:right;font-variant-
 <div><dt>Roll</dt><dd id="roll">–</dd></div><div><dt>Pitch</dt><dd id="pitch">–</dd></div>
 </dl>
 <div id="video"></div>
+<section id="ground" hidden><p id="where">Ground seen by the cameras. Click a point: the robot walks there.</p><canvas id="map" width="560" height="560" aria-label="Height map around the robot"></canvas><div class="row"><button id="back">Walk back to the start</button></div></section>
 <div class="row"><button id="stand">Stand</button><button id="stop">Stop</button><button id="jump">Jump</button><button id="lie">Lie down</button></div>
 <div class="pads">
 <div><p>Move: W A S D</p><div class="pad" id="left"><i></i></div></div>
@@ -105,11 +108,54 @@ setInterval(async () => {
   else if (!on && driving) { busy = true; await stop(); busy = false }
 }, 80)
 
+/** Height map, robot in the middle, forward up. Grey: level ground. Green: higher. White: deeper. */
+let pose = null, mission = null
+const SIDE = 240, CELL = .05, px = 560 / (SIDE * CELL)
+const tile = Object.assign(document.createElement('canvas'), {width: SIDE, height: SIDE})
+async function ground() {
+  try {
+    const r = await fetch('/map')
+    if (r.ok && pose) {
+      const b = await r.arrayBuffer(), v = new DataView(b), h = new Uint8Array(b, 8), at = [v.getFloat32(0, true), v.getFloat32(4, true)]
+      // Level ground: the most common height.
+      const count = new Uint32Array(256); for (const c of h) if (c > 1 && c < 255) count[c]++
+      const level = count.indexOf(Math.max(...count)), t = tile.getContext('2d'), d = t.createImageData(SIDE, SIDE)
+      for (let i = 0; i < SIDE; i++) for (let j = 0; j < SIDE; j++) {
+        const c = h[i * SIDE + j], o = 4 * ((SIDE - 1 - i) * SIDE + SIDE - 1 - j)
+        if (!c) continue
+        const e = c - level, k = Math.min(1, Math.abs(e) / 25)
+        const [R, G, B] = e >= 0 ? [90 + 36 * k, 90 + 113 * k, 90 + 71 * k] : [90 + 165 * k, 90 + 165 * k, 90 + 165 * k]
+        d.data.set([R, G, B, 255], o)
+      }
+      t.putImageData(d, 0, 0)
+      const g = $('map').getContext('2d'), yaw = pose.yaw_deg * Math.PI / 180
+      g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, 560, 560); g.imageSmoothingEnabled = false
+      g.translate(280, 280); g.rotate(yaw)
+      const X = (x, y) => [-(y - pose.y) * px, -(x - pose.x) * px]
+      g.drawImage(tile, ...X(at[0] + SIDE * CELL, at[1] + SIDE * CELL), 560, 560)
+      if (mission?.to) { const [a, c] = X(...mission.to); g.fillStyle = '#7ecba1'; g.fillRect(a - 5, c - 5, 10, 10) }
+      g.rotate(-yaw); g.strokeStyle = '#fff'; g.lineWidth = 2; g.strokeRect(-.15 * px, -.3 * px, .3 * px, .6 * px)
+      g.beginPath(); g.moveTo(0, -.3 * px); g.lineTo(0, -.6 * px); g.stroke()
+      $('ground').hidden = false
+    }
+  } catch {}
+  setTimeout(ground, 250)
+}
+$('map').onclick = e => {
+  const r = $('map').getBoundingClientRect(), f = (.5 - (e.clientY - r.top) / r.height) * SIDE * CELL, l = (.5 - (e.clientX - r.left) / r.width) * SIDE * CELL
+  const a = pose.yaw_deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a)
+  post('/goto', {points: [[pose.x + c * f - s * l, pose.y + s * f + c * l]], speed: Math.min(.5, +$('top').value * limits.vx)})
+}
+$('back').onclick = () => post('/return')
+
 const deg = v => (Math.round(v * 10) / 10 || 0).toFixed(1)
 async function state() {
   try {
     const s = await (await fetch('/state', {signal: AbortSignal.timeout(1000)})).json()
     phase = s.connected ? s.phase ?? (s.standing ? 'standing' : 'passive') : ''
+    pose = s.pose ?? null; mission = s.mission ?? null
+    $('back').disabled = !['standing', 'walking'].includes(phase)
+    if (mission?.state && mission.state !== 'none') $('where').textContent = `Mission: ${mission.state}` + (mission.left_m == null ? '' : `, ${mission.left_m} m left`)
     $('phase').textContent = s.connected ? NAMES[phase] : 'Robot not connected'
     $('soc').textContent = s.battery ? s.battery.percent + ' %' : '–'
     $('roll').textContent = s.pose ? deg(s.pose.roll_deg) + '°' : '–'
@@ -137,11 +183,20 @@ function show(input, unit) {
 }
 function camera(name) {
   const img = new Image
-  img.alt = name + ' camera'
-  const next = () => { img.src = `/camera/${name}.jpg?${Date.now()}` }
-  img.onload = () => setTimeout(next, 30)
-  img.onerror = () => setTimeout(next, 1000)
-  $('video').append(img); next()
+  img.alt = name + ' camera'; img.width = 464; img.height = 400
+  $('video').append(img); return [name, img]
+}
+/** Two pictures at a time, in turn: a browser has six connections per address, and Stop needs a free one. */
+async function watch(list) {
+  for (let i = 0; list.length; i = (i + 1) % list.length) {
+    const [name, img] = list[i], t = performance.now()
+    try {
+      const r = await fetch(`/camera/${name}.jpg`, {signal: AbortSignal.timeout(2000)})
+      if (!r.ok) throw 0
+      const old = img.src; img.src = URL.createObjectURL(await r.blob()); await img.decode(); URL.revokeObjectURL(old)
+    } catch { await new Promise(r => setTimeout(r, 300)) }
+    await new Promise(r => setTimeout(r, Math.max(0, 30 - performance.now() + t)))
+  }
 }
 async function begin() {
   try {
@@ -150,9 +205,9 @@ async function begin() {
     range('body', info.limits.body_height); range('jh', info.limits.jump_height); range('jl', info.limits.jump_length)
     const cm = v => Math.round(v * 100) + ' cm'
     show($('top'), v => (v * info.limits.vx).toFixed(2) + ' m/s'); show($('body'), cm); show($('jh'), cm); show($('jl'), cm)
-    info.cameras.forEach(camera)
+    const all = info.cameras.map(camera); watch(all.filter((_, i) => i % 2 === 0)); watch(all.filter((_, i) => i % 2))
     limits = info.limits
   } catch { setTimeout(begin, 1000) }
 }
-begin(); state()
+begin(); state(); ground()
 </script>

@@ -1,5 +1,40 @@
 # Perception
 
+## What runs now
+
+`cameras/` replaces Unitree's camera programs. One program per camera, `eye`, takes the USB pictures, computes
+distance, and sends ground points to `go1d` on the Pi. No ROS and no camera SDK. The sections after this one describe
+earlier trials.
+
+Measured on the robot, 2026-12-24, all five cameras at the same time:
+
+| | Unitree | `eye` |
+|---|---:|---:|
+| Pictures per second | 10 | 19 to 25 |
+| Points per picture, front | about 660 | about 2800 |
+| Picture to points on the network | | 73 to 107 ms, of that 44 to 67 ms in the camera |
+| Chin camera | no points | 20 per second |
+
+- Range 0.2 to 2.5 m. The full 1856 x 800 picture is used, 32 disparities, 9 x 9 blocks, on two cores.
+- `make_maps.py` makes one calibration file per camera. It fits the small turn between the two lenses as a rotation.
+  The older vertical-only fit left the distance wrong: the cameras disagreed about the height of the floor by up to
+  14 cm. With the rotation the side, chin and belly cameras agree within 3.5 cm. **The front camera still sees the floor
+  7 cm too low**, so its distances are probably about 15 to 20 % too long. A measured target is needed.
+- The floor is then set level and to one height for all cameras. Within 1.25 m the median error is 0 to 5 cm.
+- A shiny floor mirrors lamps and windows. The robot sees a hole there and walks around it.
+- Behind the belly camera, next to the hind legs, the map still shows false holes.
+
+```sh
+python cameras/make_maps.py cameras.json pairs/ maps/ --roll R --pitch P    # values of go1-watch
+cameras/install.sh on maps/     # now and after each power-on; `state` and `off` also exist
+```
+
+`install.sh on` also stops these Unitree programs after each power-on: `point_cloud_node`, `example_point`,
+`mqttControlNode`, `wsaudio`, and on the Pi `node_lcm`, `node_obstacle_*`. **Unitree's obstacle avoidance and app video do not
+work then.** Nothing is deleted. `off` and a restart bring everything back.
+
+`go1d` shows the map on its page and at `GET /map`. A click on the map sends the robot there.
+
 ## What changed on the robot
 
 The Pi runs the optimized Rust `cloud_map` diagnostic worker. It takes

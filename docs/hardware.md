@@ -67,6 +67,9 @@ This also holds for a stand: start the robot on the floor, then lift it with the
 inward (hips 0.7 to 0.86 rad) and the lower legs stay folded by friction (calves about -2.7). In the belly camera this
 looks like hanging legs, but the reading is right: checked on 2026-12-22 after a correct start on the floor.
 
+On 2026-12-24 it was started on the stand. The front calves read -2.97 and -3.03 rad, beyond the mechanical limit of -2.82,
+while the chin camera showed them nearly straight. `go1-core` refuses such a start, also with `--gentle`.
+
 The joint sensors appear to know the angle only within one motor turn (gear 6.33, so 0.99 rad at the joint). If the legs are in a wrong position at power-on, a joint can report an angle that is wrong by 0.99 rad, with no error. We saw this: both front hips reported about 0.5 rad outward while the chin camera showed the feet together in the middle, and one motor turn explains the difference. A normal stand pose then drives the legs into each other. Before joint-level control, compare the reported pose with the cameras (`go1-low probe`, `go1-cam`).
 
 ## CPU use of Unitree's software (10 s sample, Go1 Pro, 2026-12-20)

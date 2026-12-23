@@ -14,6 +14,7 @@ use go1_nav::route::{Point, Route, Step, Trail};
 use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
 use go1_proto::{HighCmd, HighState, Mode};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
@@ -65,7 +66,15 @@ struct Shared {
 
 /// What the cameras say about the way. `at` None: no camera points ever came.
 #[derive(Default)]
-struct Sight { at: Option<Instant>, via: Option<Point>, blocked: Option<Instant> }
+struct Sight {
+    at: Option<Instant>,
+    via: Option<Point>,
+    blocked: Option<Instant>,
+    /// Position and attitude of the last second: a picture is older than the state.
+    past: VecDeque<(Instant, [f32; 3], [f32; 3])>,
+    /// The height map for GET /map: x and y of the corner, m, then one byte per cell (HeightMap::encode_u8).
+    map: Vec<u8>,
+}
 
 /// One 50 Hz step of the mission: forward speed and turn. Ends it when the robot arrives or cannot go on.
 fn mission_step(s: &mut Shared) -> [f32; 2] {
@@ -98,40 +107,59 @@ fn mission_step(s: &mut Shared) -> [f32; 2] {
 }
 
 /// Camera points to a height map around the robot, and 5 times per second a way for the mission.
-fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32) {
+fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32, delay: Duration) {
     use go1_proto::points;
     let sock = UdpSocket::bind(&listen).unwrap_or_else(|e| panic!("bind {listen}: {e}"));
     const SIDE: usize = 240; // 12 m: remembers a dead end
     let mut map = go1_terrain::HeightMap::new(12.0, 0.05);
     let (mut planner, mut points, mut buf) = (Planner::new(step), Vec::new(), [0u8; points::MAX_LEN + 1]);
+    let mut cells = Vec::new();
     // Height of the odometry above the height in the map: its drift.
     let mut drift = 0f32;
+    let mut stood = false;
     let mut due = Instant::now();
     loop {
-        // One picture is many packets, close together. Take them all: the height error needs a wide view.
+        // One picture is many packets, close together. Take them all: the height error needs a wide view. With five
+        // cameras there is hardly a pause: 25 ms is enough.
         points.clear();
         let mut got = None;
         sock.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
-        while let Some(n) = sock.recv(&mut buf).ok().filter(|_| points.len() < 20_000) {
+        let mut began = None;
+        while let Some(n) = sock.recv(&mut buf).ok() {
             got = points::decode(&buf[..n], &mut points).or(got);
+            if began.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(25) { break; }
             sock.set_read_timeout(Some(Duration::from_millis(8))).unwrap();
         }
-        let (p, target) = {
+        let (p, taken, target) = {
             let mut s = shared.lock().unwrap();
             if got.is_some() { s.sight.at = Some(Instant::now()); }
             let Some(p) = s.policy else { continue };
-            (p, s.route.as_ref().map(|r| r.target([p.position[0], p.position[1]])))
+            let when = Instant::now() - delay;
+            let taken = s.sight.past.iter().min_by_key(|q| if q.0 > when { q.0 - when } else { when - q.0 }).map_or((p.position, p.rpy), |q| (q.1, q.2));
+            (p, taken, s.route.as_ref().map(|r| r.target([p.position[0], p.position[1]])))
         };
-        // A robot that does not stand sees its own legs, and its odometry is not valid.
-        if !matches!(p.phase, Phase::Standing | Phase::Walking) { continue; }
+        // A robot that does not stand sees its own legs, and its odometry is not valid: show the map, but forget it.
+        let stands = matches!(p.phase, Phase::Standing | Phase::Walking);
+        if stands != stood {
+            (stood, drift) = (stands, 0.);
+            map.clear();
+            planner = Planner::new(step);
+        }
         if got.is_some() {
             map.recenter(p.position[0], p.position[1]);
-            let pose = |drift: f32| go1_terrain::Pose::from_xyz_rpy([p.position[0], p.position[1], p.position[2] - drift], p.rpy[0], p.rpy[1], p.rpy[2]);
+            let (at, rpy) = taken;
+            let pose = |drift: f32| go1_terrain::Pose::from_xyz_rpy([at[0], at[1], at[2] - drift], rpy[0], rpy[1], rpy[2]);
             if let Some(e) = map.height_error(&points, &pose(drift), 40) { drift += e; } // in full: a part left over sinks into the map and makes a step
             map.insert(&points, &pose(drift));
         }
         if Instant::now() < due { continue; }
         due = Instant::now() + Duration::from_millis(200);
+        let corner = |v: f32| (((v / 0.05).floor() as i32 - SIDE as i32 / 2) as f32 * 0.05).to_le_bytes();
+        let mut picture = Vec::with_capacity(8 + SIDE * SIDE);
+        map.encode_u8(p.position[2] - drift, &mut cells);
+        for b in [&corner(p.position[0])[..], &corner(p.position[1]), &cells] { picture.extend_from_slice(b); }
+        shared.lock().unwrap().sight.map = picture;
+        if !stands { continue; }
         let Some((goal, near)) = target else {
             let mut s = shared.lock().unwrap();
             (s.sight.via, s.sight.blocked) = (None, None);
@@ -180,7 +208,10 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String) {
             if let Some(st) = PolicyStatus::decode(&buf[..n]) {
                 let mut s = shared.lock().unwrap();
                 s.policy = Some(st);
-                s.last_rx = Some(Instant::now());
+                let now = Instant::now();
+                s.last_rx = Some(now);
+                s.sight.past.push_back((now, st.position, st.rpy));
+                while s.sight.past.front().is_some_and(|p| now - p.0 > Duration::from_secs(1)) { s.sight.past.pop_front(); }
             }
         }
         next += Duration::from_millis(20);
@@ -408,12 +439,15 @@ fn main() {
             go1_proto::lockout::local_or_robot(&[&addr]);
             eprintln!("go1d: policy backend, go1-policy serve at {addr}");
             // GO1_POINTS_LISTEN: camera points (go1-proto points.rs). GO1_MAX_STEP: highest step to walk over, m.
+            // GO1_POINTS_DELAY: age of a picture when its points arrive, ms.
             let points = env("GO1_POINTS_LISTEN", "");
             if !points.is_empty() {
-                go1_proto::lockout::local_or_robot(&[&points]);
+                // On the robot the cameras are on other computers. Points move no motor.
+                if !(on_robot && points.starts_with("192.168.123.161:")) { go1_proto::lockout::local_or_robot(&[&points]); }
+                let delay = env("GO1_POINTS_DELAY", "0").parse().ok().filter(|v| *v <= 500).expect("GO1_POINTS_DELAY must be 0 to 500 ms");
                 let step = env("GO1_MAX_STEP", "0.08").parse::<f32>().ok().filter(|v| (0.02..=0.15).contains(v)).expect("GO1_MAX_STEP must be 0.02 to 0.15");
                 let shared = shared.clone();
-                std::thread::spawn(move || sight_loop(shared, points, step));
+                std::thread::spawn(move || sight_loop(shared, points, step, Duration::from_millis(delay)));
             }
             std::thread::spawn(move || policy_loop(shared, addr));
         } else {
@@ -429,7 +463,7 @@ fn main() {
     let gaits = if policy { json!(GAIT_NAMES) } else { json!(GAITS) };
     let limits = json!({ "backend": backend, "vx": max_vx, "vy": max_vy, "yaw": max_yaw, "duration": MAX_DURATION, "gait": gaits, "foot_raise": FOOT_RAISE, "body_height": BODY_HEIGHT, "jump_height": JUMP_HEIGHT, "jump_length": JUMP_LENGTH });
 
-    // Four workers: a slow camera must not hold up a stop.
+    // Twelve workers: slow cameras, on several open pages, must not hold up a stop.
     let work = || {
         for mut req in server.incoming_requests() {
             if !token.is_empty() {
@@ -451,11 +485,16 @@ fn main() {
                     let _ = req.respond(tiny_http::Response::from_string(PAGE).with_header(h));
                 }
                 (false, "/" | "/info") => respond(req, 200, json!({
-                    "endpoints": ["GET /", "GET /info", "GET /state", "GET /camera/{name}.jpg", "POST /move", "POST /jump", "POST /get_up", "POST /goto", "POST /return", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
+                    "endpoints": ["GET /", "GET /info", "GET /state", "GET /camera/{name}.jpg", "GET /map", "POST /move", "POST /jump", "POST /get_up", "POST /goto", "POST /return", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
                     "cameras": if sim_image.is_empty() { cameras.iter().map(|c| c.0.clone()).collect::<Vec<_>>() } else { vec!["sim".into()] }, "limits": limits })),
                 (false, "/state") => {
                     let v = state_json(&shared.lock().unwrap());
                     respond(req, 200, v)
+                }
+                (false, "/map") => {
+                    let map = shared.lock().unwrap().sight.map.clone();
+                    if map.is_empty() { respond(req, 404, json!({ "error": "no camera points yet" })); continue; }
+                    let _ = req.respond(tiny_http::Response::from_data(map));
                 }
                 (false, u) if u.starts_with("/camera/") && u.ends_with(".jpg") => {
                     let name = &u[8..u.len() - 4];
@@ -572,5 +611,5 @@ fn main() {
             }
         }
     };
-    std::thread::scope(|t| { for _ in 0..4 { t.spawn(work); } });
+    std::thread::scope(|t| { for _ in 0..12 { t.spawn(work); } });
 }

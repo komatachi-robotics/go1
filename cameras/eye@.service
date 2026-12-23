@@ -1,0 +1,12 @@
+[Unit]
+Description=Go1 stereo camera %i: ground points for go1d
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/go1/eyes/cameras/eye %h/go1/eyes/maps/camera%i.map 192.168.123.161:8015
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -27,6 +27,8 @@ FILES = [ARM / n for n in ("go1-core", "go1-policy", "go1d")] + [ROOT / "models"
 # The controller has CPU 3 for itself and the policy CPU 2: the kernel keeps both free of other work.
 CORE = f"cd {DIR} && exec sudo -n env GO1_CORE_CPU=3 GO1_CORE_ARM_S=600 ./go1-core --robot"
 REST = f"""cd {DIR}; export GO1_POLICY=walk.bin GO1_JUMP_POLICY=jump.bin GO1_RISE_POLICY=rise.bin GO1_BACKEND=policy GO1_RECORD=/dev/shm/go1.rec
+export GO1_POINTS_LISTEN=192.168.123.161:8015 GO1_POINTS_DELAY=100
+export GO1_CAMERAS=face=http://192.168.123.13:8780/face.jpg,chin=http://192.168.123.13:8780/chin.jpg,left=http://192.168.123.14:8780/left.jpg,right=http://192.168.123.14:8780/right.jpg,belly=http://192.168.123.15:8780/belly.jpg
 sudo -n -E chrt -f 50 taskset -c 2 ./go1-policy serve --robot & sleep .5; ./go1d --robot & cat > /dev/null; sudo -n pkill -x go1-policy; pkill -x go1d"""
 
 
