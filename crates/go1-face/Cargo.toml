@@ -1,0 +1,9 @@
+[package]
+name = "go1-face"
+description = "The robot's face lights and speaker, on the camera computer in the head"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc = "0.2"

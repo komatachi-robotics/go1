@@ -356,6 +356,30 @@ fn state_json(s: &Shared) -> Value {
     v
 }
 
+/// Tell the face lights (go1-face) what the robot does, five times per second. Silence there means: no controller.
+fn face_loop(shared: Arc<Mutex<Shared>>, sock: Arc<UdpSocket>) {
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let text = {
+            let s = shared.lock().unwrap();
+            let live = s.last_rx.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+            s.policy.as_ref().filter(|_| live).map(|p| format!("state {} {}", p.phase.name(), p.soc.min(100)))
+        };
+        if let Some(t) = text { let _ = sock.send(t.as_bytes()); }
+    }
+}
+
+/// POST /light {"color": "auto" | "off" | "rrggbb" | [12 of them]} as a command for go1-face.
+fn light_command(body: &Value) -> Option<String> {
+    let hex = |v: &Value| v.as_str().map(|s| s.trim_start_matches('#').to_lowercase()).filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    let c = match body.get("color")? {
+        Value::Array(a) if a.len() == 12 => a.iter().map(hex).collect::<Option<Vec<_>>>()?.join(","),
+        Value::String(s) if s == "auto" || s == "off" => s.clone(),
+        v => hex(v)?,
+    };
+    Some(format!("light {c}"))
+}
+
 /// Minimal HTTP/1.0 GET for the camera agents on the robot's internal network.
 fn http_get(url: &str) -> Result<Vec<u8>, String> {
     let rest = url.strip_prefix("http://").ok_or("only http:// is supported")?;
@@ -454,6 +478,15 @@ fn main() {
             std::thread::spawn(move || control_loop(shared, robot));
         }
     }
+    // GO1_FACE: address of go1-face, lights and speaker.
+    let face = Some(env("GO1_FACE", "")).filter(|a| !a.is_empty()).map(|a| {
+        if !(on_robot && a.starts_with("192.168.123.13:")) { go1_proto::lockout::local_or_robot(&[&a]); }
+        let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").expect("bind UDP"));
+        sock.connect(&a).expect("GO1_FACE");
+        let (shared, s) = (shared.clone(), sock.clone());
+        std::thread::spawn(move || face_loop(shared, s));
+        sock
+    });
     let server = tiny_http::Server::http(&listen).expect("bind HTTP");
     eprintln!("go1d listening on {listen}");
     let lim = |k: &str, d: f32, cap: f32| env(k, "").parse::<f32>().map(|v| v.abs().min(cap)).unwrap_or(d);
@@ -485,11 +518,24 @@ fn main() {
                     let _ = req.respond(tiny_http::Response::from_string(PAGE).with_header(h));
                 }
                 (false, "/" | "/info") => respond(req, 200, json!({
-                    "endpoints": ["GET /", "GET /info", "GET /state", "GET /camera/{name}.jpg", "GET /map", "POST /move", "POST /jump", "POST /get_up", "POST /goto", "POST /return", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
-                    "cameras": if sim_image.is_empty() { cameras.iter().map(|c| c.0.clone()).collect::<Vec<_>>() } else { vec!["sim".into()] }, "limits": limits })),
+                    "endpoints": ["GET /", "GET /info", "GET /state", "GET /camera/{name}.jpg", "GET /map", "POST /light", "POST /sound", "POST /move", "POST /jump", "POST /get_up", "POST /goto", "POST /return", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
+                    "cameras": if sim_image.is_empty() { cameras.iter().map(|c| c.0.clone()).collect::<Vec<_>>() } else { vec!["sim".into()] }, "limits": limits, "face": face.is_some() })),
                 (false, "/state") => {
                     let v = state_json(&shared.lock().unwrap());
                     respond(req, 200, v)
+                }
+                (true, "/light") | (true, "/sound") => {
+                    let Some(face) = &face else { respond(req, 404, json!({ "error": "no lights and speaker here: GO1_FACE is not set" })); continue; };
+                    let cmd = if url == "/light" { light_command(&body) } else {
+                        body.get("name").and_then(Value::as_str).filter(|n| ["ready", "warn", "fault", "low", "horn"].contains(n)).map(|n| format!("sound {n}"))
+                    };
+                    match cmd {
+                        Some(c) => match face.send(c.as_bytes()) {
+                            Ok(_) => respond(req, 202, json!({ "ok": true })),
+                            Err(e) => respond(req, 502, json!({ "error": e.to_string() })),
+                        },
+                        None => respond(req, 400, json!({ "error": "light: color auto, off, rrggbb or a list of 12; sound: name ready, warn, fault, low or horn" })),
+                    }
                 }
                 (false, "/map") => {
                     let map = shared.lock().unwrap().sight.map.clone();
