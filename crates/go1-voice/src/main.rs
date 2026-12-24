@@ -1,0 +1,367 @@
+//! go1-voice: talk with an AI agent through the robot. Runs on the Raspberry Pi.
+//!
+//! microphone (go1-face) -> wake word, here -> speech to text, API -> agent, API -> text to speech, API -> speaker
+//!
+//! Only what is said after the wake word leaves the robot. The answer is spoken sentence by sentence while the agent
+//! still writes. "Hermes stop" or "robot stop" works at any time, without a network: it ends the speech and the walk.
+//! After an answer the robot listens a few seconds more, without the wake word.
+//!
+//! Environment:
+//!   GO1_VOICE_AUDIO  sound of go1-face, 192.168.123.13:8018     GO1_FACE  its lights, 192.168.123.13:8017
+//!   GO1_VOICE_DIR    wake word model and libraries               GO1_API   go1d, for stop, 127.0.0.1:8000
+//!   SPEECH_URL       OpenAI-style API, https://api.deepinfra.com/v1/openai     SPEECH_KEY
+//!   STT_MODEL  TTS_MODEL  TTS_VOICE
+//!   AGENT_URL        OpenAI-style API of the agent, .../v1       AGENT_KEY   AGENT_MODEL
+
+mod wake;
+
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const RATE: usize = 16000;
+/// One piece of sound, 20 ms.
+const PIECE: usize = RATE / 50;
+
+fn env(k: &str, d: &str) -> String { std::env::var(k).unwrap_or_else(|_| d.to_string()) }
+
+/// When does somebody speak? Loudness without the rumble, against the quietest recent sound.
+struct Ear { low: f32, last: f32, floor: f32 }
+
+impl Ear {
+    fn new() -> Ear { Ear { low: 0., last: 0., floor: 0.003 } }
+    fn speech(&mut self, x: &[f32]) -> bool {
+        let mut sum = 0.;
+        for &v in x {
+            self.low = 0.94 * (self.low + v - self.last); // high-pass, 150 Hz
+            self.last = v;
+            sum += self.low * self.low;
+        }
+        let loud = (sum / x.len() as f32).sqrt();
+        // Down at once, up 2 dB per second: a new fan becomes the floor, a sentence does not.
+        self.floor = if loud < self.floor { 0.9 * self.floor + 0.1 * loud } else { self.floor * 1.0046 }.max(0.0004);
+        loud > 2.2 * self.floor
+    }
+}
+
+/// What is said: from just before the first word to a pause.
+struct Take { sound: Vec<f32>, spoken: usize, silent: usize, waited: usize, patience: usize }
+
+enum Heard { More, Nothing, Done(Vec<f32>) }
+
+impl Take {
+    fn new(before: &VecDeque<f32>, patience_s: f32) -> Take { Take { sound: before.iter().copied().collect(), spoken: 0, silent: 0, waited: 0, patience: (patience_s * 50.) as usize } }
+    fn add(&mut self, x: &[f32], speech: bool) -> Heard {
+        self.sound.extend_from_slice(x);
+        if speech { (self.spoken, self.silent) = (self.spoken + 1, 0) } else { self.silent += 1 }
+        self.waited += 1;
+        let talked = self.spoken >= 10; // 0.2 s
+        if talked && (self.silent > 40 || self.waited > 15 * 50) { return Heard::Done(std::mem::take(&mut self.sound)); }
+        if !talked && self.waited > self.patience { return Heard::Nothing; }
+        // Before the first word keep only the last half second.
+        if self.spoken == 0 && self.sound.len() > RATE / 2 { self.sound.drain(..self.sound.len() - RATE / 2); }
+        Heard::More
+    }
+}
+
+/// 16-bit WAV at a good level: the microphone is quiet.
+fn wav(x: &[f32]) -> Vec<u8> {
+    let peak = x.iter().fold(0.01f32, |m, v| m.max(v.abs()));
+    let gain = (0.7 / peak).min(30.);
+    let n = (x.len() * 2) as u32;
+    let mut b = Vec::with_capacity(44 + n as usize);
+    b.extend_from_slice(b"RIFF"); b.extend_from_slice(&(36 + n).to_le_bytes()); b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes()); b.extend_from_slice(&1u16.to_le_bytes()); b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&(RATE as u32).to_le_bytes()); b.extend_from_slice(&(RATE as u32 * 2).to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes()); b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data"); b.extend_from_slice(&n.to_le_bytes());
+    for v in x { b.extend_from_slice(&((v * gain).clamp(-1., 1.) * 32767.).round().to_le_i16()); }
+    b
+}
+trait I16 { fn to_le_i16(self) -> [u8; 2]; }
+impl I16 for f32 { fn to_le_i16(self) -> [u8; 2] { (self as i16).to_le_bytes() } }
+
+/// Take the first complete sentence out of the text that has come so far.
+fn sentence(text: &mut String) -> Option<String> {
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let end = matches!(c, '.' | '!' | '?' | '…') && chars.peek().is_some_and(|n| n.1.is_whitespace()) || c == '\n';
+        if end && (i >= 12 || c == '\n') {
+            let rest = text.split_off(i + c.len_utf8());
+            let s = std::mem::replace(text, rest.trim_start().to_string());
+            let s = s.trim().to_string();
+            if s.is_empty() { return sentence(text); }
+            return Some(s);
+        }
+    }
+    None
+}
+
+struct Voice {
+    speech_url: String, speech_key: String, stt: String, tts: String, tts_voice: String,
+    agent_url: String, agent_key: String, agent_model: String, session: String,
+    web: ureq::Agent,
+    speaker: Mutex<Option<TcpStream>>,
+    /// The current turn. A turn with an older number is over and must be quiet.
+    turn: AtomicU64,
+    lights: Option<UdpSocket>,
+    api: String,
+}
+
+fn failed(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(c, r) => format!("code {c}: {}", r.into_string().unwrap_or_default().chars().take(200).collect::<String>()),
+        ureq::Error::Transport(t) => t.to_string(),
+    }
+}
+
+impl Voice {
+    fn light(&self, colour: &str) { if let Some(s) = &self.lights { let _ = s.send(format!("light {colour}").as_bytes()); } }
+    fn live(&self, turn: u64) -> bool { self.turn.load(Ordering::SeqCst) == turn }
+
+    /// Frame for go1-face. The lock keeps a cancelled turn from sending after the cut.
+    fn send(&self, turn: Option<u64>, frame: &[&[u8]]) -> bool {
+        let mut s = self.speaker.lock().unwrap();
+        if turn.is_some_and(|t| !self.live(t)) { return false; }
+        s.as_mut().is_some_and(|s| frame.iter().all(|b| s.write_all(b).is_ok()))
+    }
+    fn cut(&self) {
+        self.turn.fetch_add(1, Ordering::SeqCst);
+        self.send(None, &[&u32::MAX.to_le_bytes()]);
+    }
+
+    /// Stop the robot. go1d answers on this computer; no network is needed.
+    fn halt(&self) {
+        let r = self.api.parse().map_err(|_| std::io::ErrorKind::InvalidInput.into()).and_then(|a| TcpStream::connect_timeout(&a, Duration::from_millis(500)))
+            .and_then(|mut s: TcpStream| s.write_all(b"POST /stop HTTP/1.0\r\nContent-Length: 2\r\n\r\n{}").and_then(|_| { s.set_read_timeout(Some(Duration::from_secs(1)))?; s.read(&mut [0; 64]) }));
+        eprintln!("go1-voice: stop {}", if r.is_ok() { "sent" } else { "heard, but no controller runs" });
+    }
+
+    fn listen(&self, sound: &[f32]) -> Result<String, String> {
+        let mark = "go1voice7d1f0c2b";
+        let mut b = format!("--{mark}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n--{mark}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n", self.stt).into_bytes();
+        b.extend(wav(sound));
+        b.extend(format!("\r\n--{mark}--\r\n").into_bytes());
+        let r = self.web.post(&format!("{}/audio/transcriptions", self.speech_url)).set("Authorization", &format!("Bearer {}", self.speech_key))
+            .set("Content-Type", &format!("multipart/form-data; boundary={mark}")).timeout(Duration::from_secs(20)).send_bytes(&b).map_err(failed)?;
+        let v: Value = serde_json::from_reader(r.into_reader()).map_err(|e| e.to_string())?;
+        Ok(v["text"].as_str().unwrap_or("").trim().to_string())
+    }
+
+    /// Say one sentence. Returns the length in seconds.
+    fn say(&self, turn: u64, text: &str) -> Result<f32, String> {
+        let mut q = json!({ "model": self.tts, "input": text, "response_format": "pcm" });
+        if !self.tts_voice.is_empty() { q["voice"] = json!(self.tts_voice); }
+        let r = self.web.post(&format!("{}/audio/speech", self.speech_url)).set("Authorization", &format!("Bearer {}", self.speech_key))
+            .set("Content-Type", "application/json").timeout(Duration::from_secs(30)).send_string(&q.to_string()).map_err(failed)?;
+        let mut r = r.into_reader();
+        let (mut b, mut have, mut all) = ([0u8; 4800], 0, 0);
+        loop {
+            let n = r.read(&mut b[have..]).map_err(|e| e.to_string())?;
+            have += n;
+            if have == b.len() || n == 0 {
+                let whole = have & !1;
+                if whole > 0 && !self.send(Some(turn), &[&(whole as u32).to_le_bytes(), &b[..whole]]) { return Ok(all as f32 / 48000.); }
+                all += whole;
+                have = 0;
+            }
+            if n == 0 { return Ok(all as f32 / 48000.); }
+        }
+    }
+
+    /// Ask the agent; `each` gets every sentence as soon as it is complete.
+    fn ask(&self, turn: u64, text: &str, mut each: impl FnMut(String)) -> Result<(), String> {
+        let q = json!({ "model": self.agent_model, "stream": true, "messages": [{ "role": "user", "content": text }] });
+        let r = self.web.post(&format!("{}/chat/completions", self.agent_url)).set("Authorization", &format!("Bearer {}", self.agent_key))
+            .set("Content-Type", "application/json").set("X-Hermes-Session-Id", &self.session).timeout(Duration::from_secs(180)).send_string(&q.to_string()).map_err(failed)?;
+        let (mut text, mut named) = (String::new(), false);
+        for l in BufReader::new(r.into_reader()).lines() {
+            let l = l.map_err(|e| e.to_string())?;
+            if !self.live(turn) { return Ok(()); }
+            if l.is_empty() { named = false; }
+            // Named events are progress of tools. The agent says a sentence before it uses one: speak it now.
+            if l.starts_with("event:") { named = true; if !text.trim().is_empty() { each(std::mem::take(&mut text).trim().to_string()); } continue; }
+            let Some(d) = l.strip_prefix("data:").filter(|_| !named) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(d) else { continue };
+            if let Some(t) = v["choices"][0]["delta"]["content"].as_str() { text.push_str(t); }
+            while let Some(s) = sentence(&mut text) { each(s); }
+        }
+        if !text.trim().is_empty() { each(text.trim().to_string()); }
+        Ok(())
+    }
+
+    /// From sound to the spoken answer. Returns when the robot has finished speaking.
+    fn turn(self: &Arc<Self>, turn: u64, sound: Vec<f32>) {
+        self.light("5020ff"); // thinking
+        let start = Instant::now();
+        let since = || start.elapsed().as_secs_f32();
+        let said = match self.listen(&sound) { Ok(t) => t, Err(e) => { eprintln!("go1-voice: speech to text: {e}"); return self.excuse(turn); } };
+        eprintln!("go1-voice: {:.1} s heard {said:?}", since());
+        if !said.chars().any(char::is_alphanumeric) || !self.live(turn) { return; }
+        // A plain "stop" does not wait for the agent.
+        let plain: String = said.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+        if ["stop", "stopstop", "стоп", "стій"].contains(&plain.as_str()) { return self.halt(); }
+        // Speaking in its own thread: the next sentence is made while this one plays.
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let me = self.clone();
+        let mouth = std::thread::spawn(move || {
+            let mut end = Instant::now();
+            let mut first = true;
+            for s in rx {
+                match me.say(turn, &s) {
+                    Ok(secs) => {
+                        if first { eprintln!("go1-voice: {:.1} s first sentence spoken", start.elapsed().as_secs_f32()); first = false; me.light("00c060"); }
+                        end = end.max(Instant::now() - Duration::from_secs_f32(secs.min(0.3))) + Duration::from_secs_f32(secs);
+                    }
+                    Err(e) => eprintln!("go1-voice: text to speech: {e}"),
+                }
+            }
+            me.send(Some(turn), &[&0u32.to_le_bytes()]);
+            while Instant::now() < end + Duration::from_millis(300) && me.live(turn) { std::thread::sleep(Duration::from_millis(20)); }
+        });
+        let r = self.ask(turn, &said, |s| { eprintln!("go1-voice: {:.1} s says {s:?}", since()); let _ = tx.send(s); });
+        drop(tx);
+        let _ = mouth.join();
+        if let Err(e) = r { eprintln!("go1-voice: agent: {e}"); self.excuse(turn); }
+    }
+
+    /// Something does not answer: two low tones, which need no network.
+    fn excuse(&self, turn: u64) {
+        if !self.live(turn) { return; }
+        self.light("ff3000");
+        if let Some(s) = &self.lights { let _ = s.send(b"sound low"); }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn main() {
+    let need = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| { eprintln!("go1-voice: {k} is not set"); std::process::exit(78) });
+    let trim = |s: String| s.trim_end_matches('/').to_string();
+    let mut ears = wake::Wake::open(std::path::Path::new(&env("GO1_VOICE_DIR", "/home/pi/go1/voice"))).unwrap_or_else(|e| { eprintln!("go1-voice: {e}"); std::process::exit(78) });
+    let face = env("GO1_FACE", "192.168.123.13:8017");
+    let lights = UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect(&face).map(|_| s)).ok();
+    let day = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86400);
+    let v = Arc::new(Voice {
+        speech_url: trim(env("SPEECH_URL", "https://api.deepinfra.com/v1/openai")), speech_key: need("SPEECH_KEY"),
+        stt: env("STT_MODEL", "nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B"), tts: env("TTS_MODEL", "Qwen/Qwen3-TTS"), tts_voice: env("TTS_VOICE", ""),
+        agent_url: trim(need("AGENT_URL")), agent_key: need("AGENT_KEY"), agent_model: env("AGENT_MODEL", "hermes-agent"), session: format!("go1-voice-{day}"),
+        web: ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).build(),
+        speaker: Mutex::new(None), turn: AtomicU64::new(0), lights, api: env("GO1_API", "127.0.0.1:8000"),
+    });
+    let audio = env("GO1_VOICE_AUDIO", "192.168.123.13:8018");
+    loop {
+        match TcpStream::connect(&audio) {
+            Ok(s) => {
+                eprintln!("go1-voice: listening for the wake word");
+                *v.speaker.lock().unwrap() = s.try_clone().ok();
+                let e = converse(&v, &mut ears, s);
+                eprintln!("go1-voice: sound ended: {e}");
+                v.cut();
+                *v.speaker.lock().unwrap() = None;
+            }
+            Err(e) => eprintln!("go1-voice: {audio}: {e}"),
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// Listen until the connection breaks.
+fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, mut mic: TcpStream) -> std::io::Error {
+    let _ = mic.set_read_timeout(Some(Duration::from_secs(3)));
+    let (mut ear, mut take) = (Ear::new(), None::<Take>);
+    let mut busy: Option<std::thread::JoinHandle<()>> = None;
+    let mut before = VecDeque::new();
+    let mut raw = [0u8; PIECE * 2];
+    loop {
+        if let Err(e) = mic.read_exact(&mut raw) { return e; }
+        let x: Vec<f32> = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
+        let speech = ear.speech(&x);
+        // The model expects a normal level.
+        let louder: Vec<f32> = x.iter().map(|s| (s * 6.).clamp(-1., 1.)).collect();
+        match ears.hear(&louder).as_deref() {
+            Some("stop") => { v.cut(); v.halt(); (take, busy) = (None, None); v.light("auto"); }
+            Some("wake") => {
+                eprintln!("go1-voice: wake word");
+                v.cut();
+                (take, busy) = (Some(Take::new(&before, 6.)), None); // the phrase is found late: the next words have begun
+                v.light("0080ff");
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(t) = &mut take {
+            match t.add(&x, speech) {
+                Heard::More => {}
+                Heard::Nothing => { take = None; v.light("auto"); }
+                Heard::Done(sound) => {
+                    take = None;
+                    let (me, turn) = (v.clone(), v.turn.fetch_add(1, Ordering::SeqCst) + 1);
+                    busy = Some(std::thread::spawn(move || me.turn(turn, sound)));
+                }
+            }
+        } else if busy.as_ref().is_some_and(|b| b.is_finished()) {
+            // Go on talking without the wake word.
+            busy = None;
+            take = Some(Take::new(&before, 6.));
+            v.light("0080ff");
+        }
+        before.extend(&x);
+        while before.len() > RATE * 7 / 10 { before.pop_front(); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sentences_as_they_come() {
+        let mut t = String::from("I will stand up. Then I walk 1.5 met");
+        assert_eq!(sentence(&mut t).as_deref(), Some("I will stand up."));
+        assert_eq!(sentence(&mut t), None);
+        t.push_str("ers! Yes");
+        assert_eq!(sentence(&mut t).as_deref(), Some("Then I walk 1.5 meters!"));
+        assert_eq!((sentence(&mut t), &t[..]), (None, "Yes"));
+        let mut t = String::from("\n\nПривіт, Андрію!\nТак");
+        assert_eq!(sentence(&mut t).as_deref(), Some("Привіт, Андрію!"));
+    }
+
+    /// Noise as on the robot, then a voice 10 dB over it, then noise again.
+    #[test]
+    fn hears_start_and_end_of_speech_in_noise() {
+        let mut r = 1u32;
+        let mut noise = |a: f32| { r = r.wrapping_mul(1664525).wrapping_add(1013904223); (r >> 8) as f32 / 8388608. * a - a };
+        let (mut e, mut t) = (Ear::new(), Take::new(&VecDeque::new(), 6.));
+        for _ in 0..200 { let x: Vec<f32> = (0..PIECE).map(|_| noise(0.002)).collect(); e.speech(&x); }
+        for i in 0..400 {
+            let voice = (50..150).contains(&i);
+            let x: Vec<f32> = (0..PIECE).map(|k| noise(0.002) + if voice { 0.008 * (k as f32 * 0.2).sin() } else { 0. }).collect();
+            let s = e.speech(&x);
+            if let Heard::Done(sound) = t.add(&x, s) {
+                assert!((185..200).contains(&i), "{i}");
+                let secs = sound.len() as f32 / RATE as f32;
+                assert!((2.8..3.6).contains(&secs), "{secs}");
+                return;
+            }
+        }
+        panic!("no end");
+    }
+
+    #[test]
+    fn silence_ends_the_wait() {
+        let mut t = Take::new(&VecDeque::new(), 1.);
+        for i in 0..60 { if let Heard::Nothing = t.add(&[0.; PIECE], false) { assert_eq!(i, 50); return; } }
+        panic!("waits for ever");
+    }
+
+    #[test]
+    fn wav_is_loud_and_complete() {
+        let b = wav(&[0.1, -0.1, 0.05]);
+        assert_eq!((b.len(), &b[..4], &b[36..40]), (50, &b"RIFF"[..], &b"data"[..]));
+        assert_eq!(i16::from_le_bytes([b[44], b[45]]), 22937);
+    }
+}
