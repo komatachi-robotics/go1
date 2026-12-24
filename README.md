@@ -49,6 +49,7 @@ You need Rust and Python 3. `make arm` also needs zig and cargo-zigbuild.
 - [Battery](docs/battery.md): telemetry and usage meter
 - [Training](docs/training.md): policies and jumps
 - [Missions](docs/mission.md): position, go and return, orders over bad radio
+- [AI agent](docs/agent.md): talk to the robot, an agent sees, answers and walks with it
 - [Hardware](docs/hardware.md): network map, protocol, cameras, traps
 - [Updates](docs/updates.md): diagnostics, updates and rollback on the robot
 
