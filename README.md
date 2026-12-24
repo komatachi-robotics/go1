@@ -27,6 +27,7 @@ You need Rust and Python 3. `make arm` also needs zig and cargo-zigbuild.
 | `crates/go1-policy` | Learned walking policy, 50 Hz, no PyTorch |
 | `crates/go1-terrain` | Height map from depth |
 | `crates/go1-cam` | Camera images over HTTP |
+| `crates/go1-start` | Starts our controller at power-on |
 | `crates/go1-face` | Face lights and speaker |
 | `cameras/` | Stereo reader for the five cameras |
 | `crates/go1-proto` | Wire formats: joints, battery, high level, CRC |

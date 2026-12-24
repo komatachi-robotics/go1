@@ -580,6 +580,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "go1-start"
+version = "0.2.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "go1-terrain"
 version = "0.2.0"
 

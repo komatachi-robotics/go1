@@ -187,6 +187,20 @@ fn update_state(sock: &UdpSocket, last: &mut Option<CoreState>, at: &mut Instant
     Err("core backlog exceeded limit")
 }
 
+/// After a stop: the last good pose stays, but the reason and the remote stay current. The remote can then
+/// ask to get up or to start again.
+fn watch_stopped(sock: &UdpSocket, last: &mut Option<CoreState>, at: &mut Instant, record: &Record) {
+    let mut packet = [0; 512];
+    for _ in 0..64 {
+        let Ok(n) = sock.recv(&mut packet) else { break };
+        let Some(s) = CoreState::decode(&packet[..n]) else { continue };
+        if let Some(r) = record { let _ = r.send(packet[..n].to_vec()); }
+        let l = last.get_or_insert(s);
+        (l.fault, l.remote, *at) = (s.fault, s.remote, Instant::now());
+    }
+    if at.elapsed() > STATE_DEADLINE { if let Some(l) = last { l.remote = None; } }
+}
+
 fn run(args: &[String]) {
     let (cmd, secs, jump) = parse(args);
     let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "127.0.0.1:8010".into());
@@ -367,6 +381,8 @@ fn serve() {
             } else {
                 let _ = sock.send(&RECOVER_MAGIC);
             }
+        } else if phase == Phase::Stopped {
+            watch_stopped(&sock, &mut last, &mut last_rx, &record);
         } else if let Err(why) = update_state(&sock, &mut last, &mut last_rx, &mut odom, &record) {
             halt(&mut phase, why);
             let _ = sock.send(&STOP_MAGIC);

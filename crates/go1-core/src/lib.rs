@@ -52,8 +52,10 @@ pub fn startup_pose(st: &LowState) -> bool {
         && st.quat[1].hypot(st.quat[2]) < 0.05
         && st.gyro.iter().all(|v| v.abs() < 0.15)
         && st.motors.iter().all(|m| m.dq.abs() < 0.3)
-        && st.motors.chunks_exact(3).all(|leg| {
-            leg[0].q.abs() < 0.5
+        && st.motors.chunks_exact(3).enumerate().all(|(i, leg)| {
+            // After a stop the hips lie up to 0.5 rad outward (left legs: positive). Inward the legs would cross.
+            let outward = if i % 2 == 1 { leg[0].q } else { -leg[0].q };
+            (-0.5..0.8).contains(&outward)
                 && (1.0..=1.45).contains(&leg[1].q)
                 && (-2.9..=-2.6).contains(&leg[2].q)
         })
@@ -451,6 +453,12 @@ mod tests {
     fn gentle_is_slow_and_weak_and_starts_with_hanging_legs() {
         let hanging = state([0.0, 0.3, -0.9]);
         assert!(!Safety::new(500.0).start_ok(&hanging));
+        // Hips spread by a fall: yes. Inward or too far: no.
+        for (hip, ok) in [(0.5, true), (0.75, true), (0.85, false), (-0.55, false)] {
+            let mut lying = state([0.0, 1.15, -2.72]);
+            for (i, m) in lying.motors.iter_mut().enumerate().filter(|(i, _)| i % 3 == 0) { m.q = if i / 3 % 2 == 1 { hip } else { -hip }; }
+            assert_eq!(Safety::new(500.0).start_ok(&lying), ok, "hip {hip}");
+        }
         let mut s = Safety::gentle(500.0);
         assert!(s.start_ok(&hanging));
         assert!(!s.start_ok(&state([0.0, 0.3, 0.5])), "a joint out of its range has a wrong zero");

@@ -89,11 +89,39 @@ struct Sight {
     map: Vec<u8>,
 }
 
+/// Under go1-start only: end this program, and go1-start starts all three again with free motors.
+/// By itself when a stop came before the robot ever stood up: it was carried or tilted, nothing can fall.
+/// After any other stop a person decides (L2 + Start, POST /restart): the braked legs may still hold the robot.
+#[derive(Default)]
+struct Restart { stood: bool, stopped: Option<Instant> }
+
+fn service() -> bool { std::env::var_os("GO1_SERVICE").is_some() }
+
+fn restart(why: &str) -> ! {
+    eprintln!("go1d: start again: {why}");
+    std::process::exit(3)
+}
+
+impl Restart {
+    fn due(&mut self, phase: Phase, now: Instant) -> bool {
+        if phase != Phase::Stopped {
+            self.stood |= phase != Phase::Passive;
+            self.stopped = None;
+            return false;
+        }
+        !self.stood && now - *self.stopped.get_or_insert(now) > Duration::from_secs(2)
+    }
+}
+
 /// Orders of the handheld remote, as if they came from the page. `limits`: vx, vy, yaw.
 fn hand_step(s: &mut Shared, hand: &mut Hand, limits: [f32; 3]) {
     let fresh = s.last_rx.is_some_and(|t| t.elapsed() < Duration::from_millis(200));
     let Some(p) = s.policy else { return };
     let Some(order) = hand.step(p.remote.filter(|_| fresh), p.phase) else { return };
+    if order == Order::Restart {
+        if service() { restart("remote"); }
+        return;
+    }
     let now = Instant::now();
     if order != Order::Return && s.goal == Goal::Mission { (s.route, s.mission) = (None, "cancelled"); }
     s.goal = match order {
@@ -108,7 +136,7 @@ fn hand_step(s: &mut Shared, hand: &mut Hand, limits: [f32; 3]) {
         Order::GetUp if p.core_fault == go1_proto::core::TILT_FAULT => Goal::GetUp { until: now + Duration::from_secs(2) },
         Order::Jump if s.goal == Goal::Stand => Goal::Jump { height: 0.1, length: 0., until: now + Duration::from_millis(200) },
         Order::Return => { let _ = start_mission(s, &json!({}), true, limits[0], limits[2]); return; }
-        Order::GetUp | Order::Jump => return,
+        Order::GetUp | Order::Jump | Order::Restart => return,
     };
 }
 
@@ -252,7 +280,7 @@ fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32, delay: Dura
 
 /// Policy backend: 50 Hz PolicyCmd to go1-policy serve, PolicyStatus back.
 fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String, limits: [f32; 3]) {
-    let mut hand = Hand::default();
+    let (mut hand, mut again) = (Hand::default(), Restart::default());
     let sock = UdpSocket::bind("0.0.0.0:0").expect("bind UDP");
     sock.connect(&addr).expect("connect policy server");
     sock.set_nonblocking(true).expect("nonblocking");
@@ -267,6 +295,7 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String, limits: [f32; 3]) {
             }
             seq += 1;
             hand_step(&mut s, &mut hand, limits);
+            if service() && s.policy.is_some_and(|p| again.due(p.phase, Instant::now())) { restart("stopped before it stood up"); }
             let mission = mission_step(&mut s);
             s.sight.brake = 1.;
             brake(&mut s);
@@ -674,6 +703,12 @@ fn main() {
                         Ok(m) => respond(req, 202, json!({ "ok": true, "metres": r3(m) })),
                         Err((code, why)) => respond(req, code, json!({ "error": why })),
                     }
+                }
+                (true, "/restart") => {
+                    let stopped = shared.lock().unwrap().policy.is_some_and(|p| p.phase == Phase::Stopped);
+                    if !service() { respond(req, 409, json!({ "error": "needs go1-start" })); }
+                    else if !stopped { respond(req, 409, json!({ "error": "the motors are not stopped" })); }
+                    else { respond(req, 202, json!({ "ok": true })); restart("asked"); }
                 }
                 (true, "/get_up") => {
                     let mut s = shared.lock().unwrap();

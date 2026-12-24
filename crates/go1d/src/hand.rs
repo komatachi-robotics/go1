@@ -7,6 +7,7 @@
 //!   L2 + X           get up after a fall
 //!   L2 + Y           walk back the way it came
 //!   L1 + A           jump 10 cm
+//!   L2 + Start       after a stop: free the motors and start again, ready to stand up
 //!   L2 + B           stop the motors (go1-core does that itself, also when this program hangs)
 //!
 //! The sticks have priority over the page and end a mission. After a (new) connection they count only when they were
@@ -25,6 +26,7 @@ pub enum Order {
     GetUp,
     Jump,
     Return,
+    Restart,
 }
 
 pub struct Hand { ready: bool, buttons: Option<u16>, driving: bool, pub level: f32 }
@@ -48,6 +50,7 @@ impl Hand {
         let order = if r.pressed(Button::L2) {
             if hit(Button::A) { match phase { Phase::Passive => Some(Order::Stand), _ if on_feet => Some(Order::LieDown), _ => None } }
             else if hit(Button::X) && phase == Phase::Stopped { Some(Order::GetUp) }
+            else if hit(Button::Start) && phase == Phase::Stopped { Some(Order::Restart) }
             else if hit(Button::Y) && on_feet { Some(Order::Return) }
             else { None }
         } else if r.pressed(Button::L1) && hit(Button::A) && phase == Phase::Standing { Some(Order::Jump) } else { None };
@@ -104,6 +107,15 @@ mod tests {
         h.step(push(0., 0), Phase::Standing);
         assert_eq!(h.step(push(0., Button::A as u16), Phase::Standing), None); // A alone does nothing
         assert_eq!(h.step(push(0., Button::A as u16 | Button::L1 as u16), Phase::Standing), None); // A was already down
+    }
+
+    #[test]
+    fn restart_only_after_a_stop() {
+        let mut h = Hand::default();
+        for (phase, order) in [(Phase::Standing, None), (Phase::Stopped, Some(Order::Restart))] {
+            h.step(push(0., 0), phase);
+            assert_eq!(h.step(push(0., Button::L2 as u16 | Button::Start as u16), phase), order);
+        }
     }
 
     #[test]
