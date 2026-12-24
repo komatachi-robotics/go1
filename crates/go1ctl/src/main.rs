@@ -1,7 +1,7 @@
 //! go1ctl: command-line client for the go1d HTTP API.
 //!
 //!   go1ctl state | battery | stand | stop | lie-down | get-up | passive
-//!   go1ctl move <vx> <vy> <yaw> <seconds>
+//!   go1ctl move <vx> <vy> <yaw> <seconds> [stop=off]      stop=off: no obstacle stop
 //!   go1ctl goto <x m> <y m> [speed m/s] | return      go to a point; go back the same way
 //!   go1ctl jump <height m> [length m]
 //!   go1ctl light auto|off|<rrggbb> | sound ready|warn|fault|low|horn
@@ -65,6 +65,7 @@ fn run() -> Result<(), String> {
             let n = |x: &str| x.parse::<f64>().map_err(|_| format!("not a number: {x}"));
             let mut body = json!({ "vx": n(vx)?, "vy": n(vy)?, "yaw": n(yaw)?, "duration": n(d)? });
             for o in opts {
+                if *o == "stop=off" { body["obstacle_stop"] = json!(false); continue; }
                 let (k, v) = o.split_once('=').ok_or(format!("option must be key=value: {o}"))?;
                 let key = match k { "gait" => "gait", "foot" => "foot_raise", "height" => "body_height", _ => return Err(format!("unknown option: {k}")) };
                 // gait: a number (sport backend) or a name such as pronk (policy backend)

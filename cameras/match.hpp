@@ -7,6 +7,38 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
+
+constexpr int LEAST_PATCH = 200; // pixels
+
+/// Set small patches to 0 = unknown: a wrong match makes a patch about as large as one block, a surface a large one.
+/// A patch: neighbours whose disparity differs by at most 1 pixel.
+class Patches {
+public:
+    void clean(uint16_t *z, int w, int h, int least) {
+        seen_.assign(size_t(w * h), 0);
+        for (int s = 0; s < w * h; ++s) {
+            if (!z[s] || seen_[size_t(s)]) continue;
+            patch_.assign(1, s);
+            seen_[size_t(s)] = 1;
+            for (size_t k = 0; k < patch_.size(); ++k) {
+                const int i = patch_[k], x = i % w;
+                const auto look = [&](int j) {
+                    if (z[j] && !seen_[size_t(j)] && std::abs(z[i] - z[j]) <= 16) { seen_[size_t(j)] = 1; patch_.push_back(j); }
+                };
+                if (x) look(i - 1);
+                if (x + 1 < w) look(i + 1);
+                if (i >= w) look(i - w);
+                if (i + w < w * h) look(i + w);
+            }
+            if (int(patch_.size()) < least) for (int i : patch_) z[i] = 0;
+        }
+    }
+
+private:
+    std::vector<uint8_t> seen_;
+    std::vector<int> patch_;
+};
 
 class Matcher {
 public:

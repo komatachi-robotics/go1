@@ -10,6 +10,8 @@
 
 pub mod depth;
 
+pub mod ground;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Pose {
     /// Row-major rotation, sensor to odometry frame.

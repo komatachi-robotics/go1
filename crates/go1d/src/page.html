@@ -21,6 +21,7 @@ dl div{padding:12px 0}dt{color:var(--dim);font-size:14px}dd{margin:0;font-size:2
 button{flex:1;min-width:96px;min-height:48px;background:none;color:#fff;border:1px solid var(--line);font:inherit;cursor:pointer}
 button:disabled{opacity:.35;cursor:default}
 #stop{background:#fff;color:#000}
+.check{display:flex;align-items:center;gap:12px;min-height:44px}.check input{width:20px;height:20px;accent-color:var(--green)}#gap{margin-left:auto}
 :focus-visible{outline:2px solid var(--green);outline-offset:2px}
 .pads{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .pads p{margin:0 0 8px;color:var(--dim);font-size:14px}
@@ -44,6 +45,7 @@ input{accent-color:var(--green);width:100%}output{text-align:right;font-variant-
 <div id="video"></div>
 <section id="ground" hidden><p id="where">Ground seen by the cameras. Click a point: the robot walks there.</p><canvas id="map" width="560" height="560" aria-label="Height map around the robot"></canvas><div class="row"><button id="back">Walk back to the start</button></div></section>
 <div class="row"><button id="stand">Stand</button><button id="stop">Stop</button><button id="jump">Jump</button><button id="lie">Lie down</button></div>
+<label class="check"><input id="careful" type="checkbox" checked>Stop before obstacles<span id="gap" role="status"></span></label>
 <div class="row" id="face" hidden><button data-c="auto">Lights: state</button><button data-c="ffffff">Lights on</button><button data-c="off">Lights off</button><button id="horn">Horn</button></div>
 <div class="pads">
 <div><p>Move: W A S D</p><div class="pad" id="left"><i></i></div></div>
@@ -103,7 +105,7 @@ function sticks() {
 setInterval(async () => {
   if (!limits || busy) return
   const top = +$('top').value, [f, s, t] = sticks(), on = f || s || t
-  const cmd = {vx: f * limits.vx * top, vy: s * limits.vy * top, yaw: t * limits.yaw * top, duration: .3, body_height: +$('body').value}
+  const cmd = {vx: f * limits.vx * top, vy: s * limits.vy * top, yaw: t * limits.yaw * top, duration: .3, body_height: +$('body').value, obstacle_stop: $('careful').checked}
   $('speed').textContent = Math.hypot(cmd.vx, cmd.vy).toFixed(2)
   if (on && (phase === 'standing' || phase === 'walking')) { driving = busy = true; await post('/move', cmd); busy = false }
   else if (!on && driving) { busy = true; await stop(); busy = false }
@@ -159,6 +161,7 @@ async function state() {
     pose = s.pose ?? null; mission = s.mission ?? null
     $('back').disabled = !['standing', 'walking'].includes(phase)
     if (mission?.state && mission.state !== 'none') $('where').textContent = `Mission: ${mission.state}` + (mission.left_m == null ? '' : `, ${mission.left_m} m left`)
+    $('gap').textContent = mission?.obstacle_m == null ? '' : `Obstacle in ${mission.obstacle_m.toFixed(1)} m`
     $('phase').textContent = s.connected ? NAMES[phase] : 'Robot not connected'
     $('soc').textContent = s.battery ? s.battery.percent + ' %' : '–'
     $('roll').textContent = s.pose ? deg(s.pose.roll_deg) + '°' : '–'
