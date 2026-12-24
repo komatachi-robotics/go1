@@ -531,7 +531,7 @@ fn serve() {
             rpy[2] = go1_nav::wrap(rpy[2] - origin.unwrap());
             let level = |v: [f32; 3]| [c * v[0] + s * v[1], c * v[1] - s * v[0], v[2]];
             let status = PolicyStatus { seq: cmd.seq, phase, core_fault: st.fault, soc: st.soc, rpy, gyro: st.gyro, tick: tick as u32,
-                                        position: level(odom.position), velocity: level(odom.velocity), remote: st.remote };
+                                        position: level(odom.position), velocity: level(odom.velocity), remote: st.remote, joints: st.q };
             let _ = api.send_to(&status.encode(), to);
         }
     }

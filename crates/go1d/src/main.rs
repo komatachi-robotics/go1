@@ -441,6 +441,11 @@ fn state_json(s: &Shared) -> Value {
         v["can_get_up"] = json!(connected && p.phase == Phase::Stopped && p.core_fault == go1_proto::core::TILT_FAULT);
         v["fault"] = json!(go1_proto::core::fault_text(p.core_fault));
         v["battery"] = json!({ "percent": p.soc });
+        v["joints"] = json!(p.joints.map(r3));
+        if connected && p.phase == Phase::Passive {
+            v["before_start"] = json!((0..4).filter_map(|i| go1_proto::core::unfolded(i, [p.joints[i * 3], p.joints[i * 3 + 1], p.joints[i * 3 + 2]])).collect::<Vec<_>>());
+        }
+        v["motors_allowed"] = json!(std::env::var("GO1_MODE").as_deref() != Ok("watch"));
         v["pose"] = json!({ "roll_deg": r3(p.rpy[0].to_degrees()), "pitch_deg": r3(p.rpy[1].to_degrees()), "yaw_deg": r3(p.rpy[2].to_degrees()),
             "x": r3(p.position[0]), "y": r3(p.position[1]), "z": r3(p.position[2]) });
         v["velocity"] = json!({ "x": r3(p.velocity[0]), "y": r3(p.velocity[1]) });

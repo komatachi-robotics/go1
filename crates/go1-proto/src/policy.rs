@@ -5,7 +5,8 @@ pub const POLICY_PORT: u16 = 8011;
 pub const CMD_MAGIC: [u8; 4] = *b"G1PC";
 pub const STATUS_MAGIC: [u8; 4] = *b"G1PS";
 pub const CMD_LEN: usize = 36;
-pub const STATUS_LEN: usize = 64 + crate::remote::PACKED;
+const JOINTS_AT: usize = 64 + crate::remote::PACKED;
+pub const STATUS_LEN: usize = JOINTS_AT + 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[repr(u8)]
@@ -101,6 +102,8 @@ pub struct PolicyStatus {
     pub position: [f32; 3],
     pub velocity: [f32; 3],
     pub remote: Option<crate::remote::Remote>,
+    /// Joint angles, rad: front right, front left, rear right, rear left; hip, thigh, calf.
+    pub joints: [f32; 12],
 }
 
 impl PolicyStatus {
@@ -118,7 +121,8 @@ impl PolicyStatus {
             b[52 + i * 4..56 + i * 4].copy_from_slice(&self.velocity[i].to_le_bytes());
         }
         b[36..40].copy_from_slice(&self.tick.to_le_bytes());
-        b[64..].copy_from_slice(&crate::remote::Remote::pack(self.remote));
+        b[64..JOINTS_AT].copy_from_slice(&crate::remote::Remote::pack(self.remote));
+        for (i, q) in self.joints.iter().enumerate() { b[JOINTS_AT + i * 4..JOINTS_AT + 4 + i * 4].copy_from_slice(&q.to_le_bytes()); }
         b
     }
     pub fn decode(b: &[u8]) -> Option<PolicyStatus> {
@@ -128,7 +132,8 @@ impl PolicyStatus {
             rpy: [f(b, 12), f(b, 16), f(b, 20)], gyro: [f(b, 24), f(b, 28), f(b, 32)],
             tick: u32::from_le_bytes(b[36..40].try_into().unwrap()),
             position: [f(b, 40), f(b, 44), f(b, 48)], velocity: [f(b, 52), f(b, 56), f(b, 60)],
-            remote: crate::remote::Remote::unpack(&b[64..]),
+            remote: crate::remote::Remote::unpack(&b[64..JOINTS_AT]),
+            joints: std::array::from_fn(|i| f(b, JOINTS_AT + i * 4)),
         })
     }
 }
@@ -144,7 +149,7 @@ mod tests {
         let mut b = c.encode(); b[12..16].copy_from_slice(&f32::NAN.to_le_bytes()); assert_eq!(PolicyCmd::decode(&b), None);
         let mut b = c.encode(); b[8] = 9; assert_eq!(PolicyCmd::decode(&b), None);
         assert_eq!(PolicyCmd::decode(&c.encode()[..35]), None);
-        let s = PolicyStatus { seq: 9, phase: Phase::Walking, core_fault: 0, soc: 80, rpy: [0.1, -0.2, 1.0], gyro: [0.0, 0.5, 0.0], tick: 1234, position: [1.0, -2.0, 0.3], velocity: [0.5, 0.1, -0.1], remote: Some(Default::default()) };
+        let s = PolicyStatus { seq: 9, phase: Phase::Walking, core_fault: 0, soc: 80, rpy: [0.1, -0.2, 1.0], gyro: [0.0, 0.5, 0.0], tick: 1234, position: [1.0, -2.0, 0.3], velocity: [0.5, 0.1, -0.1], remote: Some(Default::default()), joints: std::array::from_fn(|i| i as f32) };
         assert_eq!(PolicyStatus::decode(&s.encode()), Some(s));
         let (c, s) = (PolicyCmd { action: Action::Jump, ..c }, PolicyStatus { phase: Phase::Jumping, ..s });
         assert_eq!((PolicyCmd::decode(&c.encode()), PolicyStatus::decode(&s.encode())), (Some(c), Some(s)));

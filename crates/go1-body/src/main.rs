@@ -101,7 +101,7 @@ impl Body {
         Ok(json!({ "connected": s["connected"], "posture": s["phase"], "fault": s["fault"], "battery_percent": s["battery"]["percent"],
             "position": { "x": s["pose"]["x"], "y": s["pose"]["y"], "heading_deg": s["pose"]["yaw_deg"] },
             "order": m["state"], "metres_left": m["left_m"], "way_blocked": m["blocked"], "next_obstacle_m": m["obstacle_m"], "sees_ground": m["sees"],
-            "may_move": self.may_move }))
+            "may_move": self.may_move && s["motors_allowed"] != false, "fix_before_standing_up": s["before_start"] }))
     }
 
     /// Look at the state until `done` gives a result, a newer order comes, or WAIT_S is over.
