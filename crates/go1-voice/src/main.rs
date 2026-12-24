@@ -393,7 +393,7 @@ fn echo(file: &str) {
 struct Talk {
     up: std::sync::mpsc::Sender<live::Up>, down: std::sync::mpsc::Receiver<live::Down>,
     turn: u64, play: VecDeque<u8>, echo: live::Echo, level: live::Level,
-    begin: Instant, active: Instant, spoke: Instant, ready: bool, asked: Arc<AtomicU64>, heard: String, said: String,
+    begin: Instant, active: Instant, spoke: Instant, ready: bool, greeted: bool, asked: Arc<AtomicU64>, heard: String, said: String,
     ear: speaker::Ear, speaks: Option<speaker::Who>, learn: Option<Vec<f32>>,
 }
 
@@ -404,7 +404,7 @@ impl Talk {
         if let Some(e) = who { while e.found.try_recv().is_ok() {} } // of the last conversation
         let _ = up.send(live::Up::Sound(level.set(&before.iter().copied().collect::<Vec<_>>())));
         Talk { up, down, turn: v.turn.fetch_add(1, Ordering::SeqCst) + 1, play: VecDeque::new(), echo: live::Echo::new(), level,
-            begin: now, active: now, spoke: now, ready: false, asked: Arc::default(), heard: String::new(), said: String::new(),
+            begin: now, active: now, spoke: now, ready: false, greeted: false, asked: Arc::default(), heard: String::new(), said: String::new(),
             ear: Default::default(), speaks: None, learn: None }
     }
 
@@ -461,9 +461,10 @@ impl Talk {
             self.active = now;
             match m {
                 live::Down::Ready => { self.ready = true; eprintln!("go1-voice: {:.1} s live", self.begin.elapsed().as_secs_f32()); }
-                live::Down::Sound(b) => { if self.play.is_empty() { self.log(); v.light("00c060"); } self.play.extend(b); }
+                live::Down::Sound(b) => { self.greeted = true; if self.play.is_empty() { self.log(); v.light("00c060"); } self.play.extend(b); }
                 live::Down::Cut => { self.play.clear(); self.log(); v.light("0080ff"); }
                 live::Down::Heard(t) => {
+                    self.greeted |= !only_name(&t);
                     self.heard.push_str(&t);
                     if only_stop(&self.heard) { self.log(); return Some("stop".into()); }
                 }
@@ -502,6 +503,12 @@ impl Talk {
                 }
                 live::Down::Gone(why) => { self.log(); return Some(why); }
             }
+        }
+        // Only the name was said: answer to it, once. While somebody still speaks, wait.
+        if self.ready && !self.greeted && self.begin.elapsed() > Duration::from_millis(2200) && self.spoke.elapsed() > Duration::from_millis(1200) {
+            self.greeted = true;
+            eprintln!("go1-voice: {:.1} s only the name", self.begin.elapsed().as_secs_f32());
+            let _ = self.up.send(live::Up::Tell("[Your owner or somebody else called your name and waits. Answer in two to five words, as a greeting.]".into()));
         }
         if self.asked.load(Ordering::SeqCst) > 0 || !self.ready { self.active = now; }
         // Speech nearby keeps it open a little longer, but talk of other people must not keep it open for ever.
