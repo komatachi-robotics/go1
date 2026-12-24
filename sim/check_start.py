@@ -14,33 +14,9 @@ from stack import BIN, Stack
 START = 1 << 2
 
 
-class Alone(Stack):
-    """The simulated board from Stack; go1-start starts the other programs."""
-    def start(self, name, args, **kw):
-        if name in ("policy", "api"):
-            return None
-        if name == "core":
-            self.env["GO1_CORE_ARM_S"] = "31536000"
-            p = super().start("start", [BIN / "go1-start", self.mode], stdin=subprocess.DEVNULL)
-            p.stdin = p.stdout = Quiet()
-            return p
-        return super().start(name, args, **kw)
-
-
-class Quiet:
-    """Stack passes the permission on. Here go1-start does that."""
-    def fileno(self): return READY.fileno()
-    def readline(self, _): return b""
-    def write(self, _): pass
-    def flush(self): pass
-
-
-READY = open("/dev/null", "rb")
-
-
 def main(mode, port):
-    Alone.mode = mode
-    s = Alone(60, port=port)
+    s = Stack(60, port=port, only_board=True)
+    s.start("start", [BIN / "go1-start", mode], stdin=subprocess.DEVNULL)
     r = Remote(port)
 
     def phase():
