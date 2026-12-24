@@ -365,6 +365,7 @@ The remote works without Wi-Fi: its 40 bytes arrive inside every motor state pac
 | R2 held | No obstacle stop |
 | L2 + A | Stand up. When it stands: lie down |
 | L2 + X | Get up after a fall |
+| L2 + Start | After a stop: free the motors and start again (only under `go1-start`) |
 | L2 + Y | Walk back the way it came |
 | L1 + A | Jump 10 cm |
 | **L2 + B**, or Select + Start | **Stop the motors.** `go1-core` does this itself, before any other command |
@@ -375,6 +376,27 @@ The remote works without Wi-Fi: its 40 bytes arrive inside every motor state pac
 
 `sim/check_remote.py` tests all of this in simulation. **Not yet checked on the robot:** the byte layout, which comes from
 the Unitree SDK, and what the receiver sends when the remote is out of reach. Check both with `go1-watch` before the first drive.
+
+## Start at power-on
+
+`go1-start` runs `go1-core`, `go1-policy` and `go1d` on the robot's Pi, so that no other computer is needed.
+
+```bash
+make arm
+deploy/pi/start.sh watch    # no motor permission: state, map, lights
+deploy/pi/start.sh drive    # with motor permission, from the next power-on
+deploy/pi/start.sh state
+deploy/pi/start.sh off
+```
+
+- In `drive` the robot lies still until somebody presses L2 + A. Then the remote alone is enough.
+- One of the programs ends: the joints brake for 3 s, then all start again with free motors.
+- A stop before it stood up, for example because somebody carried it: ready again by itself when it lies folded.
+- Any other stop waits for a person: L2 + Start, or `POST /restart`. The braked legs then become free, and the robot sinks down.
+- Unitree's controller must not start at power-on. `start.sh` checks this and stops if it does.
+- `tools/robot.py` and `go1-start` cannot run together.
+
+`sim/check_start.py` tests this in simulation. **Not yet run on the robot.**
 
 ## Low-level joint protocol
 

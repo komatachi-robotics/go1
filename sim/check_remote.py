@@ -1,4 +1,4 @@
-"""Driving with the handheld remote only, in simulation: stand up, walk, turn, lose the radio, go back, jump, lie down.
+"""Driving with the handheld remote only, in simulation: stand up, walk, turn, lose the radio, go back, jump, get up, lie down.
 
   MENAGERIE=.../unitree_go1 python sim/check_remote.py
 """
@@ -13,7 +13,7 @@ import urllib.request
 
 from stack import Stack
 
-L1, L2, A, B, Y, UP = 1 << 1, 1 << 5, 1 << 8, 1 << 9, 1 << 11, 1 << 12
+L1, L2, A, B, X, Y, UP = 1 << 1, 1 << 5, 1 << 8, 1 << 9, 1 << 10, 1 << 11, 1 << 12
 
 
 class Remote:
@@ -42,7 +42,7 @@ class Remote:
 
 
 def main():
-    s = Stack(75, port=19020)
+    s = Stack(90, port=19020)
     r = Remote(int(s.env["SIM_PORT"]))
 
     def state():
@@ -97,6 +97,8 @@ def main():
         assert math.hypot(d[0], d[1]) < .4
         phase("standing"); time.sleep(.5)
         r.press(L1, A); phase("jumping", 2); phase("standing"); time.sleep(.5)
+        s.push(0, 0, 2, 9, 0, 0); phase("stopped", 3); time.sleep(1.5)
+        r.press(L2, X); phase("standing", 10); print("thrown over, got up"); time.sleep(.5)
         r.press(L2, A); phase("passive", 8); time.sleep(1)
         r.press(L2, A); phase("standing"); time.sleep(.3)
         r.press(L2, B); v = phase("stopped", 1)
