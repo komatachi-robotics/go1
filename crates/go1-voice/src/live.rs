@@ -78,6 +78,9 @@ fn events(m: &Value) -> Vec<Down> {
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
 fn connect(url: &str, key: &str) -> Result<Socket, String> {
+    // tungstenite brings no cipher library of its own and would end the program without this.
+    #[allow(deprecated)] // only a note about ciphers of the future
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut q = url.into_client_request().map_err(|e| e.to_string())?;
     q.headers_mut().insert("x-goog-api-key", key.parse().map_err(|_| "LIVE_KEY has wrong characters")?);
     let host = q.uri().host().ok_or("no host")?.to_string();
@@ -211,6 +214,16 @@ mod tests {
         assert!(matches!(&e[..], [Down::Cut, Down::Heard(h), Down::Sound(b), Down::Call { id, name, request }] if h == "hi" && b == &[1, 2, 3] && id == "7" && name == "ask_brain" && request == "battery?"));
         assert!(matches!(&events(&json!({ "setupComplete": {} }))[..], [Down::Ready]));
         assert!(events(&json!({ "other": 1 })).is_empty());
+    }
+
+    /// An encrypted connection must fail with a message, not end the program. The other side here speaks no TLS.
+    #[test]
+    fn encryption_is_ready() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("wss://localhost:{}/", l.local_addr().unwrap().port());
+        let t = std::thread::spawn(move || { use std::io::{Read, Write}; let (mut s, _) = l.accept().unwrap(); let mut b = [0; 5]; s.read_exact(&mut b).unwrap(); let _ = s.write_all(b"no TLS here, sorry"); b[0] });
+        assert!(connect(&url, "key").is_err());
+        assert_eq!(t.join().unwrap(), 22, "the first byte of a TLS greeting");
     }
 
     /// The own voice comes back 180 ms later and in another colour. After a few seconds it must be nearly gone, a second voice must not.

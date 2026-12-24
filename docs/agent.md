@@ -79,7 +79,9 @@ heard, in artificial noise with the measured spectrum:
 Speech to text in the same noise: 7 to 10 % wrong words. Full chain with real APIs: first spoken word about 4 s after the end of
 the sentence. Live conversation with the real service: first sound 0.6 s after the end of the sentence. Echo canceller on the real robot at full
 volume: own voice from -16 dB to -50 dB, the level of the motor noise; none of 13 s was taken for speech; 7 % of one core.
-Two people speaking at once has not been measured.
+A full
+conversation on the robot with a computer voice: connected 0.4 s after the wake word, the agent looked through the camera in 8 s while
+the voice talked on. Two people speaking at once has not been measured.
 
 Owner's voice: 45 computer voices in artificial noise of the robot, learned from 5 sentences, noise 5 dB below the voice. With 3 s of
 speech 98 % of the owner's sentences are found when 1 % of the strangers pass, with 1.5 s 90 %. Real people and a street are not
