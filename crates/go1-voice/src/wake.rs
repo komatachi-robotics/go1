@@ -59,17 +59,25 @@ pub struct Wake {
     vad_sound: Vec<f32>, vad_state: Vec<f32>, speech: f32,
 }
 
-type Fail = Box<dyn std::error::Error + Send + Sync>;
+pub type Fail = Box<dyn std::error::Error + Send + Sync>;
+
+/// The directory with the ONNX library and models, see docs/agent.md.
+pub struct Models { env: ort::environment::Environment, dir: std::path::PathBuf }
+
+impl Models {
+    pub fn open(dir: &Path) -> Result<Models, Fail> {
+        let lib = dir.join(if cfg!(target_os = "macos") { "libonnxruntime.dylib" } else { "libonnxruntime.so" });
+        Ok(Models { env: ort::init_from(&lib)?.build()?, dir: dir.into() })
+    }
+    pub fn load(&self, name: &str) -> Result<Session, Fail> {
+        let mut b = Session::builder(&self.env).map_err(|e| e.to_string())?.with_intra_threads(1).map_err(|e| e.to_string())?.with_optimization_level(GraphOptimizationLevel::Level3).map_err(|e| e.to_string())?;
+        b.commit_from_file(self.dir.join(name)).map_err(|e| format!("{name}: {e}").into())
+    }
+}
 
 impl Wake {
-    /// `dir`: the ONNX library and models, see docs/agent.md.
-    pub fn open(dir: &Path) -> Result<Wake, Fail> {
-        let lib = dir.join(if cfg!(target_os = "macos") { "libonnxruntime.dylib" } else { "libonnxruntime.so" });
-        let env = ort::init_from(&lib)?.build()?;
-        let load = |n: &str| -> Result<Session, Fail> {
-            let mut b = Session::builder(&env).map_err(|e| e.to_string())?.with_intra_threads(1).map_err(|e| e.to_string())?.with_optimization_level(GraphOptimizationLevel::Level3).map_err(|e| e.to_string())?;
-            b.commit_from_file(dir.join(n)).map_err(|e| format!("{n}: {e}").into())
-        };
+    pub fn open(models: &Models) -> Result<Wake, Fail> {
+        let load = |n: &str| models.load(n);
         let head = Head::read(include_bytes!("../../../models/wake.bin")).ok_or("models/wake.bin is damaged")?;
         let (mel, emb, vad) = (load("melspectrogram.onnx")?, load("embedding_model.onnx")?, load("silero_vad.onnx")?);
         Ok(Wake { mel, emb, vad, head, sound: vec![0.; LEAD], mels: vec![1.; FRAMES * MEL], embs: vec![], vad_sound: vec![0.; VAD_LEAD], vad_state: vec![0.; 256], speech: 0. })

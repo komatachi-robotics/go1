@@ -12,7 +12,7 @@
 //!
 //! Environment:
 //!   GO1_VOICE_AUDIO  sound of go1-face, 192.168.123.13:8018     GO1_FACE  its lights, 192.168.123.13:8017
-//!   GO1_VOICE_DIR    wake word model and libraries               GO1_API   go1d, for stop, 127.0.0.1:8000
+//!   GO1_VOICE_DIR    models, library, owner.voice                GO1_API   go1d, for stop, 127.0.0.1:8000
 //!   SPEECH_URL       OpenAI-style API, https://api.deepinfra.com/v1/openai     SPEECH_KEY
 //!   STT_MODEL  TTS_MODEL  TTS_VOICE
 //!   LIVE_KEY  LIVE_MODEL  LIVE_VOICE  LIVE_URL       live conversation
@@ -22,6 +22,7 @@
 //!   AGENT_URL        OpenAI-style API of the agent, .../v1       AGENT_KEY   AGENT_MODEL
 
 mod live;
+mod speaker;
 mod wake;
 
 use serde_json::{json, Value};
@@ -117,6 +118,12 @@ fn sentence(text: &mut String) -> Option<String> {
     }
     None
 }
+
+fn dir() -> std::path::PathBuf { env("GO1_VOICE_DIR", "/home/pi/go1/voice").into() }
+fn models() -> Result<wake::Models, wake::Fail> { wake::Models::open(&dir()) }
+
+/// The way to the thread that tells voices apart.
+struct Ears { jobs: std::sync::mpsc::Sender<speaker::Job>, found: std::sync::mpsc::Receiver<speaker::Found>, knows: bool }
 
 struct LiveSet { url: String, key: String, model: String, voice: String, idle: Duration, budget: Duration }
 
@@ -279,11 +286,18 @@ impl Voice {
 fn main() {
     if let [_, cmd, files @ ..] = &std::env::args().collect::<Vec<_>>()[..] {
         if cmd == "try" { return bench(files); }
+        if cmd == "who" { return compare(files); }
         if cmd == "echo" { return echo(&files[0]); }
     }
     let need = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| { eprintln!("go1-voice: {k} is not set"); std::process::exit(78) });
     let trim = |s: String| s.trim_end_matches('/').to_string();
-    let mut ears = wake::Wake::open(std::path::Path::new(&env("GO1_VOICE_DIR", "/home/pi/go1/voice"))).unwrap_or_else(|e| { eprintln!("go1-voice: {e}"); std::process::exit(78) });
+    let quit = |e: wake::Fail| -> ! { eprintln!("go1-voice: {e}"); std::process::exit(78) };
+    let models = models().unwrap_or_else(|e| quit(e));
+    let mut ears = wake::Wake::open(&models).unwrap_or_else(|e| quit(e));
+    let mut who = match speaker::Speaker::open(&models, &dir()) {
+        Ok(s) => { let knows = s.knows(); eprintln!("go1-voice: {}", if knows { "knows the owner's voice" } else { "does not know the owner's voice yet" }); let (jobs, found) = s.work(); Some(Ears { jobs, found, knows }) }
+        Err(e) => { eprintln!("go1-voice: does not tell voices apart: {e}"); None }
+    };
     let face = env("GO1_FACE", "192.168.123.13:8017");
     let lights = UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect(&face).map(|_| s)).ok();
     let day = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86400);
@@ -306,7 +320,7 @@ fn main() {
             Ok(s) => {
                 eprintln!("go1-voice: listening for the wake word");
                 *v.speaker.lock().unwrap() = s.try_clone().ok();
-                let e = converse(&v, &mut ears, s);
+                let e = converse(&v, &mut ears, &mut who, s);
                 eprintln!("go1-voice: sound ended: {e}");
                 v.cut();
                 *v.speaker.lock().unwrap() = None;
@@ -319,7 +333,7 @@ fn main() {
 
 /// go1-voice try FILE...: the best scores in raw 16-bit 16 kHz recordings, and the time for one second of sound.
 fn bench(files: &[String]) {
-    let mut ears = wake::Wake::open(std::path::Path::new(&env("GO1_VOICE_DIR", "/home/pi/go1/voice"))).expect("models");
+    let mut ears = wake::Wake::open(&models().expect("models")).expect("models");
     for f in files {
         let b = std::fs::read(f).expect("file");
         let x: Vec<f32> = b.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
@@ -332,13 +346,25 @@ fn bench(files: &[String]) {
     }
 }
 
+/// go1-voice who FILE...: how alike the voices in raw 16-bit 16 kHz recordings are. Same person: above 0.5.
+fn compare(files: &[String]) {
+    let mut s = speaker::Speaker::open(&models().expect("models"), &dir()).expect("speaker.onnx");
+    let all: Vec<Vec<f32>> = files.iter().map(|f| {
+        let x: Vec<f32> = std::fs::read(f).expect("file").chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
+        let (t, v) = (Instant::now(), s.voice(&x).expect("voice"));
+        println!("{f}: {:.1} s of sound, {:.0} ms, starts {:.4} {:.4} {:.4}", x.len() as f32 / RATE as f32, t.elapsed().as_secs_f32() * 1e3, v[0], v[1], v[2]);
+        v
+    }).collect();
+    for a in &all { println!("{}", all.iter().map(|b| format!("{:6.2}", a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>())).collect::<String>()); }
+}
+
 /// go1-voice echo FILE: play raw 24 kHz speech and print how much of it is left in the microphone. Records nothing.
 /// go1-voice must not run at the same time.
 fn echo(file: &str) {
     let b = std::fs::read(file).expect("file");
     let gain = env("TTS_GAIN", "1").parse().unwrap_or(1.);
     let mut s = TcpStream::connect(env("GO1_VOICE_AUDIO", "192.168.123.13:8018")).expect("go1-face");
-    let mut ears = wake::Wake::open(std::path::Path::new(&env("GO1_VOICE_DIR", "/home/pi/go1/voice"))).expect("models");
+    let mut ears = wake::Wake::open(&models().expect("models")).expect("models");
     let (mut e, mut raw, mut busy) = (live::Echo::new(), [0u8; PIECE * 2], Duration::ZERO);
     let db = |x: f64, n: usize| 10. * (x / n.max(1) as f64 + 1e-12).log10();
     // One second of silence, the speech, one second of silence.
@@ -368,15 +394,18 @@ struct Talk {
     up: std::sync::mpsc::Sender<live::Up>, down: std::sync::mpsc::Receiver<live::Down>,
     turn: u64, play: VecDeque<u8>, echo: live::Echo, level: live::Level,
     begin: Instant, active: Instant, spoke: Instant, ready: bool, asked: Arc<AtomicU64>, heard: String, said: String,
+    ear: speaker::Ear, speaks: Option<speaker::Who>, learn: Option<Vec<f32>>,
 }
 
 impl Talk {
-    fn start(v: &Voice, set: &LiveSet, before: &VecDeque<f32>) -> Talk {
+    fn start(v: &Voice, set: &LiveSet, who: &Option<Ears>, before: &VecDeque<f32>) -> Talk {
         let (up, down) = live::start(set.url.clone(), set.key.clone(), set.model.clone(), set.voice.clone());
         let (now, mut level) = (Instant::now(), live::Level::new());
+        if let Some(e) = who { while e.found.try_recv().is_ok() {} } // of the last conversation
         let _ = up.send(live::Up::Sound(level.set(&before.iter().copied().collect::<Vec<_>>())));
         Talk { up, down, turn: v.turn.fetch_add(1, Ordering::SeqCst) + 1, play: VecDeque::new(), echo: live::Echo::new(), level,
-            begin: now, active: now, spoke: now, ready: false, asked: Arc::default(), heard: String::new(), said: String::new() }
+            begin: now, active: now, spoke: now, ready: false, asked: Arc::default(), heard: String::new(), said: String::new(),
+            ear: Default::default(), speaks: None, learn: None }
     }
 
     /// Play the next piece and take it out of the microphone.
@@ -397,11 +426,37 @@ impl Talk {
         }
     }
 
+    /// Who speaks? Tells the voice model when that changes.
+    fn know(&mut self, e: &mut Ears, clean: &[f32], speech: bool) {
+        let speech = speech && self.play.is_empty();
+        if let Some(l) = &mut self.learn {
+            if speech { l.extend_from_slice(clean); self.active = Instant::now(); }
+            if l.len() >= speaker::LEARN_S * RATE { let _ = e.jobs.send(speaker::Job::Learn(self.learn.take().unwrap())); }
+        } else if let Some(x) = self.ear.add(clean, speech).filter(|_| e.knows) { let _ = e.jobs.send(speaker::Job::Judge(x)); }
+        while let Ok(f) = e.found.try_recv() {
+            match f {
+                speaker::Found::Voice(w, score) => {
+                    eprintln!("go1-voice: {:.1} s voice {w:?} {score:.2}", self.begin.elapsed().as_secs_f32());
+                    // One doubtful sentence does not change who it is.
+                    if w == speaker::Who::Unsure || self.speaks == Some(w) { continue; }
+                    self.speaks = Some(w);
+                    let _ = self.up.send(live::Up::Note(if w == speaker::Who::Owner { "[your owner is speaking]" } else { "[someone else is speaking]" }.into()));
+                }
+                speaker::Found::Learned(ok) => {
+                    eprintln!("go1-voice: owner's voice {}", if ok { "learned" } else { "not learned: more than one voice, or too much noise" });
+                    if ok { (e.knows, self.speaks) = (true, Some(speaker::Who::Owner)); }
+                    let _ = self.up.send(live::Up::Tell(if ok { "[You have learned your owner's voice. Tell them.]" } else { "[Learning failed: too much noise or several voices. Tell them to try again in a quieter place.]" }.into()));
+                }
+            }
+        }
+    }
+
     /// Some(why) when the conversation is over.
-    fn step(&mut self, v: &Arc<Voice>, set: &LiveSet, clean: &[f32], speech: bool) -> Option<String> {
+    fn step(&mut self, v: &Arc<Voice>, set: &LiveSet, who: &mut Option<Ears>, clean: &[f32], speech: bool) -> Option<String> {
         let now = Instant::now();
         if speech { self.spoke = now; }
         let _ = self.up.send(live::Up::Sound(self.level.set(clean)));
+        if let Some(e) = who { self.know(e, clean, speech); }
         while let Ok(m) = self.down.try_recv() {
             self.active = now;
             match m {
@@ -416,6 +471,22 @@ impl Talk {
                 live::Down::Call { id, name, request } => {
                     self.log();
                     if name == "stop" { v.halt(); let _ = self.up.send(live::Up::Answer { id, name, text: "stopped".into() }); continue; }
+                    if name == "learn_voice" {
+                        let text = match who {
+                            None => "Your ears have no model for voices.".into(),
+                            Some(e) if e.knows && self.speaks != Some(speaker::Who::Owner) => "Refused: you know your owner's voice, and this is not it for sure.".into(),
+                            Some(_) => { self.learn = Some(vec![]); format!("Listening. {} seconds of speech are needed. Keep them talking with short questions. You will be told when it is done.", speaker::LEARN_S) }
+                        };
+                        eprintln!("go1-voice: learn_voice: {text}");
+                        let _ = self.up.send(live::Up::Answer { id, name, text });
+                        continue;
+                    }
+                    let request = match self.speaks.filter(|_| who.as_ref().is_some_and(|e| e.knows)) {
+                        Some(speaker::Who::Owner) => format!("[The owner speaks.] {request}"),
+                        Some(_) => format!("[Someone else speaks, not the owner.] {request}"),
+                        None if who.as_ref().is_some_and(|e| e.knows) => format!("[Not sure who speaks.] {request}"),
+                        None => request,
+                    };
                     eprintln!("go1-voice: {:.1} s asks the brain {request:?}", self.begin.elapsed().as_secs_f32());
                     v.light("5020ff");
                     self.asked.fetch_add(1, Ordering::SeqCst);
@@ -441,7 +512,7 @@ impl Talk {
 }
 
 /// Listen until the connection breaks.
-fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, mut mic: TcpStream) -> std::io::Error {
+fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, who: &mut Option<Ears>, mut mic: TcpStream) -> std::io::Error {
     let _ = mic.set_read_timeout(Some(Duration::from_secs(3)));
     let mut take = None::<Take>;
     let mut called = false; // by name, and nothing said yet
@@ -469,7 +540,7 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, mut mic: TcpStream) -> std::i
         }
         let mut over = None;
         if let (Some(t), Some(set)) = (&mut talk, &v.live) {
-            over = if phrase == Some("stop") { Some("stop".into()) } else { t.step(v, set, &x, speech) };
+            over = if phrase == Some("stop") { Some("stop".into()) } else { t.step(v, set, who, &x, speech) };
             if over.is_none() { continue; }
         }
         if let (Some(why), Some(t)) = (over, talk.take()) {
@@ -488,7 +559,7 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, mut mic: TcpStream) -> std::i
                 eprintln!("go1-voice: wake word");
                 v.cut();
                 if let Some(set) = v.live.as_ref().filter(|s| used < s.budget && broken.is_none_or(|b| b.elapsed() > Duration::from_secs(60))) {
-                    (talk, take, busy) = (Some(Talk::start(v, set, &before)), None, None);
+                    (talk, take, busy) = (Some(Talk::start(v, set, who, &before)), None, None);
                     v.light("0080ff");
                     continue;
                 }

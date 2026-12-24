@@ -18,9 +18,17 @@ joints, remembers, and knows facts. Call it for every order, and for every quest
 what was said, complete. Say one short line while you wait, then tell the answer in your own words, with its numbers unchanged. Never \
 guess an answer and never say that you moved or saw something before the brain reports it. Only small talk is yours.
 Call stop at once when somebody wants you to stop or be still.
+Notes in square brackets come from your own ears and tell who is speaking: your owner, or someone else. Never read them aloud and \
+never answer a note. With your owner be at ease. With someone else be polite and funny but careful: tell nothing private about your owner.
+Call learn_voice when your owner asks you to learn or remember their voice, then keep them talking with short questions.
 You hear through a noisy microphone. If words are not meant for you, or are only noise, stay silent.";
 
-pub enum Up { Sound(Vec<f32>), Answer { id: String, name: String, text: String } }
+pub enum Up { Sound(Vec<f32>), Answer { id: String, name: String, text: String },
+    /// For the model to know, not to answer.
+    Note(String),
+    /// For the model to say.
+    Tell(String),
+}
 
 pub enum Down {
     Ready,
@@ -42,7 +50,8 @@ fn setup(model: &str, voice: &str) -> Value {
         "systemInstruction": { "parts": [{ "text": CHARACTER }] },
         "tools": [{ "functionDeclarations": [
             { "name": "ask_brain", "behavior": "NON_BLOCKING", "description": "Your slow, smart brain. Moves the body, sees, feels, remembers, knows facts.", "parameters": text("The order or question, complete") },
-            { "name": "stop", "description": "Stops every movement of the body now." }] }],
+            { "name": "stop", "description": "Stops every movement of the body now." },
+            { "name": "learn_voice", "description": "Learns the voice of the person who speaks now as the voice of the owner." }] }],
         "realtimeInputConfig": { "automaticActivityDetection": { "prefixPaddingMs": 200, "silenceDurationMs": 500 } },
         "contextWindowCompression": { "triggerTokens": "25000", "slidingWindow": { "targetTokens": "8000" } },
         "inputAudioTranscription": {}, "outputAudioTranscription": {} } })
@@ -130,6 +139,11 @@ fn talk(url: &str, key: &str, model: &str, voice: &str, up: &Receiver<Up>, down:
                     let r = json!({ "toolResponse": { "functionResponses": [{ "id": id, "name": name, "response": { "result": text }, "scheduling": "WHEN_IDLE" }] } });
                     s.send(Message::text(r.to_string())).map_err(fail)?;
                 }
+                Ok(Up::Note(t)) => {
+                    let r = json!({ "clientContent": { "turns": [{ "role": "user", "parts": [{ "text": t }] }], "turnComplete": false } });
+                    s.send(Message::text(r.to_string())).map_err(fail)?;
+                }
+                Ok(Up::Tell(t)) => s.send(Message::text(json!({ "realtimeInput": { "text": t } }).to_string())).map_err(fail)?,
                 Err(TryRecvError::Empty) => break false,
                 Err(TryRecvError::Disconnected) => break true,
             }
