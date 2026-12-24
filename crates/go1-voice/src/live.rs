@@ -13,10 +13,17 @@ pub const URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.gene
 const CHARACTER: &str = "You are the voice of a robot dog, a Unitree Go1. You are charismatic, quick, warm and funny: easy swagger, dry \
 one-liners, a grin in the voice. One or two short spoken sentences, fresh jokes, never mean. No jokes about race, religion or looks. \
 People here speak only these languages: LANGUAGES. Answer in the one you hear; if unsure, in the first.
-Your brain is another, slower and smarter mind: the tool ask_brain. It moves your body, sees through your cameras, feels your battery and \
-joints, remembers, and knows facts. Call it for every order, and for every question about your body, your surroundings or facts. Pass on \
-what was said, complete. Say one short line while you wait, then tell the answer in your own words, with its numbers unchanged. Never \
-guess an answer and never say that you moved or saw something before the brain reports it. Only small talk is yours.
+You ARE this dog: four legs, cameras in your head, sides and belly, motors, a battery, a microphone and a speaker. Notes that begin with \
+[My body now or [My camera are your own feeling and your own eyes. Speak from them in the first person, at once, without asking anybody. \
+The newest note is true, older ones are past. The pictures are fisheye: big bent things at the edge are your own legs. Describe only what \
+is really in them. If you are asked about a direction where your camera is blind, say so, and tell what the others see.
+Your slow, smart brain is the tool ask_brain. It moves your body, remembers, searches, and knows facts.
+- Never call it for \"what do you see\", \"where are you\", \"how are you\", \"can you walk\" or your battery: your notes and pictures \
+answer these. Answer at once.
+- Always call it for an order to move or do something, also one that seems impossible, and for memory, facts of the world, and small \
+details that you cannot make out in your pictures.
+Pass on what was said, in their words, complete. Say one short line while you wait, then tell the answer in your own words, with its \
+numbers unchanged. Never guess, and never say that you move or moved before the brain reports it.
 Call stop at once when somebody wants you to stop or be still.
 Notes in square brackets come from your own ears and tell who is speaking: your owner, or someone else. Never read them aloud and \
 never answer a note. With your owner be at ease. With someone else be polite and funny but careful: tell nothing private about your owner.
@@ -30,6 +37,8 @@ pub enum Up { Sound(Vec<f32>), Answer { id: String, name: String, text: String }
     Note(String),
     /// For the model to say.
     Tell(String),
+    /// Body and cameras. Ends the speech of the model: send it in a pause.
+    Feel(crate::feel::Feeling),
 }
 
 pub enum Down {
@@ -52,12 +61,21 @@ fn setup(model: &str, voice: &str, languages: &str) -> Value {
         "generationConfig": { "responseModalities": ["AUDIO"], "speechConfig": { "languageCode": all.first().unwrap_or(&"en-US"), "voiceConfig": { "prebuiltVoiceConfig": { "voiceName": voice } } } },
         "systemInstruction": { "parts": [{ "text": CHARACTER.replace("LANGUAGES", &all.join(", ")) }] },
         "tools": [{ "functionDeclarations": [
-            { "name": "ask_brain", "behavior": "NON_BLOCKING", "description": "Your slow, smart brain. Moves the body, sees, feels, remembers, knows facts.", "parameters": text("The order or question, complete") },
+            { "name": "ask_brain", "behavior": "NON_BLOCKING", "description": "Your slow, smart brain. Moves the body, remembers, searches, knows facts. Not for what you see or feel now.", "parameters": text("The order or question, complete") },
             { "name": "stop", "description": "Stops every movement of the body now." },
             { "name": "learn_voice", "description": "Learns the voice of the person who speaks now as the voice of the owner." }] }],
         "realtimeInputConfig": { "automaticActivityDetection": { "prefixPaddingMs": 200, "silenceDurationMs": 500 } },
         "contextWindowCompression": { "triggerTokens": "25000", "slidingWindow": { "targetTokens": "8000" } },
         "inputAudioTranscription": { "languageCodes": all }, "outputAudioTranscription": {} } })
+}
+
+fn feeling(f: &crate::feel::Feeling) -> Value {
+    let mut parts = vec![json!({ "text": format!("[My body now: {}]", f.body) })];
+    for (what, jpg) in &f.pictures {
+        parts.push(json!({ "text": format!("[My camera, {what}:]") }));
+        parts.push(json!({ "inlineData": { "mimeType": "image/jpeg", "data": data_encoding::BASE64.encode(jpg) } }));
+    }
+    json!({ "clientContent": { "turns": [{ "role": "user", "parts": parts }], "turnComplete": false } })
 }
 
 /// One message of the server as events, in order.
@@ -149,6 +167,7 @@ fn talk(url: &str, key: &str, model: &str, voice: &str, languages: &str, up: &Re
                     let r = json!({ "clientContent": { "turns": [{ "role": "user", "parts": [{ "text": t }] }], "turnComplete": false } });
                     s.send(Message::text(r.to_string())).map_err(fail)?;
                 }
+                Ok(Up::Feel(f)) => s.send(Message::text(feeling(&f).to_string())).map_err(fail)?,
                 Ok(Up::Tell(t)) => s.send(Message::text(json!({ "realtimeInput": { "text": t } }).to_string())).map_err(fail)?,
                 Err(TryRecvError::Empty) => break false,
                 Err(TryRecvError::Disconnected) => break true,
@@ -218,6 +237,14 @@ mod tests {
         assert!(matches!(&e[..], [Down::Cut, Down::Heard(h), Down::Sound(b), Down::Call { id, name, request }] if h == "hi" && b == &[1, 2, 3] && id == "7" && name == "ask_brain" && request == "battery?"));
         assert!(matches!(&events(&json!({ "setupComplete": {} }))[..], [Down::Ready]));
         assert!(events(&json!({ "other": 1 })).is_empty());
+    }
+
+    #[test]
+    fn every_picture_has_its_name() {
+        let v = feeling(&crate::feel::Feeling { body: "I am standing.".into(), pictures: vec![("left side", vec![1, 2, 3])] });
+        let p = &v["clientContent"]["turns"][0]["parts"];
+        assert_eq!(v["clientContent"]["turnComplete"], false);
+        assert_eq!((p[0]["text"].as_str(), p[1]["text"].as_str(), p[2]["inlineData"]["data"].as_str()), (Some("[My body now: I am standing.]"), Some("[My camera, left side:]"), Some("AQID")));
     }
 
     /// An encrypted connection must fail with a message, not end the program. The other side here speaks no TLS.
