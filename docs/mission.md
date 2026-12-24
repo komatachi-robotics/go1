@@ -70,7 +70,7 @@ has no such error, since it follows its own way.
 ## Station with a marker
 
 ```sh
-go1ctl goto 12 0 marker=7      # to about x = 12 m, then to the place 1 m before marker 7, with the nose to it
+go1ctl goto 12 0 marker=7 search=on   # to about x = 12 m, then to the place 1 m before marker 7, with the nose to it
 python -c "import cv2; cv2.imwrite('7.png', cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), 7, 1800))"
 ```
 
@@ -83,12 +83,25 @@ python -c "import cv2; cv2.imwrite('7.png', cv2.aruco.generateImageMarker(cv2.ar
   least 4 of the last 9 must agree within 0.3 m and 20 degrees. The middle one of them moves the end of the route.
 - In the last 0.5 m the robot turns its nose to the marker and may walk sideways. Its obstacle stop stays on. If it is not
   there after 15 s, the mission ends as `stuck`.
+- The camera calibration covers 46 degrees to each side. A robot that comes from the side can miss the marker. With
+  `search=on` it then turns once on the spot at the ordered place and looks for it.
 - If the marker is not seen, the mission ends at the ordered place, as without a marker. `GET /state` shows
   `mission.marker.place`: null until the marker is sure.
 - Settings of `go1d`: `GO1_MARKER_LENS`, the calibration file of the face camera, and `GO1_PICTURE_DELAY`, the age of a
   picture when `go1-cam` has answered, in ms.
 
-RESULTS
+With full physics, a made-up fisheye lens, noise, and pictures that arrive 0.2 s late (`sim/delivery.py`, 2 kg):
+
+| Layout | Miss without marker | Miss with marker | Heading error |
+|---|---:|---:|---:|
+| 1 | 0.51 m | 0.07 m | 1.3 degrees |
+| 2 | 0.45 m | 0.06 m | 1.1 to 2.8 degrees |
+| 5 | 0.48 m | 0.06 m | 2.6 degrees |
+| 12 | 0.44 m | 0.06 m | 0.8 degrees |
+| 1, station 0.4 m and 15 degrees off the ordered place | | 0.05 m | 0.3 degrees |
+
+The robot always stops 5 to 7 cm short, 2 to 5 cm of it when it sets its feet. One look at 1.8 m gives the heading within about
+5 degrees, so the last metre decides.
 
 To test a picture of the real camera: `cargo run --release -p go1-marker --example find -- camera1.map face.jpg`.
 

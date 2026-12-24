@@ -204,10 +204,8 @@ fn mission_step(s: &mut Shared) -> [f32; 3] {
                 dock::Step::Missed => "stuck",
                 dock::Step::Far => match route.step(here, p.rpy[2], s.sight.via, 0.02) {
                     Step::Go(v, w) => return [v, 0., w],
-                    Step::Arrived => match s.dock.as_mut().and_then(|d| d.look(p.rpy[2], 0.02)) {
-                        Some(w) => return [0., 0., w],
-                        None => "arrived",
-                    },
+                    Step::Arrived if s.dock.as_mut().is_some_and(|d| d.look_around(p.rpy[2])) => return [0.; 3],
+                    Step::Arrived => "arrived",
                     Step::Stuck => "stuck",
                 },
             }

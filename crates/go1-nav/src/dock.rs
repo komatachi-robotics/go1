@@ -33,10 +33,11 @@ pub enum Step {
 }
 
 /// `id`: number of the marker. `told`: the ordered place. `search`: look around there if the marker was not seen.
-pub struct Dock { pub id: u8, search: bool, looked: (Option<f32>, f32, f32), told: Point, seen: VecDeque<[f32; 3]>, place: Option<[f32; 3]>, time: f32, still: f32 }
+/// `look`: heading of the last step, angle turned and time of the search, once it began.
+pub struct Dock { pub id: u8, search: bool, look: Option<(f32, f32, f32)>, told: Point, seen: VecDeque<[f32; 3]>, place: Option<[f32; 3]>, time: f32, still: f32 }
 
 impl Dock {
-    pub fn new(id: u8, told: Point, search: bool) -> Dock { Dock { id, search, looked: (None, 0., 0.), told, seen: VecDeque::new(), place: None, time: 0., still: 0. } }
+    pub fn new(id: u8, told: Point, search: bool) -> Dock { Dock { id, search, look: None, told, seen: VecDeque::new(), place: None, time: 0., still: 0. } }
 
     /// One sighting: where the robot should stand, x and y, m, and its heading there. False: too far from the ordered place.
     pub fn add(&mut self, p: [f32; 3]) -> bool {
@@ -56,17 +57,20 @@ impl Dock {
     /// Where the robot should stand, and its heading. None: the marker was not seen well enough yet.
     pub fn place(&self) -> Option<[f32; 3]> { self.place }
 
-    /// At the ordered place without the marker: the turn to look around, rad/s. None: no search, or it is over.
-    pub fn look(&mut self, yaw: f32, dt: f32) -> Option<f32> {
-        if !self.search || self.place.is_some() { return None; }
-        let (last, angle, time) = self.looked;
-        self.looked = (Some(yaw), angle + last.map_or(0., |l| wrap(yaw - l)), time + dt);
-        (self.looked.1 < std::f32::consts::TAU && time < LOOK_S).then_some(LOOK)
+    /// The robot is at the ordered place. True: the marker was not seen, and `step` looks for it now.
+    pub fn look_around(&mut self, yaw: f32) -> bool {
+        let go = self.search && self.place.is_none() && self.look.is_none();
+        if go { self.look = Some((yaw, 0., 0.)); }
+        go
     }
 
     /// `free`: how far the robot can go in a direction of its body, m.
     pub fn step(&mut self, p: Point, yaw: f32, free: impl Fn([f32; 2]) -> f32, dt: f32) -> Step {
-        let Some(to) = self.place else { return Step::Far };
+        let Some(to) = self.place else {
+            let Some((last, angle, time)) = &mut self.look else { return Step::Far };
+            (*last, *angle, *time) = (yaw, *angle + wrap(yaw - *last), *time + dt);
+            return if *angle < std::f32::consts::TAU && *time < LOOK_S { Step::Go([0., 0., LOOK]) } else { Step::Arrived };
+        };
         let (dx, dy, turn) = (to[0] - p[0], to[1] - p[1], wrap(to[2] - yaw));
         let away = dx.hypot(dy);
         if away > if self.time > 0. { 1.5 * NEAR } else { NEAR } { (self.time, self.still) = (0., 0.); return Step::Far; }
@@ -131,12 +135,17 @@ mod tests {
     #[test]
     fn looks_around_once() {
         let mut d = Dock::new(7, [12., 0.], true);
-        let (mut yaw, mut n) = (3f32, 0);
-        while let Some(w) = d.look(wrap(yaw), 0.02) { yaw += w * 0.02; n += 1; }
-        assert!((yaw - 3. - std::f32::consts::TAU).abs() < 0.02 && n < 1000, "{yaw}");
+        let step = |d: &mut Dock, yaw: f32| d.step([12.2, 0.], wrap(yaw), |_| f32::INFINITY, 0.02); // it drifts while it turns
+        assert_eq!(step(&mut d, 3.), Step::Far);
+        assert!(d.look_around(3.));
+        let mut yaw = 3f32;
+        while let Step::Go(v) = step(&mut d, yaw) { yaw += v[2] * 0.02; }
+        assert_eq!(step(&mut d, yaw), Step::Arrived);
+        assert!((yaw - 3. - std::f32::consts::TAU).abs() < 0.02 && !d.look_around(yaw), "{yaw}");
         let mut d = Dock::new(7, [12., 0.], true);
-        assert!((0..2000).any(|_| d.look(0., 0.02).is_none()), "a robot that cannot turn");
-        assert_eq!(Dock::new(7, [12., 0.], false).look(0., 0.02), None);
+        d.look_around(0.);
+        assert!((0..2000).any(|_| step(&mut d, 0.) == Step::Arrived), "a robot that cannot turn");
+        assert!(!Dock::new(7, [12., 0.], false).look_around(0.));
     }
 
     #[test]
