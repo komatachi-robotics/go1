@@ -25,6 +25,8 @@ const MAX_VX: f32 = 0.5;
 const MAX_VY: f32 = 0.25;
 const MAX_YAW: f32 = 0.8;
 const CAP_VX: f32 = 2.0;
+/// Highest speed by hand while the cameras are silent, m/s.
+const CREEP: f32 = 0.2;
 const CAP_VY: f32 = 0.6;
 const CAP_YAW: f32 = 2.5;
 const MAX_DURATION: f32 = 4.0;
@@ -45,7 +47,8 @@ const JUMP_LENGTH: (f32, f32) = (0.0, 0.60);
 enum Goal {
     Passive,                    // legacy sport backend transmits IDLE, not receive-only
     Stand,                      // stand up and hold
-    Move { cmd: HighCmd, until: Instant },
+    /// `careful`: with the obstacle stop.
+    Move { cmd: HighCmd, until: Instant, careful: bool },
     Jump { height: f32, length: f32, until: Instant }, // policy backend: asked for until `until`, then stand
     Mission,                    // policy backend: follow Shared::route
     GetUp { until: Instant }, // policy backend, after a fall: asked for until `until`, then stand
@@ -70,10 +73,39 @@ struct Sight {
     at: Option<Instant>,
     via: Option<Point>,
     blocked: Option<Instant>,
+    /// Steps, edges and holes around the robot, for driving by hand.
+    walls: Vec<Point>,
+    /// Ground seen ahead, m of travel, and where and at which heading that was.
+    seen: (f32, Point, f32),
+    /// Way left to the next of them in the direction of travel, m, and the part of the ordered speed that is safe.
+    free: Option<f32>,
+    brake: f32,
     /// Position and attitude of the last second: a picture is older than the state.
     past: VecDeque<(Instant, [f32; 3], [f32; 3])>,
     /// The height map for GET /map: x and y of the corner, m, then one byte per cell (HeightMap::encode_u8).
     map: Vec<u8>,
+}
+
+/// The obstacle stop for driving by hand: slower near an obstacle, stop before it. Also when the driver still pushes.
+/// Turning is always free. Without fresh pictures the robot only creeps.
+fn brake(s: &mut Shared) {
+    s.sight.free = None;
+    let (Goal::Move { cmd, careful: true, .. }, Some(p), Some(at)) = (s.goal, s.policy, s.sight.at) else { return };
+    let speed = cmd.vx.hypot(cmd.vy);
+    if speed < 1e-3 { return; }
+    let limit = if at.elapsed() > Duration::from_millis(600) { CREEP } else {
+        let mut free = go1_nav::plan::free(&s.sight.walls, [p.position[0], p.position[1]], p.rpy[2], [cmd.vx, cmd.vy]);
+        // Forward: only as fast as it can stop on ground it has seen. The other cameras do not see far enough for this.
+        if cmd.vx > cmd.vy.abs() {
+            let (seen, from, yaw) = s.sight.seen;
+            let gone = (p.position[0] - from[0]) * yaw.cos() + (p.position[1] - from[1]) * yaw.sin();
+            free = free.min((seen - gone).max(0.));
+        }
+        if free < 1. { s.sight.free = Some(free); }
+        go1_nav::plan::safe_speed(free)
+    };
+    let k = (limit / speed).min(1.);
+    s.sight.brake = k;
 }
 
 /// One 50 Hz step of the mission: forward speed and turn. Ends it when the robot arrives or cannot go on.
@@ -106,14 +138,16 @@ fn mission_step(s: &mut Shared) -> [f32; 2] {
     [0.0; 2]
 }
 
-/// Camera points to a height map around the robot, and 5 times per second a way for the mission.
+/// Camera points to a height map around the robot, and 10 times per second what is in the way, and a way for the mission.
 fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32, delay: Duration) {
     use go1_proto::points;
     let sock = UdpSocket::bind(&listen).unwrap_or_else(|e| panic!("bind {listen}: {e}"));
     const SIDE: usize = 240; // 12 m: remembers a dead end
-    let mut map = go1_terrain::HeightMap::new(12.0, 0.05);
-    let (mut planner, mut points, mut buf) = (Planner::new(step), Vec::new(), [0u8; points::MAX_LEN + 1]);
+    let mut map = go1_terrain::ground::GroundMap::new(SIDE, 0.05);
+    let (mut planner, mut buf) = (Planner::new(step), [0u8; points::MAX_LEN + 1]);
     let mut cells = Vec::new();
+    // One entry per camera: their errors differ, so each picture goes into the map by itself.
+    let mut pictures: Vec<(std::net::SocketAddr, Vec<[f32; 3]>)> = Vec::new();
     // Height of the odometry above the height in the map: its drift.
     let mut drift = 0f32;
     let mut stood = false;
@@ -121,12 +155,17 @@ fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32, delay: Dura
     loop {
         // One picture is many packets, close together. Take them all: the height error needs a wide view. With five
         // cameras there is hardly a pause: 25 ms is enough.
-        points.clear();
+        pictures.iter_mut().for_each(|p| p.1.clear());
         let mut got = None;
         sock.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
         let mut began = None;
-        while let Some(n) = sock.recv(&mut buf).ok() {
-            got = points::decode(&buf[..n], &mut points).or(got);
+        while let Ok((n, from)) = sock.recv_from(&mut buf) {
+            let k = pictures.iter().position(|p| p.0 == from).unwrap_or_else(|| {
+                if pictures.len() >= 16 { pictures.clear(); } // cameras that started again
+                pictures.push((from, Vec::new()));
+                pictures.len() - 1
+            });
+            got = points::decode(&buf[..n], &mut pictures[k].1).or(got);
             if began.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(25) { break; }
             sock.set_read_timeout(Some(Duration::from_millis(8))).unwrap();
         }
@@ -139,7 +178,8 @@ fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32, delay: Dura
             (p, taken, s.route.as_ref().map(|r| r.target([p.position[0], p.position[1]])))
         };
         // A robot that does not stand sees its own legs, and its odometry is not valid: show the map, but forget it.
-        let stands = matches!(p.phase, Phase::Standing | Phase::Walking);
+        // From walking to standing still it passes through StandingUp: it stays on its feet, so the map stays.
+        let stands = matches!(p.phase, Phase::Standing | Phase::Walking) || stood && p.phase == Phase::StandingUp;
         if stands != stood {
             (stood, drift) = (stands, 0.);
             map.clear();
@@ -149,23 +189,33 @@ fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32, delay: Dura
             map.recenter(p.position[0], p.position[1]);
             let (at, rpy) = taken;
             let pose = |drift: f32| go1_terrain::Pose::from_xyz_rpy([at[0], at[1], at[2] - drift], rpy[0], rpy[1], rpy[2]);
-            if let Some(e) = map.height_error(&points, &pose(drift), 40) { drift += e; } // in full: a part left over sinks into the map and makes a step
-            map.insert(&points, &pose(drift));
+            // The camera with the most points on known ground shows the drift. In full: a part left over makes a step.
+            if let Some(e) = pictures.iter().max_by_key(|p| p.1.len()).and_then(|p| map.height_error(&p.1, &pose(drift), 40)) { drift += e; }
+            for p in pictures.iter().filter(|p| !p.1.is_empty()) { map.insert(&p.1, &pose(drift)); }
         }
         if Instant::now() < due { continue; }
-        due = Instant::now() + Duration::from_millis(200);
+        due = Instant::now() + Duration::from_millis(100);
         let corner = |v: f32| (((v / 0.05).floor() as i32 - SIDE as i32 / 2) as f32 * 0.05).to_le_bytes();
         let mut picture = Vec::with_capacity(8 + SIDE * SIDE);
         map.encode_u8(p.position[2] - drift, &mut cells);
         for b in [&corner(p.position[0])[..], &corner(p.position[1]), &cells] { picture.extend_from_slice(b); }
         shared.lock().unwrap().sight.map = picture;
-        if !stands { continue; }
+        if !stands { shared.lock().unwrap().sight.walls.clear(); continue; }
+        let view = View { side: SIDE, cell: 0.05, ground: &|x, y| map.at(x, y) };
+        let here = [p.position[0], p.position[1]];
+        let mut walls = planner.survey(&view, here, p.rpy[2]);
+        walls.retain(|w| (w[0] - here[0]).hypot(w[1] - here[1]) < 3.);
+        let seen = go1_nav::plan::seen(&|x, y| map.at(x, y).is_some(), here, p.rpy[2]);
+        {
+            let mut s = shared.lock().unwrap();
+            (s.sight.walls, s.sight.seen) = (walls, (seen, here, p.rpy[2]));
+        }
         let Some((goal, near)) = target else {
             let mut s = shared.lock().unwrap();
             (s.sight.via, s.sight.blocked) = (None, None);
             continue;
         };
-        let way = planner.plan(&View { side: SIDE, cell: 0.05, height: &|x, y| map.height(x, y) }, [p.position[0], p.position[1]], p.rpy[2], goal, near);
+        let way = planner.plan(&view, here, goal, near);
         let mut s = shared.lock().unwrap();
         match way {
             Way::To(to) => (s.sight.via, s.sight.blocked) = (Some(to), None),
@@ -190,6 +240,9 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String) {
             }
             seq += 1;
             let mission = mission_step(&mut s);
+            s.sight.brake = 1.;
+            brake(&mut s);
+            let safe = s.sight.brake;
             match s.goal {
                 Goal::Passive => PolicyCmd { seq, action: Action::Passive, ..Default::default() },
                 Goal::Stand => PolicyCmd { seq, action: Action::Stand, ..Default::default() },
@@ -198,7 +251,7 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String) {
                 Goal::GetUp { .. } => PolicyCmd { seq, action: Action::GetUp, ..Default::default() },
                 Goal::LieDown { .. } => PolicyCmd { seq, action: Action::LieDown, ..Default::default() },
                 Goal::Move { cmd, .. } => PolicyCmd {
-                    seq, action: Action::Walk, gait: cmd.gait, vx: cmd.vx, vy: cmd.vy, yaw: cmd.yaw_speed,
+                    seq, action: Action::Walk, gait: cmd.gait, vx: cmd.vx * safe, vy: cmd.vy * safe, yaw: cmd.yaw_speed,
                     freq: 0.0, foot: 0.08 + cmd.foot_raise, height: cmd.body_height,
                 },
             }
@@ -336,6 +389,7 @@ fn state_json(s: &Shared) -> Value {
         v["velocity"] = json!({ "x": r3(p.velocity[0]), "y": r3(p.velocity[1]) });
         v["mission"] = json!({ "state": s.mission, "left_m": s.route.as_ref().map(|r| r3(r.left([p.position[0], p.position[1]]))), "way_back_m": r3(s.trail.length()),
             "to": s.sight.via.map(|p| p.map(r3)), "blocked": s.sight.blocked.is_some(),
+            "obstacle_m": s.sight.free.map(r3),
             "sees": s.sight.at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) });
         v["imu"] = json!({ "gyro": p.gyro.iter().map(|&x| r3(x)).collect::<Vec<_>>() });
         return v;
@@ -632,6 +686,7 @@ fn main() {
                         Ok(p) => p,
                         Err(e) => { respond(req, 400, json!({ "error": e })); continue; }
                     };
+                    let careful = body.get("obstacle_stop").and_then(Value::as_bool).unwrap_or(true);
                     let gait_ok = gait.fract() == 0.0 && if policy { (gait as usize) < GAIT_NAMES.len() } else { GAITS.contains(&(gait as u8)) };
                     let in_range = |v: f32, r: (f32, f32)| v >= r.0 && v <= r.1;
                     if vx.abs() > max_vx || vy.abs() > max_vy || yaw.abs() > max_yaw || !(d > 0.0 && d <= MAX_DURATION)
@@ -648,7 +703,7 @@ fn main() {
                     }
                     s.goal = Goal::Move {
                         cmd: HighCmd { mode: Mode::VelWalk, gait: gait as u8, vx, vy, yaw_speed: yaw, foot_raise: foot, body_height: height },
-                        until: Instant::now() + Duration::from_secs_f32(d),
+                        until: Instant::now() + Duration::from_secs_f32(d), careful,
                     };
                     drop(s);
                     respond(req, 202, json!({ "ok": true, "moving_for_s": d }))

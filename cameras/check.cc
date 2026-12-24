@@ -45,5 +45,13 @@ int main() {
     std::fill(left.begin(), left.end(), 90); right = left;
     m->run(left.data(), right.data(), out.data());
     for (auto v : out) if (v) { puts("distance on a blank wall"); return 1; }
+    // Patches: a slope stays, a small island on it and one alone go.
+    for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) out[y * W + x] = x < W / 2 ? uint16_t(100 + y) : 0;
+    for (int y = 50; y < 62; ++y) for (int x = 50; x < 62; ++x) out[y * W + x] = out[y * W + x + W / 2] = 400;
+    Patches().clean(out.data(), W, H, LEAST_PATCH);
+    for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+        const bool island = y >= 50 && y < 62 && x >= 50 && x < 62;
+        if (out[y * W + x] != (x < W / 2 && !island ? 100 + y : 0)) { printf("patches: wrong at %d, %d\n", x, y); return 1; }
+    }
     puts("matcher check passed");
 }

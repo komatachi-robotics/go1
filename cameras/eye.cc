@@ -59,6 +59,7 @@ struct Eye {
 struct Stereo {
     static constexpr float CELL = 0.025f, NEAR = 0.2f, FAR = 2.5f;
     static constexpr int N = 240;
+    Patches patches;
     const Eye &eye;
     std::vector<Matcher> match{2};
     cv::Mat gray;
@@ -82,6 +83,7 @@ struct Stereo {
         match[0].run(left.data(), right.data(), disparity.data(), 0, H / 2);
         other.join();
         const double t2 = now();
+        patches.clean(disparity.data(), W, H, LEAST_PATCH);
         project();
         time[0] = t1 - t0; time[1] = t2 - t1; time[2] = now() - t2;
     }

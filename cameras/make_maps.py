@@ -7,12 +7,15 @@ taken while the robot stands or hangs still over a flat floor. roll, pitch: from
 
 1. A small turn between the two lenses, fitted on the vertical error of matched points. The same turn also moves points
    sideways, and that is the distance: without it the cameras disagreed about the floor by up to 14 cm.
-2. The mounting angle and height: the floor must be level, and at one height for all cameras.
+2. The mounting angle and height: the floor must be level, and at one height for all cameras. Measured with the matcher
+   of `eye` itself (depth.cc), and the height on the floor within 1.3 m: another matcher put the front camera 5 cm off.
 """
 import argparse
 import json
 from pathlib import Path
 import struct
+import subprocess
+import tempfile
 
 import cv2 as cv
 import numpy as np
@@ -108,11 +111,9 @@ def fit_lenses(raw, eyes):
     return rot, zoom, np.median(e)
 
 
-def floor(left, right, up):
-    """Floor plane as (normal, disparity per unit): the plane with most points within 15 degrees of level."""
-    a, b = [cv.copyMakeBorder(v, 0, 0, 48, 0, cv.BORDER_REPLICATE) for v in (left, right)]
-    m = cv.StereoSGBM_create(0, 48, 7, P1=200, P2=800, uniquenessRatio=12, speckleWindowSize=60, speckleRange=1, disp12MaxDiff=1)
-    d = m.compute(a, b)[:, 48:] / 16.
+def floor(left, right, up, fb, depth):
+    """Floor plane as (normal, distance of the camera, m, part of the view): the plane with most points within 15 degrees of level."""
+    d = np.frombuffer(subprocess.run([depth], input=left.tobytes() + right.tobytes(), stdout=subprocess.PIPE, check=True).stdout, "<u2").reshape(H, W) / 16.
     x, y = rays(W, H, FX, FY)
     ok = (d > .5) & (-(up[0] * x + up[1] * y + up[2]) > .1)
     g, d, rng, best = np.stack([x[ok], y[ok], np.ones(ok.sum())], 1), d[ok], np.random.default_rng(1), np.zeros(ok.sum(), bool)
@@ -128,7 +129,13 @@ def floor(left, right, up):
     if best.mean() < .2:
         raise ValueError("no floor in view")
     t = np.linalg.lstsq(g[best], d[best], rcond=None)[0]
-    return -t / np.linalg.norm(t), np.linalg.norm(t), best.mean()
+    n = -t / np.linalg.norm(t)
+    q = g / d[:, None] * fb
+    far = -q @ n
+    near = (np.abs(far - fb / np.linalg.norm(t)) < .12) & (np.linalg.norm(q, axis=1) < 1.3)
+    if near.sum() < 500:
+        raise ValueError("too little floor near the camera")
+    return n, np.median(far[near]), best.mean()
 
 
 def main():
@@ -139,6 +146,9 @@ def main():
     cams = json.loads(a.catalog.read_text())
     up = np.array([-np.sin(a.pitch), np.cos(a.pitch) * np.sin(a.roll), np.cos(a.pitch) * np.cos(a.roll)])
     found = {}
+    tmp = tempfile.TemporaryDirectory()
+    depth = str(Path(tmp.name) / "depth")
+    subprocess.run(["c++", "-std=c++14", "-O2", str(Path(__file__).with_name("depth.cc")), "-o", depth], check=True)
     for i in MOUNT:
         c, raw = cams[str(i)], cv.imread(str(a.pairs / f"camera{i}.jpg"), cv.IMREAD_GRAYSCALE)
         if raw is None or raw.shape != (800, 1856):
@@ -146,12 +156,12 @@ def main():
         eyes, fb = lenses(c["calibration"]), FX * np.linalg.norm(c["calibration"]["Translation"]) / 1000
         rot, zoom, error = fit_lenses(raw, eyes)
         mount = MOUNT[i] @ np.diag([-1, -1, 1] if eyes[0][3][0, 0] < 0 else [1, 1, 1])
-        n, t, part = floor(*views(raw, eyes, W, H, FX, FY, rot, zoom), mount.T @ up)
+        n, far, part = floor(*views(raw, eyes, W, H, FX, FY, rot, zoom), mount.T @ up, fb, depth)
         axis = np.cross(mount @ n, up)
         s = np.linalg.norm(axis)
         fix = turn(axis / s * np.arcsin(s)) if s > 1e-9 else np.eye(3)
         at = np.array(c["translation_to_body_m"])
-        found[i] = (eyes, fb, rot, zoom, fix @ mount, at, fb / t - at @ up)
+        found[i] = (eyes, fb, rot, zoom, fix @ mount, at, far - at @ up)
         print(f"camera {i}: lens turn {np.round(rot * 1000, 1)} mrad, error {error:.2f} px, floor {part:.0%} of the view, "
               f"mounting corrected by {np.degrees(np.arcsin(s)):.1f} deg, trunk {found[i][6] * 1000:.0f} mm above the floor")
     height = np.median([f[6] for f in found.values()])

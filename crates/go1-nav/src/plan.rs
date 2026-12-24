@@ -16,14 +16,14 @@ const EYE: f32 = 0.27;
 const SEEN: (f32, f32) = (0.35, 0.85);
 const SEEN_SIDE: f32 = 0.6;
 /// Looks in a row without ground before a cell is a hole.
-const HOLE: u8 = 3;
+const HOLE: u8 = 4;
 /// The robot may leave a bad place: cells this near are only expensive.
 const LEAVE: f32 = 0.30;
 /// Steer to a point this far along the way.
 const AHEAD: f32 = 0.7;
 
-/// The map: `side` cells of `cell` m around the robot. `height` gives NaN for unknown.
-pub struct View<'a> { pub side: usize, pub cell: f32, pub height: &'a dyn Fn(f32, f32) -> f32 }
+/// The map: `side` cells of `cell` m around the robot. `ground` gives the height and its variance, None for unknown.
+pub struct View<'a> { pub side: usize, pub cell: f32, pub ground: &'a dyn Fn(f32, f32) -> Option<(f32, f32)> }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Way { To(Point), None }
@@ -32,8 +32,12 @@ pub struct Planner {
     /// Highest step the walking policy takes, m.
     pub step: f32,
     holes: HashMap<(i32, i32), u8>,
+    /// Cells of the last survey that the robot must not touch: steps, edges, holes. Index in the map.
+    walls: Vec<i32>,
     cost: Vec<f32>,
     height: Vec<f32>,
+    /// Variance of the height.
+    doubt: Vec<f32>,
     best: Vec<f32>,
     from: Vec<u32>,
 }
@@ -46,17 +50,24 @@ impl PartialOrd for Node { fn partial_cmp(&self, o: &Node) -> Option<std::cmp::O
 
 impl Planner {
     pub fn new(step: f32) -> Planner {
-        Planner { step, holes: HashMap::new(), cost: vec![], height: vec![], best: vec![], from: vec![] }
+        Planner { step, holes: HashMap::new(), walls: vec![], cost: vec![], height: vec![], doubt: vec![], best: vec![], from: vec![] }
     }
 
-    /// Next point to steer to on the way from `at` (heading `yaw`) to within `near` m of `goal`.
-    pub fn plan(&mut self, map: &View, at: Point, yaw: f32, goal: Point, near: f32) -> Way {
+    /// Find what the robot must not touch around `at`. Call it for each new picture: a hole needs several looks.
+    /// Returns the middle of each such cell.
+    pub fn survey(&mut self, map: &View, at: Point, yaw: f32) -> Vec<Point> {
         let (n, c) = (map.side as i32, map.cell);
         let (ox, oy) = ((at[0] / c).floor() as i32 - n / 2, (at[1] / c).floor() as i32 - n / 2);
         let xy = |i: i32| -> Point { [(ox + i % n) as f32 * c + c / 2., (oy + i / n) as f32 * c + c / 2.] };
         let cells = (n * n) as usize;
         self.height.clear();
-        self.height.extend((0..cells as i32).map(|i| { let p = xy(i); (map.height)(p[0], p[1]) }));
+        self.doubt.clear();
+        for i in 0..cells as i32 {
+            let p = xy(i);
+            let (h, v) = (map.ground)(p[0], p[1]).unwrap_or((f32::NAN, 0.));
+            self.height.push(h);
+            self.doubt.push(v);
+        }
 
         // A camera misses single cells. Fill them from the cells around when most of those are known.
         let raw = std::mem::take(&mut self.height);
@@ -93,22 +104,37 @@ impl Planner {
         // Cost of each cell: 1 for good ground, INFINITY for blocked.
         self.cost.clear();
         self.cost.resize(cells, 1.);
-        let mut walls = vec![];
+        let mut walls = std::mem::take(&mut self.walls);
+        walls.clear();
         for y in 0..n { for x in 0..n {
             let i = (y * n + x) as usize;
             let h = self.height[i];
             if h.is_nan() { self.cost[i] = 2.; continue; }
+            // A difference that can be an error of the cameras is not a step.
             let mut rise = 0f32;
             for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1), (2, 0), (0, 2), (-2, 0), (0, -2)] {
                 let (u, v) = (x + dx, y + dy);
                 if u < 0 || v < 0 || u >= n || v >= n { continue; }
-                rise = rise.max((self.height[(v * n + u) as usize] - h).abs()); // NaN is ignored by max
+                let j = (v * n + u) as usize;
+                rise = rise.max((self.height[j] - h).abs() - 2. * (self.doubt[i] + self.doubt[j]).sqrt()); // NaN is ignored by max
             }
             if rise > self.step { walls.push(i as i32); } else { self.cost[i] = 1. + 3. * (rise / self.step).powi(2); }
         } }
         walls.extend(self.holes.iter().filter(|(_, k)| **k >= HOLE).filter_map(|(k, _)| index(k)).map(|i| i as i32));
+        self.walls = walls;
+        self.walls.iter().map(|w| xy(*w)).collect()
+    }
+
+    /// Next point to steer to on the way from `at` (heading `yaw`) to within `near` m of `goal`. Needs a `survey` first,
+    /// of the same map and place.
+    pub fn plan(&mut self, map: &View, at: Point, goal: Point, near: f32) -> Way {
+        let (n, c) = (map.side as i32, map.cell);
+        let (ox, oy) = ((at[0] / c).floor() as i32 - n / 2, (at[1] / c).floor() as i32 - n / 2);
+        let xy = |i: i32| -> Point { [(ox + i % n) as f32 * c + c / 2., (oy + i / n) as f32 * c + c / 2.] };
+        let cells = (n * n) as usize;
+        assert_eq!(self.cost.len(), cells, "survey first");
         let r = (SOFT / c).ceil() as i32;
-        for &w in &walls {
+        for &w in &self.walls {
             let (x, y) = (w % n, w / n);
             for dy in -r..=r { for dx in -r..=r {
                 let (u, v) = (x + dx, y + dy);
@@ -172,9 +198,97 @@ impl Planner {
     }
 }
 
+/// Half length and half width of the robot with its legs, m, and the gap to keep.
+const HALF: (f32, f32) = (0.34, 0.20);
+const GAP: f32 = 0.08;
+/// The middle of the robot, inside its feet. An edge under the nose must still count.
+const UNDER: (f32, f32) = (0.18, 0.12);
+
+/// How far the robot can go in a straight line before it touches one of `walls`, m. `way`: direction of travel in the
+/// frame of the body (forward, left), any length. INFINITY: nothing in the way.
+/// Cells under the middle of the robot do not count: it already stands over them.
+pub fn free(walls: &[Point], at: Point, yaw: f32, way: [f32; 2]) -> f32 {
+    let speed = way[0].hypot(way[1]);
+    if speed < 1e-3 { return f32::INFINITY; }
+    let (f, l) = (way[0] / speed, way[1] / speed);
+    let (s, c) = yaw.sin_cos();
+    let along = HALF.0 * f.abs() + HALF.1 * l.abs();
+    let across = HALF.0 * l.abs() + HALF.1 * f.abs();
+    let mut best = f32::INFINITY;
+    for w in walls {
+        let (dx, dy) = (w[0] - at[0], w[1] - at[1]);
+        let (x, y) = (c * dx + s * dy, c * dy - s * dx);
+        if x.abs() < UNDER.0 && y.abs() < UNDER.1 { continue; }
+        let (ahead, side) = (x * f + y * l, (y * f - x * l).abs());
+        if ahead > 0. && side < across { best = best.min((ahead - along - GAP).max(0.)); }
+    }
+    best
+}
+
+/// How far the ground ahead has been seen, m of travel: the robot must be able to stop on ground it knows. The bottom of
+/// a trench is never seen, so this shows a trench long before `survey` is sure of a hole.
+pub fn seen(known: &dyn Fn(f32, f32) -> bool, at: Point, yaw: f32) -> f32 {
+    const STEP: f32 = 0.05;
+    const START: i32 = 15; // 0.75 m: nearer ground can be under the edge of the picture
+    const HOLE: i32 = 5; // steps without ground: single cells are often missing
+    let (s, c) = yaw.sin_cos();
+    let ground = |k: i32| {
+        let x = k as f32 * STEP;
+        (-3..=3).filter(|j| { let y = *j as f32 * STEP; known(at[0] + c * x - s * y, at[1] + s * x + c * y) }).count() >= 3
+    };
+    let mut last = START;
+    while last > 0 && !ground(last) { last -= 1; }
+    let mut k = last;
+    while k - last < HOLE && k < 60 { k += 1; if ground(k) { last = k; } }
+    (last as f32 * STEP - HALF.0 - GAP).max(0.)
+}
+
+/// Highest speed from which the robot still stops within `free` m: 0.6 s to see and react, then 0.8 m/s2.
+pub fn safe_speed(free: f32) -> f32 {
+    const T: f32 = 0.6;
+    const A: f32 = 0.8;
+    if free.is_infinite() { return f32::INFINITY; }
+    let v = -A * T + (A * A * T * T + 2. * A * free).sqrt();
+    if v < 0.05 { 0. } else { v }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_way() {
+        let wall: Vec<Point> = (-20..20).map(|i| [1.0, i as f32 * 0.05]).collect();
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.02, "{a} {b}");
+        near(free(&wall, [0., 0.], 0., [0.5, 0.]), 0.58);
+        assert_eq!(free(&wall, [0., 0.], 0., [-0.5, 0.]), f32::INFINITY); // away from it
+        near(free(&wall, [0., 0.], -std::f32::consts::FRAC_PI_2, [0., 0.3]), 0.72); // sideways, to the left
+        assert_eq!(free(&wall, [0., 1.4], 0., [0.5, 0.]), f32::INFINITY); // past its end
+        assert_eq!(free(&wall, [0.7, 0.], 0., [0.5, 0.]), 0.);
+        assert_eq!(free(&[[0.1, 0.1]], [0., 0.], 0., [0.5, 0.]), f32::INFINITY); // it stands on it
+        assert_eq!(free(&wall, [0., 0.], 0., [0., 0.]), f32::INFINITY);
+    }
+
+    #[test]
+    fn ground_seen_ahead() {
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.06, "{a} {b}");
+        // Known from 0.5 to 2.2 m ahead, one missing row, then a trench at 1.4 m.
+        near(seen(&|x, _| x > 0.5 && x < 2.2 && !(1.0..1.1).contains(&x), [0., 0.], 0.), 2.2 - 0.42);
+        near(seen(&|x, _| x > 0.5 && x < 2.2 && !(1.4..2.0).contains(&x), [0., 0.], 0.), 1.4 - 0.42);
+        near(seen(&|x, _| x < 0.6, [0., 0.], 0.), 0.6 - 0.42); // the edge is nearer than the start of the search
+        assert_eq!(seen(&|_, _| false, [0., 0.], 0.), 0.);
+        near(seen(&|_, y| y > -1.4, [0., 0.], -std::f32::consts::FRAC_PI_2), 1.4 - 0.42);
+    }
+
+    #[test]
+    fn stops_in_time() {
+        assert_eq!(safe_speed(0.), 0.);
+        assert_eq!(safe_speed(f32::INFINITY), f32::INFINITY);
+        for free in [0.2, 0.6, 1.2, 2.0] {
+            let v = safe_speed(free);
+            assert!(v > 0. && v * 0.6 + v * v / 1.6 <= free + 1e-3, "{free}: {v}");
+        }
+    }
 
     /// Walk in a world where only ground within 1.5 m in front is seen, trench bottoms never.
     fn walk(world: impl Fn(f32, f32) -> f32, goal: Point) -> (bool, Vec<Point>) {
@@ -194,7 +308,8 @@ mod tests {
             } }
             let height = |x: f32, y: f32| *seen.get(&cell(x, y)).unwrap_or(&f32::NAN);
             if (p[0] - goal[0]).hypot(p[1] - goal[1]) < 0.12 { return (true, way); }
-            let Way::To(to) = planner.plan(&View { side: 200, cell: c, height: &height }, p, yaw, goal, 0.1) else { return (false, way) };
+            planner.survey(&View { side: 200, cell: c, ground: &|x, y| Some((height(x, y), 0.)).filter(|h| !h.0.is_nan()) }, p, yaw);
+            let Way::To(to) = planner.plan(&View { side: 200, cell: c, ground: &|x, y| Some((height(x, y), 0.)).filter(|h| !h.0.is_nan()) }, p, goal, 0.1) else { return (false, way) };
             let turn = crate::wrap((to[1] - p[1]).atan2(to[0] - p[0]) - yaw);
             yaw += turn.clamp(-0.2, 0.2);
             if turn.abs() < 0.6 { p = [p[0] + 0.06 * yaw.cos(), p[1] + 0.06 * yaw.sin()]; }
