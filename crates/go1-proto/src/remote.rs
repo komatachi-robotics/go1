@@ -1,6 +1,8 @@
 //! The handheld remote. Its 40 bytes arrive inside every `LowState`, so it works without Wi-Fi.
 //! Layout of the Unitree SDK (`xRockerBtnDataStruct`): 2 header bytes, 16 button bits, five floats.
 
+use std::time::{Duration, Instant};
+
 /// Button bits, lowest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
@@ -22,7 +24,33 @@ pub struct Remote {
 /// Stick noise near the centre counts as zero.
 pub const DEAD_ZONE: f32 = 0.08;
 
+/// Bytes of the short form inside our own packets.
+pub const PACKED: usize = 8;
+
+/// Finds a remote that is out of reach although its last values keep coming: a pushed real stick is never exactly still.
+pub struct Watch { last: [u8; 24], since: Instant }
+impl Watch {
+    const LIMIT: Duration = Duration::from_secs(3);
+    pub fn new(now: Instant) -> Watch { Watch { last: [0; 24], since: now } }
+    pub fn check(&mut self, b: &[u8; 40], now: Instant) -> Option<Remote> {
+        if b[..24] != self.last { (self.since, self.last) = (now, b[..24].try_into().unwrap()); }
+        Remote::decode(b).filter(|r| r.drive() == [0.0; 3] || now - self.since < Self::LIMIT)
+    }
+}
+
 impl Remote {
+    /// 1 when present, 0, buttons, then the sticks in 1/127.
+    pub fn pack(r: Option<Remote>) -> [u8; PACKED] {
+        let Some(r) = r else { return [0; PACKED] };
+        let [a, b] = r.buttons.to_le_bytes();
+        let s = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8;
+        [1, 0, a, b, s(r.lx), s(r.ly), s(r.rx), s(r.ry)]
+    }
+    pub fn unpack(b: &[u8]) -> Option<Remote> {
+        if b.len() != PACKED || b[0] != 1 { return None; }
+        let s = |v: u8| (v as i8 as f32 / 127.0).max(-1.0);
+        Some(Remote { buttons: u16::from_le_bytes([b[2], b[3]]), lx: s(b[4]), ly: s(b[5]), rx: s(b[6]), ry: s(b[7]) })
+    }
     /// None when the bytes cannot come from a remote: all zero (switched off) or a stick out of range.
     pub fn decode(b: &[u8; 40]) -> Option<Remote> {
         if b[..24].iter().all(|x| *x == 0) { return None; }
@@ -59,6 +87,20 @@ mod tests {
         assert_eq!((d[0], d[1]), (1.0, 1.0));
         assert!((d[2] + 0.4565).abs() < 1e-3);
         assert!(!Remote::decode(&bytes(Button::B as u16, [0.0; 4])).unwrap().stop());
+    }
+    #[test]
+    fn short_form_and_frozen_data() {
+        let b = bytes(Button::Y as u16, [-1.0, 0.5, 0.0, 1.0]);
+        let r = Remote::decode(&b).unwrap();
+        let p = Remote::unpack(&Remote::pack(Some(r))).unwrap();
+        assert!(p.buttons == r.buttons && (p.lx, p.ly) == (-1.0, 1.0) && (p.rx - r.rx).abs() < 0.005);
+        assert_eq!(Remote::unpack(&Remote::pack(None)), None);
+        let (t, s) = (Instant::now(), Duration::from_secs(1));
+        let mut w = Watch::new(t);
+        assert!(w.check(&b, t).is_some() && w.check(&b, t + 2 * s).is_some());
+        assert_eq!(w.check(&b, t + 3 * s), None);
+        assert!(w.check(&bytes(0, [-0.99, 0.5, 0.0, 1.0]), t + 4 * s).is_some());
+        for k in 5..20 { assert!(w.check(&bytes(0, [0.0; 4]), t + k * s).is_some()); } // in the middle it may be still
     }
     #[test]
     fn centre_noise_and_bad_data() {

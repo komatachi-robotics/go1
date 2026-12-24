@@ -355,10 +355,26 @@ GO1_SIM=1 GO1_SIM_IMAGE=some.jpg GO1_LISTEN=127.0.0.1:8017 go1d
 
 ## Handheld remote
 
-The remote's 40 bytes arrive inside every motor state packet, so it needs no Wi-Fi. `L2 + B`, or
-`Select + Start`, stops the motors: `go1-core` brakes all joints and stays stopped until it is started again.
-The stop has priority over every network command. `go1-watch` shows the sticks. Driving with the sticks
-is not connected yet. The byte layout comes from the Unitree SDK and is not yet checked on the robot.
+The remote works without Wi-Fi: its 40 bytes arrive inside every motor state packet. `go1-core` passes them on to
+`go1d`, which applies the same limits and the same obstacle stop as for the page.
+
+| Remote | Robot |
+|---|---|
+| Left stick / right stick | Walk forward and sideways / turn |
+| Up, down | Speed: 20 to 100 % of the limit, 50 % at the start |
+| R2 held | No obstacle stop |
+| L2 + A | Stand up. When it stands: lie down |
+| L2 + X | Get up after a fall |
+| L2 + Y | Walk back the way it came |
+| L1 + A | Jump 10 cm |
+| **L2 + B**, or Select + Start | **Stop the motors.** `go1-core` does this itself, before any other command |
+
+- The sticks have priority over the page and end a mission.
+- After a new connection the sticks count only when they were in the middle once.
+- Remote off: the robot stops within 0.2 s. If the last values keep coming, exactly equal, with a stick pushed, it stops after 3 s.
+
+`sim/check_remote.py` tests all of this in simulation. **Not yet checked on the robot:** the byte layout, which comes from
+the Unitree SDK, and what the receiver sends when the remote is out of reach. Check both with `go1-watch` before the first drive.
 
 ## Low-level joint protocol
 

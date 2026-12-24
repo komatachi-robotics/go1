@@ -22,7 +22,7 @@ mod permit;
 use go1_core::{battery_ready, Fault, Safety, TARGET_TIMEOUT_MS};
 use go1_proto::core::{CoreMode, CoreState, Targets, CORE_PORT, RECOVER_MAGIC, RELEASE_MAGIC, STOP_MAGIC, SUBSCRIBE_MAGIC};
 use go1_proto::low::{LowCmd, LowState};
-use go1_proto::remote::Remote;
+use go1_proto::remote::{Remote, Watch};
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
@@ -110,6 +110,7 @@ fn main() {
     let mut safety = if gentle { Safety::gentle(hz as f32) } else { Safety::new(hz as f32) };
     eprintln!("go1-core: {}{}", if robot { "REAL MOTORS" } else { "simulation" }, if gentle { ", gentle" } else { "" });
     let mut buf = [0u8; 2048];
+    let (mut watch, mut remote) = (Watch::new(Instant::now()), None);
     let mut state: Option<LowState> = None;
     let mut last_state = Instant::now();
     let mut steady_since = last_state;
@@ -189,6 +190,7 @@ fn main() {
             } else {
                 steady_since = now;
             }
+            remote = watch.check(&s.remote, now);
             state = Some(s);
             last_state = now;
             rx += 1;
@@ -278,7 +280,7 @@ fn main() {
                     soc: fresh.filter(|s| safety.mode() != CoreMode::Fault && s.battery.pack_mv().is_some())
                         .map_or(0, |s| s.battery.soc),
                     last_seq: targets.map_or(0, |t| t.seq), quat: s.quat, gyro: s.gyro, accel: s.accel,
-                    q: [0.0; 12], dq: [0.0; 12], tau: [0.0; 12], feet: s.foot_force,
+                    q: [0.0; 12], dq: [0.0; 12], tau: [0.0; 12], feet: s.foot_force, remote: fresh.and(remote),
                 };
                 for (i, m) in s.motors.iter().enumerate() {
                     out.q[i] = m.q;

@@ -14,6 +14,9 @@ use go1_nav::route::{Point, Route, Step, Trail};
 use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
 use go1_proto::{HighCmd, HighState, Mode};
 use serde_json::{json, Value};
+mod hand;
+
+use hand::{Hand, Order};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpStream, UdpSocket};
@@ -84,6 +87,29 @@ struct Sight {
     past: VecDeque<(Instant, [f32; 3], [f32; 3])>,
     /// The height map for GET /map: x and y of the corner, m, then one byte per cell (HeightMap::encode_u8).
     map: Vec<u8>,
+}
+
+/// Orders of the handheld remote, as if they came from the page. `limits`: vx, vy, yaw.
+fn hand_step(s: &mut Shared, hand: &mut Hand, limits: [f32; 3]) {
+    let fresh = s.last_rx.is_some_and(|t| t.elapsed() < Duration::from_millis(200));
+    let Some(p) = s.policy else { return };
+    let Some(order) = hand.step(p.remote.filter(|_| fresh), p.phase) else { return };
+    let now = Instant::now();
+    if order != Order::Return && s.goal == Goal::Mission { (s.route, s.mission) = (None, "cancelled"); }
+    s.goal = match order {
+        // Standing up, lying down and jumping go to their end.
+        Order::Drive(..) | Order::Halt if !matches!(s.goal, Goal::Stand | Goal::Move { .. } | Goal::Mission) => return,
+        Order::Drive(d, careful) => Goal::Move {
+            cmd: HighCmd { mode: Mode::VelWalk, gait: 0, vx: d[0] * limits[0], vy: d[1] * limits[1], yaw_speed: d[2] * limits[2], foot_raise: 0., body_height: 0. },
+            until: now + Duration::from_millis(200), careful,
+        },
+        Order::Halt | Order::Stand => Goal::Stand,
+        Order::LieDown => Goal::LieDown { since: now },
+        Order::GetUp if p.core_fault == go1_proto::core::TILT_FAULT => Goal::GetUp { until: now + Duration::from_secs(2) },
+        Order::Jump if s.goal == Goal::Stand => Goal::Jump { height: 0.1, length: 0., until: now + Duration::from_millis(200) },
+        Order::Return => { let _ = start_mission(s, &json!({}), true, limits[0], limits[2]); return; }
+        Order::GetUp | Order::Jump => return,
+    };
 }
 
 /// The obstacle stop for driving by hand: slower near an obstacle, stop before it. Also when the driver still pushes.
@@ -225,7 +251,8 @@ fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32, delay: Dura
 }
 
 /// Policy backend: 50 Hz PolicyCmd to go1-policy serve, PolicyStatus back.
-fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String) {
+fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String, limits: [f32; 3]) {
+    let mut hand = Hand::default();
     let sock = UdpSocket::bind("0.0.0.0:0").expect("bind UDP");
     sock.connect(&addr).expect("connect policy server");
     sock.set_nonblocking(true).expect("nonblocking");
@@ -239,6 +266,7 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String) {
                 if Instant::now() >= until { s.goal = Goal::Stand; }
             }
             seq += 1;
+            hand_step(&mut s, &mut hand, limits);
             let mission = mission_step(&mut s);
             s.sight.brake = 1.;
             brake(&mut s);
@@ -391,6 +419,7 @@ fn state_json(s: &Shared) -> Value {
             "to": s.sight.via.map(|p| p.map(r3)), "blocked": s.sight.blocked.is_some(),
             "obstacle_m": s.sight.free.map(r3),
             "sees": s.sight.at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) });
+        v["remote"] = json!(p.remote.is_some());
         v["imu"] = json!({ "gyro": p.gyro.iter().map(|&x| r3(x)).collect::<Vec<_>>() });
         return v;
     }
@@ -505,6 +534,10 @@ fn main() {
     // On the robot only our own controller: the sport backend would start Unitree's.
     if on_robot && !policy { eprintln!("go1d: locked out: --robot needs GO1_BACKEND=policy"); std::process::exit(78); }
     if !policy && backend != "sport" { panic!("GO1_BACKEND must be sport or policy"); }
+    let lim = |k: &str, d: f32, cap: f32| env(k, "").parse::<f32>().map(|v| v.abs().min(cap)).unwrap_or(d);
+    // The learned policy was trained for yaw within +-1 rad/s.
+    let cap_yaw = if policy { 1.0 } else { CAP_YAW };
+    let (max_vx, max_vy, max_yaw) = (lim("GO1_MAX_VX", MAX_VX, CAP_VX), lim("GO1_MAX_VY", MAX_VY, CAP_VY), lim("GO1_MAX_YAW", MAX_YAW, cap_yaw).min(cap_yaw));
     let sim = env("GO1_SIM", "") == "1";
     let sim_image = env("GO1_SIM_IMAGE", "");
     {
@@ -527,7 +560,7 @@ fn main() {
                 let shared = shared.clone();
                 std::thread::spawn(move || sight_loop(shared, points, step, Duration::from_millis(delay)));
             }
-            std::thread::spawn(move || policy_loop(shared, addr));
+            std::thread::spawn(move || policy_loop(shared, addr, [max_vx, max_vy, max_yaw]));
         } else {
             std::thread::spawn(move || control_loop(shared, robot));
         }
@@ -543,10 +576,6 @@ fn main() {
     });
     let server = tiny_http::Server::http(&listen).expect("bind HTTP");
     eprintln!("go1d listening on {listen}");
-    let lim = |k: &str, d: f32, cap: f32| env(k, "").parse::<f32>().map(|v| v.abs().min(cap)).unwrap_or(d);
-    // The learned policy was trained for yaw within +-1 rad/s.
-    let cap_yaw = if policy { 1.0 } else { CAP_YAW };
-    let (max_vx, max_vy, max_yaw) = (lim("GO1_MAX_VX", MAX_VX, CAP_VX), lim("GO1_MAX_VY", MAX_VY, CAP_VY), lim("GO1_MAX_YAW", MAX_YAW, cap_yaw).min(cap_yaw));
     let gaits = if policy { json!(GAIT_NAMES) } else { json!(GAITS) };
     let limits = json!({ "backend": backend, "vx": max_vx, "vy": max_vy, "yaw": max_yaw, "duration": MAX_DURATION, "gait": gaits, "foot_raise": FOOT_RAISE, "body_height": BODY_HEIGHT, "jump_height": JUMP_HEIGHT, "jump_length": JUMP_LENGTH });
 
