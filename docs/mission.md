@@ -81,8 +81,9 @@ python -c "import cv2; cv2.imwrite('7.png', cv2.aruco.generateImageMarker(cv2.ar
   IMU this gives the place and the heading of the marker.
 - A sighting counts only with the right number, within 3 m, within 1.5 m of the ordered place, and not in a fast turn. At
   least 4 of the last 9 must agree within 0.3 m and 20 degrees. The middle one of them moves the end of the route.
-- In the last 0.5 m the robot turns its nose to the marker and may walk sideways. Its obstacle stop stays on. If it is not
-  there after 15 s, the mission ends as `stuck`.
+- In the last 0.5 m the robot turns its nose to the marker and may walk sideways. Its obstacle stop stays on. Setting the
+  feet moves it 3 to 5 cm and turns it up to 5 degrees, so it stands, measures again, and corrects up to two times. If it
+  is not within 10 cm and 5 degrees then, the mission ends as `stuck`.
 - The camera calibration covers 46 degrees to each side. A robot that comes from the side can miss the marker. With
   `search=on` it then turns once on the spot at the ordered place and looks for it.
 - If the marker is not seen, the mission ends at the ordered place, as without a marker. `GET /state` shows
@@ -94,13 +95,15 @@ With full physics, a made-up fisheye lens, noise, and pictures that arrive 0.2 s
 
 | Layout | Miss without marker | Miss with marker | Heading error |
 |---|---:|---:|---:|
-| 1 | 0.51 m | 0.07 m | 1.3 degrees |
-| 2 | 0.45 m | 0.06 m | 1.1 to 2.8 degrees |
-| 5 | 0.48 m | 0.06 m | 2.6 degrees |
-| 12 | 0.44 m | 0.06 m | 0.8 degrees |
-| 1, station 0.4 m and 15 degrees off the ordered place | | 0.05 m | 0.3 degrees |
+| 1 | 0.51 m | 0.06 m | 1.8 degrees |
+| 2 | 0.45 m | 0.05 and 0.06 m | 3.6 and 2.4 degrees |
+| 5 | 0.48 m | 0.07 m, twice | 0.6 and 0.4 degrees |
+| 12 | 0.44 m | 0.07 m | 0.8 degrees |
+| 1, station 0.42 m and 15 degrees off | | 0.08 m | 1.9 degrees |
+| 1, marker seen only by the search | | 0.06 m | 1.2 degrees |
+| 1, no marker, or a wrong number | | 0.52 m | |
 
-The robot always stops 5 to 7 cm short, 2 to 5 cm of it when it sets its feet. One look at 1.8 m gives the heading within about
+The robot always stops 5 to 8 cm short, most of it when it sets its feet. One look at 1.8 m gives the heading within about
 5 degrees, so the last metre decides.
 
 To test a picture of the real camera: `cargo run --release -p go1-marker --example find -- camera1.map face.jpg`.

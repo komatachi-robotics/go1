@@ -17,7 +17,7 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | Obstacle stop while driving by hand ([perception](perception.md)) | Simulation: stops before a trench and a wall at 0.5 and 1.0 m/s. **Not yet on the robot** |
 | Driving with the handheld remote ([control](control.md#handheld-remote)) | Simulation, whole chain. **Not yet on the robot** |
 | Delivery of 2 kg over craters, blocks and a trench, 12 m and back ([mission](mission.md#delivery-over-broken-ground)) | Simulation, 8 of 8 layouts. **Not yet on the robot** |
-| Stop at a station with a printed marker, front camera only ([mission](mission.md#station-with-a-marker)) | Simulation, 4 layouts: 6 to 7 cm and up to 3 degrees off, before 44 to 51 cm. **Not yet on the robot** |
+| Stop at a station with a printed marker, front camera only ([mission](mission.md#station-with-a-marker)) | Simulation, 4 layouts: 5 to 7 cm and up to 4 degrees off, before 44 to 51 cm. **Not yet on the robot** |
 | `go1-start`: our controller at power-on ([control](control.md#start-at-power-on)) | Simulation. **Not yet on the robot** |
 | Updates with a check and the way back ([updates](updates.md)) | Simulation. **Not yet on the robot** |
 | `go1-face`: lights and speaker ([hardware](hardware.md)) | Lights **run on the robot**, colours checked with its cameras |
