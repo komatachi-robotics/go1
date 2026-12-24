@@ -30,6 +30,8 @@ class Sim(switch.Robot):
 
     def trial(self, folder): return self.launch(folder, "watch")
 
+    def end(self, trial): trial.terminate(); trial.wait(timeout=15)
+
     def launch(self, folder, mode):
         return subprocess.Popen(["./go1-start", mode], cwd=folder, env=self.env, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
