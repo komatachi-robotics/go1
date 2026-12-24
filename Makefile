@@ -24,6 +24,7 @@ check-python: build
 	$(PY) -B -m unittest discover -s deploy/stereo
 	$(PY) -B tests/test_perception.py
 	$(PY) -B tests/test_stereo.py
+	$(PY) -B tests/test_marker.py
 	node deploy/health/test_indicator.cjs
 check-faults: build
 	$(PY) -B tests/test_lockout.py
