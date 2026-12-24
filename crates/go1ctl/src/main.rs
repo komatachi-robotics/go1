@@ -2,7 +2,7 @@
 //!
 //!   go1ctl state | battery | stand | stop | lie-down | get-up | passive
 //!   go1ctl move <vx> <vy> <yaw> <seconds> [stop=off]      stop=off: no obstacle stop
-//!   go1ctl goto <x m> <y m> [speed m/s] | return      go to a point; go back the same way
+//!   go1ctl goto <x m> <y m> [speed m/s] [marker=<number>] | return      go to a point, or to the marker near it; go back the same way
 //!   go1ctl jump <height m> [length m]
 //!   go1ctl light auto|off|<rrggbb> | sound ready|warn|fault|low|horn
 //!   go1ctl camera <name> <file.jpg>
@@ -48,10 +48,15 @@ fn run() -> Result<(), String> {
         }
         ["stand"] => request("POST", "/stand", None)?,
         ["stop"] => request("POST", "/stop", None)?,
-        ["goto", x, y, v @ ..] if v.len() < 2 => {
+        ["goto", x, y, opts @ ..] if opts.len() < 3 => {
             let n = |s: &str| s.parse::<f64>().map_err(|_| format!("not a number: {s}"));
             let mut b = json!({ "x": n(x)?, "y": n(y)? });
-            if let [v] = v { b["speed"] = json!(n(v)?); }
+            for o in opts {
+                match o.strip_prefix("marker=") {
+                    Some(m) => b["marker"] = json!(m.parse::<u8>().map_err(|_| format!("not a marker number: {m}"))?),
+                    None => b["speed"] = json!(n(o)?),
+                }
+            }
             request("POST", "/goto", Some(&b))?
         }
         ["return"] => request("POST", "/return", None)?,
@@ -87,7 +92,7 @@ fn run() -> Result<(), String> {
             println!("{} bytes -> {file}", b.len());
             return Ok(());
         }
-        _ => return Err("usage: go1ctl state|battery|stand|stop|lie-down|get-up|passive | move <vx> <vy> <yaw> <s> | goto <x> <y> [speed] | return | jump <height> [length] | camera <name> <file>".into()),
+        _ => return Err("usage: go1ctl state|battery|stand|stop|lie-down|get-up|passive | move <vx> <vy> <yaw> <s> | goto <x> <y> [speed] [marker=<number>] | return | jump <height> [length] | camera <name> <file>".into()),
     };
     println!("{}", String::from_utf8_lossy(&body));
     if status < 300 { Ok(()) } else { Err(format!("http {status}")) }

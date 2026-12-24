@@ -9,12 +9,14 @@
 //! "policy" drives `go1-policy serve` (learned policy through go1-core) at GO1_POLICY_ADDR (127.0.0.1:8011).
 //! With the policy backend, /move takes "gait": "trot" | "pronk" | "pace" | "bound".
 
+use go1_nav::dock::{self, Dock};
 use go1_nav::plan::{Planner, View, Way};
 use go1_nav::route::{Point, Route, Step, Trail};
 use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
 use go1_proto::{HighCmd, HighState, Mode};
 use serde_json::{json, Value};
 mod hand;
+mod marker;
 
 use hand::{Hand, Order};
 use std::collections::VecDeque;
@@ -65,9 +67,13 @@ struct Shared {
     last_rx: Option<Instant>,
     route: Option<Route>,
     trail: Trail,
+    /// The marker at the end of the mission, if one was ordered.
+    dock: Option<Dock>,
     /// What the last mission does or how it ended.
     mission: &'static str,
     sight: Sight,
+    /// A camera looks for markers.
+    marker_eye: bool,
 }
 
 /// What the cameras say about the way. `at` None: no camera points ever came.
@@ -87,6 +93,13 @@ struct Sight {
     past: VecDeque<(Instant, [f32; 3], [f32; 3])>,
     /// The height map for GET /map: x and y of the corner, m, then one byte per cell (HeightMap::encode_u8).
     map: Vec<u8>,
+}
+
+impl Sight {
+    /// Position and attitude at that time, as near as is known. None: no state yet.
+    fn pose(&self, when: Instant) -> Option<([f32; 3], [f32; 3])> {
+        self.past.iter().min_by_key(|q| if q.0 > when { q.0 - when } else { when - q.0 }).map(|q| (q.1, q.2))
+    }
 }
 
 /// Under go1-start only: end this program, and go1-start starts all three again with free motors.
@@ -162,34 +175,45 @@ fn brake(s: &mut Shared) {
     s.sight.brake = k;
 }
 
-/// One 50 Hz step of the mission: forward speed and turn. Ends it when the robot arrives or cannot go on.
-fn mission_step(s: &mut Shared) -> [f32; 2] {
+/// One 50 Hz step of the mission: speed forward and left, and turn. Ends it when the robot arrives or cannot go on.
+fn mission_step(s: &mut Shared) -> [f32; 3] {
     let fresh = s.last_rx.is_some_and(|t| t.elapsed() < Duration::from_millis(200));
-    let Some(p) = s.policy.filter(|_| fresh) else { return [0.0; 2] };
+    let Some(p) = s.policy.filter(|_| fresh) else { return [0.0; 3] };
     let here = [p.position[0], p.position[1]];
     if matches!(p.phase, Phase::Standing | Phase::Walking) { s.trail.add(here); }
-    if s.goal != Goal::Mission { return [0.0; 2]; }
+    if s.goal != Goal::Mission { return [0.0; 3]; }
     // With cameras: only walk on a planned way. Wait while there is none; end the mission if that lasts.
     let sees = s.sight.at.map(|t| t.elapsed());
     let end = match (p.phase, s.route.as_mut()) {
         (Phase::Standing | Phase::Walking, Some(_)) if sees.is_some_and(|t| t > Duration::from_millis(600)) => {
-            if sees.unwrap() < Duration::from_secs(5) { return [0.0; 2]; }
+            if sees.unwrap() < Duration::from_secs(5) { return [0.0; 3]; }
             "blind"
         }
         (Phase::Standing | Phase::Walking, Some(_)) if sees.is_some() && s.sight.via.is_none() => {
-            if s.sight.blocked.is_none_or(|t| t.elapsed() < Duration::from_secs(5)) { return [0.0; 2]; }
+            if s.sight.blocked.is_none_or(|t| t.elapsed() < Duration::from_secs(5)) { return [0.0; 3]; }
             "blocked"
         }
-        (Phase::Standing | Phase::Walking, Some(route)) => match route.step(here, p.rpy[2], s.sight.via, 0.02) {
-            Step::Go(v, w) => return [v, w],
-            Step::Arrived => "arrived",
-            Step::Stuck => "stuck",
-        },
-        (Phase::StandingUp, Some(_)) => return [0.0; 2],
+        (Phase::Standing | Phase::Walking, Some(route)) => {
+            let near = s.dock.as_mut().filter(|_| route.on_last()).map_or(dock::Step::Far, |d| {
+                if let Some(to) = d.place() { route.end_at([to[0], to[1]]); }
+                d.step(here, p.rpy[2], |way| go1_nav::plan::free(&s.sight.walls, here, p.rpy[2], way), 0.02)
+            });
+            match near {
+                dock::Step::Go(v) => return v,
+                dock::Step::Arrived => "arrived",
+                dock::Step::Missed => "stuck",
+                dock::Step::Far => match route.step(here, p.rpy[2], s.sight.via, 0.02) {
+                    Step::Go(v, w) => return [v, 0., w],
+                    Step::Arrived => "arrived",
+                    Step::Stuck => "stuck",
+                },
+            }
+        }
+        (Phase::StandingUp, Some(_)) => return [0.0; 3],
         _ => "stopped",
     };
     (s.goal, s.route, s.mission) = (Goal::Stand, None, end);
-    [0.0; 2]
+    [0.0; 3]
 }
 
 /// Camera points to a height map around the robot, and 10 times per second what is in the way, and a way for the mission.
@@ -227,8 +251,7 @@ fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32, delay: Dura
             let mut s = shared.lock().unwrap();
             if got.is_some() { s.sight.at = Some(Instant::now()); }
             let Some(p) = s.policy else { continue };
-            let when = Instant::now() - delay;
-            let taken = s.sight.past.iter().min_by_key(|q| if q.0 > when { q.0 - when } else { when - q.0 }).map_or((p.position, p.rpy), |q| (q.1, q.2));
+            let taken = s.sight.pose(Instant::now() - delay).unwrap_or((p.position, p.rpy));
             (p, taken, s.route.as_ref().map(|r| r.target([p.position[0], p.position[1]])))
         };
         // A robot that does not stand sees its own legs, and its odometry is not valid: show the map, but forget it.
@@ -304,7 +327,7 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String, limits: [f32; 3]) {
                 Goal::Passive => PolicyCmd { seq, action: Action::Passive, ..Default::default() },
                 Goal::Stand => PolicyCmd { seq, action: Action::Stand, ..Default::default() },
                 Goal::Jump { height, length, .. } => PolicyCmd { seq, action: Action::Jump, vx: length, height, ..Default::default() },
-                Goal::Mission => PolicyCmd { seq, action: Action::Walk, vx: mission[0], yaw: mission[1], ..Default::default() },
+                Goal::Mission => PolicyCmd { seq, action: Action::Walk, vx: mission[0], vy: mission[1], yaw: mission[2], ..Default::default() },
                 Goal::GetUp { .. } => PolicyCmd { seq, action: Action::GetUp, ..Default::default() },
                 Goal::LieDown { .. } => PolicyCmd { seq, action: Action::LieDown, ..Default::default() },
                 Goal::Move { cmd, .. } => PolicyCmd {
@@ -445,6 +468,8 @@ fn state_json(s: &Shared) -> Value {
             "x": r3(p.position[0]), "y": r3(p.position[1]), "z": r3(p.position[2]) });
         v["velocity"] = json!({ "x": r3(p.velocity[0]), "y": r3(p.velocity[1]) });
         v["mission"] = json!({ "state": s.mission, "left_m": s.route.as_ref().map(|r| r3(r.left([p.position[0], p.position[1]]))), "way_back_m": r3(s.trail.length()),
+            // The marker of the station: its number, and where the robot should stand: x, y and heading, once it is sure.
+            "marker": s.dock.as_ref().map(|d| json!({ "id": d.id, "place": d.place().map(|p| [r3(p[0]), r3(p[1]), r3(p[2].to_degrees())]) })),
             "to": s.sight.via.map(|p| p.map(r3)), "blocked": s.sight.blocked.is_some(),
             "obstacle_m": s.sight.free.map(r3),
             "sees": s.sight.at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) });
@@ -516,7 +541,7 @@ fn num(body: &Value, key: &str, default: f32) -> Result<f32, String> {
     }
 }
 
-/// POST /goto {"x", "y"} or {"points": [[x, y], ...]}, and /return: back along the way the robot came.
+/// POST /goto {"x", "y"} or {"points": [[x, y], ...]}, with "marker": number of the marker at the last point; and /return: back along the way the robot came.
 /// Metres in the frame of the start pose. The mission runs here on the robot: it does not need the caller any more.
 fn start_mission(s: &mut Shared, body: &Value, back: bool, max_vx: f32, max_yaw: f32) -> Result<f32, (u16, &'static str)> {
     let bad = |_| (400, "values must be numbers");
@@ -534,9 +559,18 @@ fn start_mission(s: &mut Shared, body: &Value, back: bool, max_vx: f32, max_yaw:
         if body.get("x").is_none() || body.get("y").is_none() { return Err((400, "goto needs x and y, or points")); }
         vec![[num(body, "x", 0.0).map_err(bad)?, num(body, "y", 0.0).map_err(bad)?]]
     };
+    let end = points.last().copied().unwrap_or(here);
     let route = Route::new(points, back, speed, max_yaw).ok_or((400, "no way to go"))?;
+    let dock = match body.get("marker").filter(|_| !back) {
+        None => None,
+        Some(m) => {
+            let id = m.as_u64().filter(|m| *m < 50).ok_or((400, "marker must be 0 to 49"))? as u8;
+            if !s.marker_eye { return Err((409, "no camera for markers: GO1_MARKER_LENS and face in GO1_CAMERAS")); }
+            Some(Dock::new(id, end))
+        }
+    };
     let left = route.left(here);
-    (s.route, s.goal, s.mission) = (Some(route), Goal::Mission, if back { "returning" } else { "going" });
+    (s.route, s.dock, s.goal, s.mission) = (Some(route), dock, Goal::Mission, if back { "returning" } else { "going" });
     Ok(left)
 }
 
@@ -551,13 +585,13 @@ fn main() {
     let on_robot = go1_proto::lockout::local_or_robot(&[&listen]);
     let token = env("GO1_API_TOKEN", "");
     // GO1_CAMERAS="face=http://192.168.123.13:8780/face.jpg,left=http://..."
-    if !on_robot && !env("GO1_CAMERAS", "").is_empty() { panic!("Go1 hardware locked out: simulation images only"); }
     let cameras: Vec<(String, String)> = env("GO1_CAMERAS", "")
         .split(',')
         .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
         .collect();
+    if !on_robot && !cameras.iter().all(|c| c.1.starts_with("http://127.0.0.1:")) { panic!("Go1 hardware locked out: simulation images only"); }
 
-    let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, policy: None, last_rx: None, route: None, trail: Trail::default(), mission: "none", sight: Sight::default() }));
+    let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, policy: None, last_rx: None, route: None, trail: Trail::default(), dock: None, mission: "none", sight: Sight::default(), marker_eye: false }));
     let backend = env("GO1_BACKEND", "sport");
     let policy = backend == "policy";
     // On the robot only our own controller: the sport backend would start Unitree's.
@@ -588,6 +622,17 @@ fn main() {
                 let step = env("GO1_MAX_STEP", "0.08").parse::<f32>().ok().filter(|v| (0.02..=0.15).contains(v)).expect("GO1_MAX_STEP must be 0.02 to 0.15");
                 let shared = shared.clone();
                 std::thread::spawn(move || sight_loop(shared, points, step, Duration::from_millis(delay)));
+            }
+            // GO1_MARKER_LENS: calibration file of the face camera (cameras/make_maps.py). With it /goto can end at a marker.
+            // GO1_PICTURE_DELAY: age of a picture when go1-cam has answered, ms.
+            let lens = env("GO1_MARKER_LENS", "");
+            if !lens.is_empty() {
+                let lens = go1_marker::Lens::read(&std::fs::read(&lens).expect("GO1_MARKER_LENS")).expect("GO1_MARKER_LENS is not a calibration file");
+                let url = cameras.iter().find(|c| c.0 == "face").expect("GO1_MARKER_LENS needs face in GO1_CAMERAS").1.clone();
+                let delay = env("GO1_PICTURE_DELAY", "0").parse().ok().filter(|v| *v <= 500).expect("GO1_PICTURE_DELAY must be 0 to 500 ms");
+                shared.lock().unwrap().marker_eye = true;
+                let shared = shared.clone();
+                std::thread::spawn(move || marker::marker_loop(shared, url, lens, Duration::from_millis(delay)));
             }
             std::thread::spawn(move || policy_loop(shared, addr, [max_vx, max_vy, max_yaw]));
         } else {

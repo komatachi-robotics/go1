@@ -553,6 +553,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "go1-marker"
+version = "0.2.0"
+dependencies = [
+ "jpeg-decoder",
+]
+
+[[package]]
 name = "go1-nav"
 version = "0.2.0"
 dependencies = [
@@ -603,6 +610,7 @@ dependencies = [
 name = "go1d"
 version = "0.2.0"
 dependencies = [
+ "go1-marker",
  "go1-nav",
  "go1-proto",
  "go1-terrain",
@@ -932,6 +940,12 @@ dependencies = [
  "getrandom 0.4.4",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
 
 [[package]]
 name = "jpeg-encoder"

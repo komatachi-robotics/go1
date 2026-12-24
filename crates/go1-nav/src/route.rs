@@ -62,6 +62,10 @@ impl Route {
         dist(p, rest[0]) + rest.windows(2).map(|w| dist(w[0], w[1])).sum::<f32>()
     }
 
+    /// The last point was measured: go there instead.
+    pub fn end_at(&mut self, p: Point) { if let Some(last) = self.points.last_mut() { *last = p; } }
+    pub fn on_last(&self) -> bool { self.next + 1 == self.points.len() }
+
     /// Where a path planner should go now, and how near is enough. On a trail 1.5 m ahead.
     pub fn target(&self, p: Point) -> (Point, f32) {
         let last = self.points.len() - 1;

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/go1-policy","crates/go1-proto", "crates/go1d", "crates/go1-relay", "crates/go1ctl", "crates/go1-agent", "crates/go1-terrain", "crates/go1-low", "crates/go1-core", "crates/go1-cam", "crates/go1-face", "crates/go1-nav", "crates/go1-link", "crates/go1-start"]
+    "crates/go1-policy","crates/go1-proto", "crates/go1d", "crates/go1-relay", "crates/go1ctl", "crates/go1-agent", "crates/go1-terrain", "crates/go1-low", "crates/go1-core", "crates/go1-cam", "crates/go1-face", "crates/go1-nav", "crates/go1-link", "crates/go1-marker", "crates/go1-start"]
 
 [workspace.package]
 version = "0.2.0"

@@ -138,6 +138,17 @@ def floor(left, right, up, fb, depth):
     return n, np.median(far[near]), best.mean()
 
 
+def write_map(path, number, eyes, fb, rot, zoom, mount, at):
+    """The file that `eye` and go1d read: mounting, then for each eye the place of each pixel of the straight view."""
+    x, y = rays(W, H, FX, FY)
+    tables = []
+    for lens, r, z, side in ((eyes[0], rot, zoom, 0), (eyes[1], np.zeros(3), 0., 928)):
+        u, v = project(lens, x, y, r, z)
+        u, v = np.round(np.clip(u, 0, 926.9) * 32).astype(int) + side * 32, np.round(np.clip(v, 0, 798.9) * 32).astype(int)
+        tables.append((((v >> 5) * 1856 + (u >> 5)) << 10 | (v & 31) << 5 | u & 31).astype("<u4").tobytes())
+    Path(path).write_bytes(struct.pack("<4sifff9f3f16s", b"EYE1", number, fb, FX, FY, *mount.ravel(), *at, USB[number].encode()) + b"".join(tables))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("catalog", type=Path); p.add_argument("pairs", type=Path); p.add_argument("out", type=Path)
@@ -166,15 +177,8 @@ def main():
               f"mounting corrected by {np.degrees(np.arcsin(s)):.1f} deg, trunk {found[i][6] * 1000:.0f} mm above the floor")
     height = np.median([f[6] for f in found.values()])
     a.out.mkdir(exist_ok=True)
-    x, y = rays(W, H, FX, FY)
     for i, (eyes, fb, rot, zoom, mount, at, h) in found.items():
-        head = struct.pack("<4sifff9f3f16s", b"EYE1", i, fb, FX, FY, *mount.ravel(), *(at + up * (h - height)), USB[i].encode())
-        tables = []
-        for lens, r, z, side in ((eyes[0], rot, zoom, 0), (eyes[1], np.zeros(3), 0., 928)):
-            u, v = project(lens, x, y, r, z)
-            u, v = np.round(np.clip(u, 0, 926.9) * 32).astype(int) + side * 32, np.round(np.clip(v, 0, 798.9) * 32).astype(int)
-            tables.append((((v >> 5) * 1856 + (u >> 5)) << 10 | (v & 31) << 5 | u & 31).astype("<u4").tobytes())
-        (a.out / f"camera{i}.map").write_bytes(head + b"".join(tables))
+        write_map(a.out / f"camera{i}.map", i, eyes, fb, rot, zoom, mount, at + up * (h - height))
     print(f"trunk {height * 1000:.0f} mm above the floor (median); all cameras moved to it")
 
 
