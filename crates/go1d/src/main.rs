@@ -176,21 +176,23 @@ fn brake(s: &mut Shared) {
 }
 
 /// One 50 Hz step of the mission: speed forward and left, and turn. Ends it when the robot arrives or cannot go on.
-fn mission_step(s: &mut Shared) -> [f32; 3] {
+/// None: stand still on all feet.
+fn mission_step(s: &mut Shared) -> Option<[f32; 3]> {
     let fresh = s.last_rx.is_some_and(|t| t.elapsed() < Duration::from_millis(200));
-    let Some(p) = s.policy.filter(|_| fresh) else { return [0.0; 3] };
+    let Some(p) = s.policy.filter(|_| fresh) else { return Some([0.0; 3]) };
     let here = [p.position[0], p.position[1]];
     if matches!(p.phase, Phase::Standing | Phase::Walking) { s.trail.add(here); }
-    if s.goal != Goal::Mission { return [0.0; 3]; }
+    if s.goal != Goal::Mission { return Some([0.0; 3]); }
+    if matches!(p.phase, Phase::Standing | Phase::Walking | Phase::StandingUp) && s.dock.as_mut().is_some_and(|d| d.settling(0.02)) { return None; }
     // With cameras: only walk on a planned way. Wait while there is none; end the mission if that lasts.
     let sees = s.sight.at.map(|t| t.elapsed());
     let end = match (p.phase, s.route.as_mut()) {
         (Phase::Standing | Phase::Walking, Some(_)) if sees.is_some_and(|t| t > Duration::from_millis(600)) => {
-            if sees.unwrap() < Duration::from_secs(5) { return [0.0; 3]; }
+            if sees.unwrap() < Duration::from_secs(5) { return Some([0.0; 3]); }
             "blind"
         }
         (Phase::Standing | Phase::Walking, Some(_)) if sees.is_some() && s.sight.via.is_none() => {
-            if s.sight.blocked.is_none_or(|t| t.elapsed() < Duration::from_secs(5)) { return [0.0; 3]; }
+            if s.sight.blocked.is_none_or(|t| t.elapsed() < Duration::from_secs(5)) { return Some([0.0; 3]); }
             "blocked"
         }
         (Phase::Standing | Phase::Walking, Some(route)) => {
@@ -199,22 +201,23 @@ fn mission_step(s: &mut Shared) -> [f32; 3] {
                 d.step(here, p.rpy[2], |way| go1_nav::plan::free(&s.sight.walls, here, p.rpy[2], way), 0.02)
             });
             match near {
-                dock::Step::Go(v) => return v,
+                dock::Step::Go(v) => return Some(v),
+                dock::Step::Stand => return None,
                 dock::Step::Arrived => "arrived",
                 dock::Step::Missed => "stuck",
                 dock::Step::Far => match route.step(here, p.rpy[2], s.sight.via, 0.02) {
-                    Step::Go(v, w) => return [v, 0., w],
-                    Step::Arrived if s.dock.as_mut().is_some_and(|d| d.look_around(p.rpy[2])) => return [0.; 3],
+                    Step::Go(v, w) => return Some([v, 0., w]),
+                    Step::Arrived if s.dock.as_mut().is_some_and(|d| d.look_around(p.rpy[2])) => return Some([0.; 3]),
                     Step::Arrived => "arrived",
                     Step::Stuck => "stuck",
                 },
             }
         }
-        (Phase::StandingUp, Some(_)) => return [0.0; 3],
+        (Phase::StandingUp, Some(_)) => return Some([0.0; 3]),
         _ => "stopped",
     };
     (s.goal, s.route, s.mission) = (Goal::Stand, None, end);
-    [0.0; 3]
+    Some([0.0; 3])
 }
 
 /// Camera points to a height map around the robot, and 10 times per second what is in the way, and a way for the mission.
@@ -328,7 +331,10 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String, limits: [f32; 3]) {
                 Goal::Passive => PolicyCmd { seq, action: Action::Passive, ..Default::default() },
                 Goal::Stand => PolicyCmd { seq, action: Action::Stand, ..Default::default() },
                 Goal::Jump { height, length, .. } => PolicyCmd { seq, action: Action::Jump, vx: length, height, ..Default::default() },
-                Goal::Mission => PolicyCmd { seq, action: Action::Walk, vx: mission[0], vy: mission[1], yaw: mission[2], ..Default::default() },
+                Goal::Mission => match mission {
+                    Some([vx, vy, yaw]) => PolicyCmd { seq, action: Action::Walk, vx, vy, yaw, ..Default::default() },
+                    None => PolicyCmd { seq, action: Action::Stand, ..Default::default() },
+                },
                 Goal::GetUp { .. } => PolicyCmd { seq, action: Action::GetUp, ..Default::default() },
                 Goal::LieDown { .. } => PolicyCmd { seq, action: Action::LieDown, ..Default::default() },
                 Goal::Move { cmd, .. } => PolicyCmd {
