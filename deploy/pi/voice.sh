@@ -9,7 +9,7 @@ on() { ssh -o BatchMode=yes -o ConnectTimeout=8 -o LogLevel=ERROR "${GO1_PI:-pi@
 case $1 in
   on) [ -f "$2/silero_vad.onnx" ] || { sed -n 2,5p "$0"; exit 1; }
       COPYFILE_DISABLE=1 tar -cf - -C "$target" go1-voice go1-body -C "$here" go1-voice.service go1-body.service \
-        -C "$(cd "$2" && pwd)" melspectrogram.onnx embedding_model.onnx silero_vad.onnx libonnxruntime.so |
+        -C "$(cd "$2" && pwd)" melspectrogram.onnx embedding_model.onnx silero_vad.onnx speaker.onnx libonnxruntime.so |
       on 'set -e; d=~/go1/voice; mkdir -p -m 700 $d $d/new; tar xmf - -C $d/new; sudo -n mv $d/new/*.service /etc/systemd/system/; sudo -n chown root:root /etc/systemd/system/go1-voice.service /etc/systemd/system/go1-body.service
           mv $d/new/* $d/; rmdir $d/new; sync; sudo -n systemctl daemon-reload; sudo -n systemctl enable -q go1-voice go1-body
           if [ -f $d/keys.env ]; then sudo -n systemctl restart go1-voice go1-body; sleep 2; systemctl is-active go1-voice go1-body; else echo "installed; now: deploy/pi/voice.sh keys"; fi';;

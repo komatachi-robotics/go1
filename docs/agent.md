@@ -34,6 +34,15 @@ flowchart LR
 - Set `LIVE_KEY` to a Gemini API key. Without the key or without an answer, the slower way works: speech to text, agent, text to speech.
 - `go1-voice echo FILE` plays speech and shows how much of it the canceller leaves.
 
+## Whose voice
+
+In a live conversation the robot tells its owner from other people. Say "learn my voice" and talk for 20 s. A network on the
+robot (WeSpeaker CAM++) turns speech into 512 numbers; only those of the owner are stored, in `owner.voice` on the robot. The
+voice model hears "your owner" or "someone else", and each order to the agent says who spoke. So the agent can refuse to
+move for a stranger. Once a voice is learned, only that voice can change it; delete the file to start again.
+
+This is a help, not a lock: a recording can fool it, and a word of less than 1.5 s counts for the last known speaker.
+
 ## Install
 
 `go1-body` is an MCP server (Streamable HTTP, `/mcp`, bearer key). `go1-voice` needs an agent and a speech service with
@@ -41,7 +50,8 @@ OpenAI-style APIs. Tried with Hermes Agent and DeepInfra.
 
 1. Put into one directory: `libonnxruntime.so` for aarch64 ([ONNX Runtime](https://github.com/microsoft/onnxruntime), tried with 1.28.2),
    `melspectrogram.onnx` and `embedding_model.onnx` of [openWakeWord](https://github.com/dscripka/openWakeWord/releases/tag/v0.5.1),
-   `silero_vad.onnx` of [Silero VAD](https://github.com/snakers4/silero-vad).
+   `silero_vad.onnx` of [Silero VAD](https://github.com/snakers4/silero-vad), and as `speaker.onnx` the file `voxceleb_CAM++_LM.onnx` of
+   [WeSpeaker](https://huggingface.co/Wespeaker/wespeaker-voxceleb-campplus-LM).
 2. `make arm`, `deploy/nano/face.sh on`, `deploy/pi/voice.sh on <directory>`, `deploy/pi/voice.sh keys`.
 3. Give the agent the MCP address `http://<robot>:8020/mcp` and the key. Use a private network, such as a VPN.
 
@@ -70,6 +80,10 @@ Speech to text in the same noise: 7 to 10 % wrong words. Full chain with real AP
 the sentence. Live conversation with the real service: first sound 0.6 s after the end of the sentence. Echo canceller on the real robot at full
 volume: own voice from -16 dB to -50 dB, the level of the motor noise; none of 13 s was taken for speech; 7 % of one core.
 Two people speaking at once has not been measured.
+
+Owner's voice: 45 computer voices in artificial noise of the robot, learned from 5 sentences, noise 5 dB below the voice. With 3 s of
+speech 98 % of the owner's sentences are found when 1 % of the strangers pass, with 1.5 s 90 %. Real people and a street are not
+measured yet. One judgement of 2 s takes 0.44 s on the Raspberry Pi.
 
 On the real robot, without motor permission, computer voices from its own speaker
 woke it over its real noise; the agent told the charge and described the room. **Not yet there:** any movement.
