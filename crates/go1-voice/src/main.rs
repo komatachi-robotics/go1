@@ -69,6 +69,13 @@ fn wav(x: &[f32]) -> Vec<u8> {
 trait I16 { fn to_le_i16(self) -> [u8; 2]; }
 impl I16 for f32 { fn to_le_i16(self) -> [u8; 2] { (self as i16).to_le_bytes() } }
 
+/// "Stop", also with the name before or after it, and nothing else.
+fn only_stop(said: &str) -> bool {
+    let words: Vec<String> = said.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+    let stop = |w: &String| ["stop", "стоп", "стій"].contains(&w.as_str());
+    words.iter().any(stop) && words.iter().all(|w| stop(w) || ["hey", "hermes", "robot", "now", "гермес", "хермес"].contains(&w.as_str()))
+}
+
 /// Take the first complete sentence out of the text that has come so far.
 fn sentence(text: &mut String) -> Option<String> {
     let mut chars = text.char_indices().peekable();
@@ -187,8 +194,7 @@ impl Voice {
         eprintln!("go1-voice: {:.1} s heard {said:?}", since());
         if !said.chars().any(char::is_alphanumeric) || !self.live(turn) { return; }
         // A plain "stop" does not wait for the agent.
-        let plain: String = said.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
-        if ["stop", "stopstop", "стоп", "стій"].contains(&plain.as_str()) { return self.halt(); }
+        if only_stop(&said) { return self.halt(); }
         // Speaking in its own thread: the next sentence is made while this one plays.
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         let me = self.clone();
@@ -275,7 +281,7 @@ fn bench(files: &[String]) {
 fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, mut mic: TcpStream) -> std::io::Error {
     let _ = mic.set_read_timeout(Some(Duration::from_secs(3)));
     let mut take = None::<Take>;
-    let (mut last, mut quiet) = (wake::Scores::default(), Instant::now());
+    let (mut last, mut older, mut quiet) = (wake::Scores::default(), 0f32, Instant::now());
     let mut busy: Option<std::thread::JoinHandle<()>> = None;
     let mut before = VecDeque::new();
     let mut raw = [0u8; PIECE * 2];
@@ -284,15 +290,15 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, mut mic: TcpStream) -> std::i
         let x: Vec<f32> = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
         let (speech, said) = match ears.speech(&x).and_then(|s| Ok((s, ears.hear(&x)?))) { Ok(r) => r, Err(e) => return std::io::Error::other(e.to_string()) };
         let speech = speech > 0.4;
-        // A phrase counts once, and only when two steps of 80 ms agree.
+        // A phrase counts once, and only when two steps of 80 ms agree. For stop, two of three: one may dip in the noise.
         let mut phrase = None;
         if let Some(s) = said {
             if s.wake.max(s.stop) > 0.1 { eprintln!("go1-voice: phrase? wake {:.2} stop {:.2}", s.wake, s.stop); }
             if quiet.elapsed() > Duration::from_secs(1) {
-                if s.stop.min(last.stop) > STOP_AT { phrase = Some("stop") } else if s.wake.min(last.wake) > WAKE_AT { phrase = Some("wake") }
+                if s.stop > STOP_AT && last.stop.max(older) > STOP_AT { phrase = Some("stop") } else if s.wake.min(last.wake) > WAKE_AT { phrase = Some("wake") }
                 if phrase.is_some() { quiet = Instant::now(); }
             }
-            last = s;
+            (older, last) = (last.stop, s);
         }
         match phrase {
             Some("stop") => { v.cut(); v.halt(); (take, busy) = (None, None); v.light("auto"); }
@@ -340,6 +346,12 @@ mod tests {
         assert_eq!((sentence(&mut t), &t[..]), (None, "Yes"));
         let mut t = String::from("\n\nПривіт, Андрію!\nТак");
         assert_eq!(sentence(&mut t).as_deref(), Some("Привіт, Андрію!"));
+    }
+
+    #[test]
+    fn stop_with_the_name_is_stop() {
+        for s in ["Stop.", "Hermes, stop!", "Hey Hermes, stop, stop.", "Стоп!"] { assert!(only_stop(s), "{s}"); }
+        for s in ["Hermes.", "", "Do not stop.", "Where is the bus stop?"] { assert!(!only_stop(s), "{s}"); }
     }
 
     #[test]
