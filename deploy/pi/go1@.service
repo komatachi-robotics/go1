@@ -5,9 +5,9 @@ After=network.target
 StartLimitIntervalSec=0
 
 [Service]
-WorkingDirectory=/home/pi/go1/service
-EnvironmentFile=/home/pi/go1/service/go1.env
-ExecStart=/home/pi/go1/service/go1-start %i --robot
+WorkingDirectory=/home/pi/go1/service/current
+EnvironmentFile=/home/pi/go1/service/current/go1.env
+ExecStart=/home/pi/go1/service/current/go1-start %i --robot
 # Only go1-start gets the signal: it brakes the joints for 3 s first.
 KillMode=mixed
 TimeoutStopSec=10

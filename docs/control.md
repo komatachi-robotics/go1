@@ -385,6 +385,8 @@ the Unitree SDK, and what the receiver sends when the remote is out of reach. Ch
 make arm
 deploy/pi/start.sh watch    # no motor permission: state, map, lights
 deploy/pi/start.sh drive    # with motor permission, from the next power-on
+deploy/pi/start.sh update   # the version built here, same mode: docs/updates.md
+deploy/pi/start.sh back     # the version before
 deploy/pi/start.sh state
 deploy/pi/start.sh off
 ```
