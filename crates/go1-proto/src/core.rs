@@ -10,6 +10,9 @@ pub fn charge_permits_motion(soc: u8, active: bool) -> bool {
     (minimum..=100).contains(&soc)
 }
 
+/// A low battery stays low until somebody changes it: starting again does not help. An unreadable one (0) may come back.
+pub fn battery_empty(soc: u8) -> bool { soc > 0 && !charge_permits_motion(soc, false) && soc <= 100 }
+
 pub const CORE_PORT: u16 = 8010;
 pub const TARGET_MAGIC: [u8; 4] = *b"G1LC";
 pub const STOP_MAGIC: [u8; 4] = *b"G1ST";
