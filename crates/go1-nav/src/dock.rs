@@ -12,8 +12,8 @@ const LEAST: usize = 4;
 const SPREAD: (f32, f32) = (0.3, 0.35);
 /// Docking begins at this distance, m.
 const NEAR: f32 = 0.5;
-/// There: m and rad.
-const THERE: (f32, f32) = (0.03, 0.03);
+/// There: m and rad. The robot sets its feet 2 to 5 cm short when it stops, so this is small.
+const THERE: (f32, f32) = (0.015, 0.03);
 /// After this time, s, the place reached must do, if it is within GOOD, m and rad.
 const LONG: f32 = 15.;
 const GOOD: (f32, f32) = (0.1, 0.087);

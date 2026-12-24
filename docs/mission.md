@@ -64,8 +64,37 @@ or blocks. A shin touching within 6 cm of its foot counts as the foot.
 `explore` tests only the way finding, without legs and physics: the real map, planner and route code on 200 random layouts in
 two minutes. On 300 layouts, 290 of the 294 possible ones were delivered. 2 ended in a safe stop, 1 in the trench and 1 in a pit.
 
-Open: the robot stops about 0.5 m before the station, because its legs measure 3 to 4 % too long. The way back has no such
-error, since it follows its own way.
+The legs measure 3 to 4 % too long. Without a marker the robot therefore stops about 0.5 m before the station. The way back
+has no such error, since it follows its own way.
+
+## Station with a marker
+
+```sh
+go1ctl goto 12 0 marker=7      # to about x = 12 m, then to the place 1 m before marker 7, with the nose to it
+python -c "import cv2; cv2.imwrite('7.png', cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), 7, 1800))"
+```
+
+- Print the marker with a black square of 0.36 m on white, with at least 6 cm of white around it (0.5 x 0.5 m). It hangs
+  upright, with its middle about 0.35 m above the ground.
+- While such a mission runs, `go1d` takes the front picture from `go1-cam` (`face` in `GO1_CAMERAS`), the same way as its
+  page does. `go1-marker` finds the corners and the number. With the calibration file of `eye` and the roll and pitch of the
+  IMU this gives the place and the heading of the marker.
+- A sighting counts only with the right number, within 3 m, within 1.5 m of the ordered place, and not in a fast turn. At
+  least 4 of the last 9 must agree within 0.3 m and 20 degrees. The middle one of them moves the end of the route.
+- In the last 0.5 m the robot turns its nose to the marker and may walk sideways. Its obstacle stop stays on. If it is not
+  there after 15 s, the mission ends as `stuck`.
+- If the marker is not seen, the mission ends at the ordered place, as without a marker. `GET /state` shows
+  `mission.marker.place`: null until the marker is sure.
+- Settings of `go1d`: `GO1_MARKER_LENS`, the calibration file of the face camera, and `GO1_PICTURE_DELAY`, the age of a
+  picture when `go1-cam` has answered, in ms.
+
+RESULTS
+
+To test a picture of the real camera: `cargo run --release -p go1-marker --example find -- camera1.map face.jpg`.
+
+**Not yet on the robot.** It needs there: the printed board, `camera1.map` on the Pi, and the measured age of a picture.
+The front camera is known to measure the distance of the floor wrong ([perception](perception.md)), so the place found must be
+checked with a tape measure first.
 
 ## Orders over bad radio
 
