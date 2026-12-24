@@ -48,5 +48,5 @@ heard, in artificial noise with the measured spectrum:
 | "Hermes, stop" | 85 % | 12 |
 
 Speech to text in the same noise: 7 to 10 % wrong words. Full chain with real APIs: first spoken word about 4 s after the end of
-the sentence. On the real robot, without motor permission, the agent read battery and posture and described the pictures of its
-cameras. **Not yet there:** a spoken conversation, and any movement.
+the sentence. On the real robot, without motor permission, computer voices from its own speaker
+woke it over its real noise; the agent told the charge and described the room. **Not yet there:** any movement.
