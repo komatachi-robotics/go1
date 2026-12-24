@@ -7,3 +7,4 @@ license.workspace = true
 
 [dev-dependencies]
 go1-proto = { path = "../go1-proto" }
+go1-terrain = { path = "../go1-terrain" }

@@ -27,6 +27,8 @@ With `GO1_POINTS_LISTEN` set, `go1d` takes ground points from a camera (`crates/
 12 m height map around the robot, and plans a way 5 times per second.
 
 - A step higher or deeper than `GO1_MAX_STEP` (0.08 m) is blocked, with room for the body.
+- Ground steeper than 24 degrees is blocked too. The walking policy was trained to 15 degrees.
+- The robot keeps its chosen way unless another one is clearly shorter. Unseen ground right beside it is expensive: it turns and looks first.
 - Ground that the camera should see but does not is a hole. The edge of a trench hides its bottom.
 - The legs measure height with a drift of up to 3 cm per second. Each picture is compared with the map, which removes it.
 - The legs measure distance 1 to 3 % too long, checked in simulation with two gaits. A swinging leg needs torque that looks
@@ -41,6 +43,29 @@ stereo camera with 2 m range and noise. The target is 6 m away. Five of five run
 way in 21 to 24 s, 29 to 31 cm from the target and 11 to 12 cm from the start after the return.
 
 The trench is walked around, not crossed. The real cameras send these points since 2026-12-24 ([perception](perception.md)). The robot has not walked with them yet.
+
+## Delivery over broken ground
+
+```sh
+python sim/delivery.py 1 2 3                                          # layouts; writes ~/go1/runs/delivery
+python sim/delivery_film.py ~/go1/runs/delivery/layout1.npz film.mp4  # film of a recording
+python sim/world.py 200 | cargo run --release -p go1-nav --example explore
+```
+
+The station is 12 m away. Between: uneven ground, craters to 35 cm deep, blocks, and an open trench 0.6 m wide and deep
+that can only be crossed where rubble fills it. The robot carries 2 kg, stands 5 s at the station, hands the load over and
+comes back. It knows only where the station is, uses its simulated front camera and its own position estimate, and nobody
+drives.
+
+With full physics and the real programs, 8 of 8 layouts in the last round (5, 12 to 16, 143, 249): out in 28 to 106 s, back in
+30 to 48 s, 13 to 19 cm from the start at the end, tilt at most 11 degrees, no contact of the body or the shins with ground
+or blocks. A shin touching within 6 cm of its foot counts as the foot.
+
+`explore` tests only the way finding, without legs and physics: the real map, planner and route code on 200 random layouts in
+two minutes. On 300 layouts, 290 of the 294 possible ones were delivered. 2 ended in a safe stop, 1 in the trench and 1 in a pit.
+
+Open: the robot stops about 0.5 m before the station, because its legs measure 3 to 4 % too long. The way back has no such
+error, since it follows its own way.
 
 ## Orders over bad radio
 

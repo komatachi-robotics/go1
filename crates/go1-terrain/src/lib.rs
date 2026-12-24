@@ -34,7 +34,7 @@ impl Pose {
         }
     }
     #[inline(always)]
-    fn apply(&self, p: &[f32; 3]) -> [f32; 3] {
+    pub fn apply(&self, p: &[f32; 3]) -> [f32; 3] {
         let r = &self.r;
         [
             r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + self.t[0],
