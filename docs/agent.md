@@ -32,6 +32,9 @@ flowchart LR
 - You can speak into its speech: it is quiet at once. "Stop" is found on the robot and also in the text of the voice model.
 - While the agent works the voice model talks on. It gets the answer when it is ready.
 - Set `LIVE_KEY` to a Gemini API key, and `LIVE_LANGUAGES` to what people around the robot speak: `en-US,uk-UA`. Without the key or without an answer, the slower way works: speech to text, agent, text to speech.
+- During a conversation the voice model gets the state of the body in words and one picture of each camera: at the start and after
+  each own speech. So it answers "what do you see" and "how are you" in about one second, without the agent. These pictures go to
+  Google. `LIVE_EYES=0` sends no pictures, only the state.
 - `go1-voice echo FILE` plays speech and shows how much of it the canceller leaves.
 
 ## Whose voice

@@ -18,11 +18,13 @@
 //!   LIVE_KEY  LIVE_MODEL  LIVE_VOICE  LIVE_URL       live conversation
 //!   LIVE_LANGUAGES   what people here speak, the usual one first: en-US,uk-UA. Without it short words are taken for other languages
 //!   LIVE_GAIN        louder speech, 1 = as it comes. Too loud, and the robot does not hear you interrupt
+//!   LIVE_EYES        0: no camera pictures to the voice model, only the state of the body
 //!   LIVE_IDLE_S      silence that ends it, 8         LIVE_MINUTES     most minutes in 24 h, 60
 //!   TTS_GAIN         louder speech, 1 = as it comes
 //!   GREETINGS        what the robot says when it hears only its name, one of them, separated by |
 //!   AGENT_URL        OpenAI-style API of the agent, .../v1       AGENT_KEY   AGENT_MODEL
 
+mod feel;
 mod live;
 mod speaker;
 mod wake;
@@ -136,7 +138,7 @@ fn models() -> Result<wake::Models, wake::Fail> { wake::Models::open(&dir()) }
 /// The way to the thread that tells voices apart.
 struct Ears { jobs: std::sync::mpsc::Sender<speaker::Job>, found: std::sync::mpsc::Receiver<speaker::Found>, knows: bool }
 
-struct LiveSet { url: String, key: String, model: String, voice: String, idle: Duration, budget: Duration, gain: f32, languages: String }
+struct LiveSet { url: String, key: String, model: String, voice: String, idle: Duration, budget: Duration, gain: f32, languages: String, feeling: Arc<Mutex<Option<feel::Feeling>>> }
 
 struct Voice {
     speech_url: String, speech_key: String, stt: String, tts: String, tts_voice: String,
@@ -316,7 +318,7 @@ fn main() {
         speech_url: trim(env("SPEECH_URL", "https://api.deepinfra.com/v1/openai")), speech_key: need("SPEECH_KEY"),
         stt: env("STT_MODEL", "openai/whisper-large-v3"), tts: env("TTS_MODEL", "Qwen/Qwen3-TTS"), tts_voice: env("TTS_VOICE", ""),
         live: std::env::var("LIVE_KEY").ok().filter(|k| !k.is_empty()).map(|key| LiveSet {
-            languages: env("LIVE_LANGUAGES", "en-US"),
+            languages: env("LIVE_LANGUAGES", "en-US"), feeling: feel::watch(env("GO1_API", "127.0.0.1:8000"), env("LIVE_EYES", "1") != "0"),
             gain: env("LIVE_GAIN", "1").parse().unwrap_or(1.),
             url: env("LIVE_URL", live::URL), key, model: env("LIVE_MODEL", "gemini-live-1"), voice: env("LIVE_VOICE", "Algenib"),
             idle: Duration::from_secs(env("LIVE_IDLE_S", "8").parse().unwrap_or(8)), budget: Duration::from_secs(60 * env("LIVE_MINUTES", "60").parse().unwrap_or(60)),
@@ -407,7 +409,7 @@ struct Talk {
     up: std::sync::mpsc::Sender<live::Up>, down: std::sync::mpsc::Receiver<live::Down>,
     turn: u64, play: VecDeque<u8>, echo: live::Echo, level: live::Level,
     heard_s: f32, loud: f32, own: f32, begin: Instant, active: Instant, spoke: Instant, ready: bool, greeted: bool, asked: Arc<AtomicU64>, answers: (std::sync::mpsc::Sender<live::Up>, std::sync::mpsc::Receiver<live::Up>), next: Option<live::Up>, sounded: Instant, heard: String, said: String,
-    ear: speaker::Ear, speaks: Option<speaker::Who>, learn: Option<Vec<f32>>,
+    ear: speaker::Ear, speaks: Option<speaker::Who>, learn: Option<Vec<f32>>, felt: Instant, owed: Instant,
 }
 
 impl Talk {
@@ -415,10 +417,21 @@ impl Talk {
         let (up, down) = live::start(set.url.clone(), set.key.clone(), set.model.clone(), set.voice.clone(), set.languages.clone());
         let (now, mut level) = (Instant::now(), live::Level::new());
         if let Some(e) = who { while e.found.try_recv().is_ok() {} } // of the last conversation
-        let _ = up.send(live::Up::Sound(level.set(&before.iter().copied().collect::<Vec<_>>())));
-        Talk { up, down, turn: v.turn.fetch_add(1, Ordering::SeqCst) + 1, play: VecDeque::new(), echo: live::Echo::new(), level,
+        let sound = live::Up::Sound(level.set(&before.iter().copied().collect::<Vec<_>>()));
+        let mut t = Talk { up, down, turn: v.turn.fetch_add(1, Ordering::SeqCst) + 1, play: VecDeque::new(), echo: live::Echo::new(), level,
             heard_s: 0., loud: 0., own: 0., begin: now, active: now, spoke: now, ready: false, greeted: false, asked: Arc::default(), answers: std::sync::mpsc::channel(), next: None, sounded: now, heard: String::new(), said: String::new(),
-            ear: Default::default(), speaks: None, learn: None }
+            ear: Default::default(), speaks: None, learn: None, felt: now, owed: now };
+        t.feel(set); // before the question
+        let _ = t.up.send(sound);
+        t
+    }
+
+    /// Give the newest feeling to the voice model.
+    fn feel(&mut self, set: &LiveSet) {
+        self.felt = Instant::now();
+        let Some(f) = set.feeling.lock().unwrap().clone() else { return };
+        eprintln!("go1-voice: {:.1} s feels {:?}, {} pictures", self.begin.elapsed().as_secs_f32(), f.body, f.pictures.len());
+        let _ = self.up.send(live::Up::Feel(f));
     }
 
     /// Play the next piece and take it out of the microphone.
@@ -462,6 +475,7 @@ impl Talk {
                 speaker::Found::Learned(ok) => {
                     eprintln!("go1-voice: owner's voice {}", if ok { "learned" } else { "not learned: more than one voice, or too much noise" });
                     if ok { (e.knows, self.speaks) = (true, Some(speaker::Who::Owner)); }
+                    self.owed = Instant::now();
                     let _ = self.up.send(live::Up::Tell(if ok { "[You have learned your owner's voice. Tell them.]" } else { "[Learning failed: too much noise or several voices. Tell them to try again in a quieter place.]" }.into()));
                 }
             }
@@ -492,6 +506,7 @@ impl Talk {
                 live::Down::Said(t) => self.said.push_str(&t),
                 live::Down::Call { id, name, request } => {
                     self.log();
+                    self.owed = now;
                     if name == "stop" { v.halt(); let _ = self.up.send(live::Up::Answer { id, name, text: "stopped".into() }); continue; }
                     if name == "learn_voice" {
                         let text = match who {
@@ -529,11 +544,14 @@ impl Talk {
         if self.next.is_none() { self.next = self.answers.1.try_recv().ok(); }
         if self.next.is_some() {
             self.active = now;
-            if self.play.is_empty() && self.sounded.elapsed() > Duration::from_millis(400) && self.spoke.elapsed() > Duration::from_millis(600) { let _ = self.up.send(self.next.take().unwrap()); }
+            if self.play.is_empty() && self.sounded.elapsed() > Duration::from_millis(400) && self.spoke.elapsed() > Duration::from_millis(600) { self.owed = now; let _ = self.up.send(self.next.take().unwrap()); }
         }
+        // After each own speech look and feel again. Only while the model owes nobody an answer: it would end that answer.
+        if self.ready && self.play.is_empty() && self.sounded > self.spoke.max(self.owed).max(self.felt) && self.sounded.elapsed() > Duration::from_millis(400)
+            && self.asked.load(Ordering::SeqCst) == 0 && self.next.is_none() { self.feel(set); }
         // Only the name was said: answer to it, once. While somebody still speaks, wait.
         if self.ready && !self.greeted && self.begin.elapsed() > Duration::from_millis(2200) && self.spoke.elapsed() > Duration::from_millis(1200) {
-            self.greeted = true;
+            (self.greeted, self.owed) = (true, now);
             eprintln!("go1-voice: {:.1} s only the name", self.begin.elapsed().as_secs_f32());
             let _ = self.up.send(live::Up::Tell("[Your owner or somebody else called your name and waits. Answer in two to five words, as a greeting.]".into()));
         }
