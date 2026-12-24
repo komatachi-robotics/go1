@@ -150,6 +150,31 @@ impl CoreState {
     }
 }
 
+/// The leg angles from which driving may start, rad: hip outward, thigh, calf. That is the robot lying folded.
+const FOLDED: [std::ops::RangeInclusive<f32>; 3] = [-0.5..=0.8, 1.0..=1.45, -2.9..=-2.6];
+
+/// Is this leg folded? `leg`: 0 to 3, front right, front left, rear right, rear left. NaN is not.
+pub fn leg_folded(leg: usize, q: [f32; 3]) -> bool { unfolded(leg, q).is_none() }
+
+/// What must change on this leg before the robot may start, in words. None: nothing.
+pub fn unfolded(leg: usize, q: [f32; 3]) -> Option<String> {
+    let q = [if leg % 2 == 1 { q[0] } else { -q[0] }, q[1], q[2]];
+    let k = (0..3).find(|&k| !FOLDED[k].contains(&q[k]))?;
+    let low = q[k] < *FOLDED[k].start();
+    let name = ["front right", "front left", "rear right", "rear left"][leg];
+    let what = match (k, low) {
+        _ if !q[k].is_finite() => "gives no angle",
+        (0, true) => "leans inward, move it outward",
+        (0, false) => "leans outward too far, move it inward",
+        (1, true) => "has its knee too far back, move the knee forward and up",
+        (1, false) => "has its knee too far forward, move the knee back",
+        (_, true) => "is folded too tightly or its knee zero is wrong, open the knee a little",
+        _ => "is not folded, close the knee",
+    };
+    let off = if low { FOLDED[k].start() - q[k] } else { q[k] - FOLDED[k].end() };
+    Some(format!("the {name} leg {what} ({:.0} degrees)", off.to_degrees()))
+}
+
 /// Why go1-core stopped, in words. None: no fault. The order is that of go1-core's `Fault`.
 pub fn fault_text(code: u8) -> Option<&'static str> {
     const TEXT: [&str; 14] = ["The body tilted too far", "A motor is too hot", "A joint moved too fast", "Bad joint target",
@@ -162,6 +187,14 @@ pub fn fault_text(code: u8) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn says_which_leg_is_not_folded() {
+        for leg in 0..4 { assert!(leg_folded(leg, [0.0, 1.2, -2.8])); }
+        assert!(leg_folded(1, [0.6, 1.2, -2.8]) && !leg_folded(0, [0.6, 1.2, -2.8]), "outward is positive on the left only");
+        assert_eq!(unfolded(0, [0.0, 1.2, -2.97]).unwrap(), "the front right leg is folded too tightly or its knee zero is wrong, open the knee a little (4 degrees)");
+        assert!(unfolded(3, [0.0, 1.59, -2.8]).unwrap().contains("rear left leg has its knee too far forward"));
+        assert!(!leg_folded(2, [0.0, f32::NAN, -2.8]));
+    }
     #[test]
     fn round_trip() {
         let mut t = Targets { seq: 7, ..Default::default() };
