@@ -31,7 +31,7 @@ flowchart LR
 - It is connected only during a conversation: from the wake word to 8 s of silence (`LIVE_IDLE_S`), at most 60 minutes in 24 h (`LIVE_MINUTES`). Waiting costs nothing.
 - You can speak into its speech: it is quiet at once. "Stop" is found on the robot and also in the text of the voice model.
 - While the agent works the voice model talks on. It gets the answer when it is ready.
-- Set `LIVE_KEY` to a Gemini API key. Without the key or without an answer, the slower way works: speech to text, agent, text to speech.
+- Set `LIVE_KEY` to a Gemini API key, and `LIVE_LANGUAGES` to what people around the robot speak: `en-US,uk-UA`. Without the key or without an answer, the slower way works: speech to text, agent, text to speech.
 - `go1-voice echo FILE` plays speech and shows how much of it the canceller leaves.
 
 ## Whose voice
@@ -76,9 +76,13 @@ heard, in artificial noise with the measured spectrum:
 | "Hey Hermes" | about 88 % | 3 |
 | "Hermes, stop" | 85 % | 12 |
 
+Those numbers are for two clear steps in a row. Real people often gave only one, so now one is enough if a voice was heard at
+that moment. How many more false wakes this gives is not measured.
+
 Speech to text in the same noise: 7 to 10 % wrong words. Full chain with real APIs: first spoken word about 4 s after the end of
 the sentence. Live conversation with the real service: first sound 0.6 s after the end of the sentence. Echo canceller on the real robot at full
-volume: own voice from -16 dB to -50 dB, the level of the motor noise; none of 13 s was taken for speech; 7 % of one core.
+volume, with the automatic level of the microphone off: own voice from -36 dB to -76 dB, below the motor noise; none of it was taken
+for speech; 7 % of one core. With the automatic level on, up to -31 dB was left and people were not understood.
 A full
 conversation on the robot with a computer voice: connected 0.4 s after the wake word, the agent looked through the camera in 8 s while
 the voice talked on. Two people speaking at once has not been measured.

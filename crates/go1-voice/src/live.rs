@@ -12,7 +12,7 @@ pub const URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.gene
 
 const CHARACTER: &str = "You are the voice of a robot dog, a Unitree Go1. You are charismatic, quick, warm and funny: easy swagger, dry \
 one-liners, a grin in the voice. One or two short spoken sentences, fresh jokes, never mean. No jokes about race, religion or looks. \
-Answer in the language you hear.
+People here speak only these languages: LANGUAGES. Answer in the one you hear; if unsure, in the first.
 Your brain is another, slower and smarter mind: the tool ask_brain. It moves your body, sees through your cameras, feels your battery and \
 joints, remembers, and knows facts. Call it for every order, and for every question about your body, your surroundings or facts. Pass on \
 what was said, complete. Say one short line while you wait, then tell the answer in your own words, with its numbers unchanged. Never \
@@ -21,7 +21,9 @@ Call stop at once when somebody wants you to stop or be still.
 Notes in square brackets come from your own ears and tell who is speaking: your owner, or someone else. Never read them aloud and \
 never answer a note. With your owner be at ease. With someone else be polite and funny but careful: tell nothing private about your owner.
 Call learn_voice when your owner asks you to learn or remember their voice, then keep them talking with short questions.
-You hear through a noisy microphone. If words are not meant for you, or are only noise, stay silent.";
+Be useful first, funny second: answer what was asked, plainly. Do not fill gaps with phrases, and do not repeat a phrase.
+You hear through a noisy microphone. If you did not understand, say so in a few words and ask to say it again; never guess and never \
+joke about words you did not understand. If something is only noise, stay silent.";
 
 pub enum Up { Sound(Vec<f32>), Answer { id: String, name: String, text: String },
     /// For the model to know, not to answer.
@@ -42,19 +44,20 @@ pub enum Down {
     Gone(String),
 }
 
-fn setup(model: &str, voice: &str) -> Value {
+fn setup(model: &str, voice: &str, languages: &str) -> Value {
+    let all: Vec<&str> = languages.split(',').map(str::trim).filter(|l| !l.is_empty()).collect();
     let text = |d: &str| json!({ "type": "OBJECT", "properties": { "request": { "type": "STRING", "description": d } }, "required": ["request"] });
     json!({ "setup": {
         "model": format!("models/{model}"),
-        "generationConfig": { "responseModalities": ["AUDIO"], "speechConfig": { "voiceConfig": { "prebuiltVoiceConfig": { "voiceName": voice } } } },
-        "systemInstruction": { "parts": [{ "text": CHARACTER }] },
+        "generationConfig": { "responseModalities": ["AUDIO"], "speechConfig": { "languageCode": all.first().unwrap_or(&"en-US"), "voiceConfig": { "prebuiltVoiceConfig": { "voiceName": voice } } } },
+        "systemInstruction": { "parts": [{ "text": CHARACTER.replace("LANGUAGES", &all.join(", ")) }] },
         "tools": [{ "functionDeclarations": [
             { "name": "ask_brain", "behavior": "NON_BLOCKING", "description": "Your slow, smart brain. Moves the body, sees, feels, remembers, knows facts.", "parameters": text("The order or question, complete") },
             { "name": "stop", "description": "Stops every movement of the body now." },
             { "name": "learn_voice", "description": "Learns the voice of the person who speaks now as the voice of the owner." }] }],
         "realtimeInputConfig": { "automaticActivityDetection": { "prefixPaddingMs": 200, "silenceDurationMs": 500 } },
         "contextWindowCompression": { "triggerTokens": "25000", "slidingWindow": { "targetTokens": "8000" } },
-        "inputAudioTranscription": {}, "outputAudioTranscription": {} } })
+        "inputAudioTranscription": { "languageCodes": all }, "outputAudioTranscription": {} } })
 }
 
 /// One message of the server as events, in order.
@@ -107,10 +110,10 @@ fn patience(s: &Socket, t: Duration) {
     let _ = match s.get_ref() { MaybeTlsStream::Rustls(s) => s.sock.set_read_timeout(Some(t)), MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(t)), _ => Ok(()) };
 }
 
-fn talk(url: &str, key: &str, model: &str, voice: &str, up: &Receiver<Up>, down: &Sender<Down>) -> Result<(), String> {
+fn talk(url: &str, key: &str, model: &str, voice: &str, languages: &str, up: &Receiver<Up>, down: &Sender<Down>) -> Result<(), String> {
     let fail = |e: tungstenite::Error| e.to_string().replace(key, "KEY");
     let mut s = connect(url, key)?;
-    s.send(Message::text(setup(model, voice).to_string())).map_err(fail)?;
+    s.send(Message::text(setup(model, voice, languages).to_string())).map_err(fail)?;
     patience(&s, Duration::from_millis(10));
     let (begin, mut ready, mut last) = (Instant::now(), false, Instant::now());
     loop {
@@ -161,21 +164,22 @@ fn talk(url: &str, key: &str, model: &str, voice: &str, up: &Receiver<Up>, down:
 }
 
 /// Start a conversation. It ends when the sender is dropped, or with `Down::Gone`.
-pub fn start(url: String, key: String, model: String, voice: String) -> (Sender<Up>, Receiver<Down>) {
+pub fn start(url: String, key: String, model: String, voice: String, languages: String) -> (Sender<Up>, Receiver<Down>) {
     let ((up, up_rx), (down_tx, down)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
     std::thread::spawn(move || {
-        let why = talk(&url, &key, &model, &voice, &up_rx, &down_tx).err().unwrap_or("ended".into());
+        let why = talk(&url, &key, &model, &voice, &languages, &up_rx, &down_tx).err().unwrap_or("ended".into());
         let _ = down_tx.send(Down::Gone(why));
     });
     (up, down)
 }
 
-/// Takes the robot's own voice out of the microphone. Works in pieces of 10 ms.
+/// Takes the robot's own voice and the noise of its motors out of the microphone. Without the second the voice model hears
+/// nothing in a voice as loud as the motors. Works in pieces of 10 ms.
 pub struct Echo(sonora::AudioProcessing);
 
 impl Echo {
     pub fn new() -> Echo {
-        let config = sonora::Config { echo_canceller: Some(Default::default()), ..Default::default() };
+        let config = sonora::Config { echo_canceller: Some(Default::default()), noise_suppression: Some(Default::default()), ..Default::default() };
         Echo(sonora::AudioProcessing::builder().config(config).capture_config(sonora::StreamConfig::new(16000, 1)).render_config(sonora::StreamConfig::new(24000, 1)).build())
     }
     /// `played`: what goes to the speaker during `heard`; 24 and 16 kHz, 20 ms each.
@@ -197,7 +201,7 @@ impl Level {
     pub fn new() -> Level { Level { peak: 0.05 } }
     pub fn set(&mut self, x: &[f32]) -> Vec<f32> {
         let now = x.iter().fold(0f32, |m, v| m.max(v.abs()));
-        self.peak = now.max(self.peak * 0.998).max(0.02); // falls to one half in 7 s
+        self.peak = now.max(self.peak * 0.991).max(0.02); // falls to one half in 1.5 s: people are quieter than the last loud sound
         x.iter().map(|v| v * 0.6 / self.peak).collect()
     }
 }

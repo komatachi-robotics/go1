@@ -16,6 +16,8 @@
 //!   SPEECH_URL       OpenAI-style API, https://api.deepinfra.com/v1/openai     SPEECH_KEY
 //!   STT_MODEL  TTS_MODEL  TTS_VOICE
 //!   LIVE_KEY  LIVE_MODEL  LIVE_VOICE  LIVE_URL       live conversation
+//!   LIVE_LANGUAGES   what people here speak, the usual one first: en-US,uk-UA. Without it short words are taken for other languages
+//!   LIVE_GAIN        louder speech, 1 = as it comes. Too loud, and the robot does not hear you interrupt
 //!   LIVE_IDLE_S      silence that ends it, 8         LIVE_MINUTES     most minutes in 24 h, 60
 //!   TTS_GAIN         louder speech, 1 = as it comes
 //!   GREETINGS        what the robot says when it hears only its name, one of them, separated by |
@@ -36,9 +38,18 @@ use std::time::{Duration, Instant};
 const RATE: usize = 16000;
 /// One piece of sound, 20 ms.
 const PIECE: usize = RATE / 50;
-/// From these scores on a phrase counts. Stop is easier: a wrong stop does no harm.
-const WAKE_AT: f32 = 0.6;
+/// The microphone runs at a low fixed level, so that the own voice does not overload it. This brings a voice to the level the
+/// networks were trained with.
+const MIC: f32 = 10.;
+fn lift(x: &[f32]) -> Vec<f32> { x.iter().map(|v| (v * MIC).clamp(-1., 1.)).collect() }
+
+/// From this score on a phrase counts.
 const STOP_AT: f32 = 0.5;
+
+/// The name was called: one clear step of 80 ms, or a few weaker ones in a row. Computer voices give many clear steps, people
+/// in the noise of the robot often only one (measured 2026-12-24). A wrong wake costs one greeting.
+/// A weak call counts only with a voice in it: `voice` is the time with speech in the last 1.5 s. Noise alone gives weak calls too.
+fn name_called(now: f32, last: f32, older: f32, voice: f32) -> bool { now.min(last) > 0.6 || voice >= 0.16 && (now > 0.55 || now > 0.25 && now + last + older > 0.85) }
 
 fn env(k: &str, d: &str) -> String { std::env::var(k).unwrap_or_else(|_| d.to_string()) }
 
@@ -125,7 +136,7 @@ fn models() -> Result<wake::Models, wake::Fail> { wake::Models::open(&dir()) }
 /// The way to the thread that tells voices apart.
 struct Ears { jobs: std::sync::mpsc::Sender<speaker::Job>, found: std::sync::mpsc::Receiver<speaker::Found>, knows: bool }
 
-struct LiveSet { url: String, key: String, model: String, voice: String, idle: Duration, budget: Duration }
+struct LiveSet { url: String, key: String, model: String, voice: String, idle: Duration, budget: Duration, gain: f32, languages: String }
 
 struct Voice {
     speech_url: String, speech_key: String, stt: String, tts: String, tts_voice: String,
@@ -305,6 +316,8 @@ fn main() {
         speech_url: trim(env("SPEECH_URL", "https://api.deepinfra.com/v1/openai")), speech_key: need("SPEECH_KEY"),
         stt: env("STT_MODEL", "openai/whisper-large-v3"), tts: env("TTS_MODEL", "Qwen/Qwen3-TTS"), tts_voice: env("TTS_VOICE", ""),
         live: std::env::var("LIVE_KEY").ok().filter(|k| !k.is_empty()).map(|key| LiveSet {
+            languages: env("LIVE_LANGUAGES", "en-US"),
+            gain: env("LIVE_GAIN", "1").parse().unwrap_or(1.),
             url: env("LIVE_URL", live::URL), key, model: env("LIVE_MODEL", "gemini-live-1"), voice: env("LIVE_VOICE", "Algenib"),
             idle: Duration::from_secs(env("LIVE_IDLE_S", "8").parse().unwrap_or(8)), budget: Duration::from_secs(60 * env("LIVE_MINUTES", "60").parse().unwrap_or(60)),
         }),
@@ -393,18 +406,18 @@ fn echo(file: &str) {
 struct Talk {
     up: std::sync::mpsc::Sender<live::Up>, down: std::sync::mpsc::Receiver<live::Down>,
     turn: u64, play: VecDeque<u8>, echo: live::Echo, level: live::Level,
-    begin: Instant, active: Instant, spoke: Instant, ready: bool, greeted: bool, asked: Arc<AtomicU64>, heard: String, said: String,
+    heard_s: f32, loud: f32, own: f32, begin: Instant, active: Instant, spoke: Instant, ready: bool, greeted: bool, asked: Arc<AtomicU64>, answers: (std::sync::mpsc::Sender<live::Up>, std::sync::mpsc::Receiver<live::Up>), next: Option<live::Up>, sounded: Instant, heard: String, said: String,
     ear: speaker::Ear, speaks: Option<speaker::Who>, learn: Option<Vec<f32>>,
 }
 
 impl Talk {
     fn start(v: &Voice, set: &LiveSet, who: &Option<Ears>, before: &VecDeque<f32>) -> Talk {
-        let (up, down) = live::start(set.url.clone(), set.key.clone(), set.model.clone(), set.voice.clone());
+        let (up, down) = live::start(set.url.clone(), set.key.clone(), set.model.clone(), set.voice.clone(), set.languages.clone());
         let (now, mut level) = (Instant::now(), live::Level::new());
         if let Some(e) = who { while e.found.try_recv().is_ok() {} } // of the last conversation
         let _ = up.send(live::Up::Sound(level.set(&before.iter().copied().collect::<Vec<_>>())));
         Talk { up, down, turn: v.turn.fetch_add(1, Ordering::SeqCst) + 1, play: VecDeque::new(), echo: live::Echo::new(), level,
-            begin: now, active: now, spoke: now, ready: false, greeted: false, asked: Arc::default(), heard: String::new(), said: String::new(),
+            heard_s: 0., loud: 0., own: 0., begin: now, active: now, spoke: now, ready: false, greeted: false, asked: Arc::default(), answers: std::sync::mpsc::channel(), next: None, sounded: now, heard: String::new(), said: String::new(),
             ear: Default::default(), speaks: None, learn: None }
     }
 
@@ -413,7 +426,11 @@ impl Talk {
         let mut b = [0u8; PIECE * 3];
         let n = self.play.len().min(b.len()) & !1;
         for (b, p) in b.iter_mut().zip(self.play.drain(..n)) { *b = p; }
-        if n > 0 { self.active = Instant::now(); louder(&mut b, v.gain); }
+        if n > 0 {
+            (self.active, self.sounded) = (Instant::now(), Instant::now());
+            louder(&mut b, v.live.as_ref().map_or(1., |l| l.gain));
+            self.own = self.own.max((x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt());
+        }
         v.send(Some(self.turn), &[&(b.len() as u32).to_le_bytes(), &b]);
         let played: Vec<f32> = b.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
         self.echo.clean(&played, x)
@@ -454,7 +471,11 @@ impl Talk {
     /// Some(why) when the conversation is over.
     fn step(&mut self, v: &Arc<Voice>, set: &LiveSet, who: &mut Option<Ears>, clean: &[f32], speech: bool) -> Option<String> {
         let now = Instant::now();
-        if speech { self.spoke = now; }
+        if speech {
+            self.spoke = now;
+            self.heard_s += 0.02;
+            self.loud = self.loud.max((clean.iter().map(|v| v * v).sum::<f32>() / clean.len() as f32).sqrt());
+        }
         let _ = self.up.send(live::Up::Sound(self.level.set(clean)));
         if let Some(e) = who { self.know(e, clean, speech); }
         while let Ok(m) = self.down.try_recv() {
@@ -462,7 +483,7 @@ impl Talk {
             match m {
                 live::Down::Ready => { self.ready = true; eprintln!("go1-voice: {:.1} s live", self.begin.elapsed().as_secs_f32()); }
                 live::Down::Sound(b) => { self.greeted = true; if self.play.is_empty() { self.log(); v.light("00c060"); } self.play.extend(b); }
-                live::Down::Cut => { self.play.clear(); self.log(); v.light("0080ff"); }
+                live::Down::Cut => { eprintln!("go1-voice: {:.1} s interrupted, {:.1} s not said", self.begin.elapsed().as_secs_f32(), self.play.len() as f32 / 48000.); self.play.clear(); self.log(); v.light("0080ff"); }
                 live::Down::Heard(t) => {
                     self.greeted |= !only_name(&t);
                     self.heard.push_str(&t);
@@ -491,18 +512,24 @@ impl Talk {
                     eprintln!("go1-voice: {:.1} s asks the brain {request:?}", self.begin.elapsed().as_secs_f32());
                     v.light("5020ff");
                     self.asked.fetch_add(1, Ordering::SeqCst);
-                    let (v, up, asked, turn, begin) = (v.clone(), self.up.clone(), self.asked.clone(), self.turn, self.begin);
+                    let (v, answers, asked, turn, begin) = (v.clone(), self.answers.0.clone(), self.asked.clone(), self.turn, self.begin);
                     std::thread::spawn(move || {
                         let mut text = String::new();
                         let r = v.ask(turn, &request, |s| { text.push_str(&s); text.push(' '); });
                         if let Err(e) = r { eprintln!("go1-voice: agent: {e}"); text.push_str("The brain does not answer."); }
                         eprintln!("go1-voice: {:.1} s brain {text:?}", begin.elapsed().as_secs_f32());
+                        let _ = answers.send(live::Up::Answer { id, name, text });
                         asked.fetch_sub(1, Ordering::SeqCst);
-                        if v.live(turn) { let _ = up.send(live::Up::Answer { id, name, text }); }
                     });
                 }
                 live::Down::Gone(why) => { self.log(); return Some(why); }
             }
+        }
+        // An answer of the brain waits for a pause. Given into speech, the voice model sometimes lost it.
+        if self.next.is_none() { self.next = self.answers.1.try_recv().ok(); }
+        if self.next.is_some() {
+            self.active = now;
+            if self.play.is_empty() && self.sounded.elapsed() > Duration::from_millis(400) && self.spoke.elapsed() > Duration::from_millis(600) { let _ = self.up.send(self.next.take().unwrap()); }
         }
         // Only the name was said: answer to it, once. While somebody still speaks, wait.
         if self.ready && !self.greeted && self.begin.elapsed() > Duration::from_millis(2200) && self.spoke.elapsed() > Duration::from_millis(1200) {
@@ -523,8 +550,9 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, who: &mut Option<Ears>, mut m
     let _ = mic.set_read_timeout(Some(Duration::from_secs(3)));
     let mut take = None::<Take>;
     let mut called = false; // by name, and nothing said yet
-    let (mut last, mut older, mut quiet) = (wake::Scores::default(), 0f32, Instant::now());
+    let (mut last, mut older, mut quiet) = (wake::Scores::default(), wake::Scores::default(), Instant::now());
     let mut busy: Option<std::thread::JoinHandle<()>> = None;
+    let mut voices = VecDeque::new();
     let mut before = VecDeque::new();
     let mut raw = [0u8; PIECE * 2];
     let mut talk = None::<Talk>;
@@ -533,17 +561,21 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, who: &mut Option<Ears>, mut m
         if let Err(e) = mic.read_exact(&mut raw) { return e; }
         let mut x: Vec<f32> = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
         if let Some(t) = &mut talk { x = t.sound(v, &x); }
+        x = lift(&x);
         let (speech, said) = match ears.speech(&x).and_then(|s| Ok((s, ears.hear(&x)?))) { Ok(r) => r, Err(e) => return std::io::Error::other(e.to_string()) };
         let speech = speech > 0.4;
-        // A phrase counts once, and only when two steps of 80 ms agree. For stop, two of three: one may dip in the noise.
+        voices.push_back(speech);
+        if voices.len() > 75 { voices.pop_front(); }
+        let voice = voices.iter().filter(|v| **v).count() as f32 / 50.;
+        // A phrase counts once. For stop, two of three steps of 80 ms must agree: one may dip in the noise.
         let mut phrase = None;
         if let Some(s) = said {
-            if s.wake.max(s.stop) > 0.1 { eprintln!("go1-voice: phrase? wake {:.2} stop {:.2}", s.wake, s.stop); }
+            if s.wake.max(s.stop) > 0.1 { eprintln!("go1-voice: phrase? wake {:.2} stop {:.2} voice {voice:.1} s", s.wake, s.stop); }
             if quiet.elapsed() > Duration::from_secs(1) {
-                if s.stop > STOP_AT && last.stop.max(older) > STOP_AT { phrase = Some("stop") } else if s.wake.min(last.wake) > WAKE_AT { phrase = Some("wake") }
+                if s.stop > STOP_AT && last.stop.max(older.stop) > STOP_AT { phrase = Some("stop") } else if s.wake > s.stop && name_called(s.wake, last.wake, older.wake, voice) { phrase = Some("wake") }
                 if phrase.is_some() { quiet = Instant::now(); }
             }
-            (older, last) = (last.stop, s);
+            (older, last) = (last, s);
         }
         let mut over = None;
         if let (Some(t), Some(set)) = (&mut talk, &v.live) {
@@ -552,7 +584,7 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, who: &mut Option<Ears>, mut m
         }
         if let (Some(why), Some(t)) = (over, talk.take()) {
             used += t.begin.elapsed();
-            eprintln!("go1-voice: live conversation over after {:.0} s: {why}", t.begin.elapsed().as_secs_f32());
+            eprintln!("go1-voice: live conversation over after {:.0} s: {why}. Speech {:.1} s, loudest {:.0} dB; own voice in the microphone {:.0} dB", t.begin.elapsed().as_secs_f32(), t.heard_s, 20. * (t.loud + 1e-6).log10(), 20. * (t.own + 1e-6).log10());
             v.cut();
             v.light("auto");
             (before, quiet) = (VecDeque::new(), Instant::now());
@@ -622,6 +654,15 @@ mod tests {
     fn stop_with_the_name_is_stop() {
         for s in ["Stop.", "Hermes, stop!", "Hey Hermes, stop, stop.", "Стоп!"] { assert!(only_stop(s), "{s}"); }
         for s in ["Hermes.", "", "Do not stop.", "Where is the bus stop?"] { assert!(!only_stop(s), "{s}"); }
+    }
+
+    /// Scores of real calls on the robot, and of a quiet room.
+    #[test]
+    fn hears_people_call() {
+        let any = |x: &[f32]| (0..x.len()).any(|i| name_called(x[i], if i > 0 { x[i - 1] } else { 0. }, if i > 1 { x[i - 2] } else { 0. }, 0.4));
+        for x in [&[0.31, 0.71, 0.13][..], &[0.87, 0.13], &[0.59, 0.11], &[0.37, 0.49, 0.34], &[0.58, 0.58], &[0.73, 0.82, 0.18]] { assert!(any(x), "{x:?}"); }
+        for x in [&[0.34, 0.24, 0.16][..], &[0.19, 0.17], &[0.33], &[0.41, 0.28, 0.1], &[0.42]] { assert!(!any(x), "{x:?}"); }
+        assert!(!name_called(0.8, 0.3, 0.1, 0.) && name_called(0.8, 0.7, 0.1, 0.), "noise without a voice");
     }
 
     #[test]
