@@ -2,6 +2,7 @@
 //! Fixed-size little-endian datagrams over UDP: no parser, no allocation, one packet each way per tick.
 
 use crate::low::JOINTS;
+use crate::remote::{self, Remote};
 
 /// Simulation only. The core separately validates all six cell readings.
 pub fn charge_permits_motion(soc: u8, active: bool) -> bool {
@@ -21,7 +22,9 @@ pub const TILT_FAULT: u8 = 1;
 pub const SUBSCRIBE_MAGIC: [u8; 4] = *b"G1SB";
 pub const STATE_MAGIC: [u8; 4] = *b"G1LS";
 pub const TARGET_LEN: usize = 8 + JOINTS * 20;
-pub const STATE_LEN: usize = 12 + 40 + JOINTS * 12 + 8 + 4;
+/// Without the remote: recordings before 2026-12-24.
+pub const OLD_STATE_LEN: usize = 12 + 40 + JOINTS * 12 + 8 + 4;
+pub const STATE_LEN: usize = OLD_STATE_LEN + remote::PACKED;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct JointTarget {
@@ -102,6 +105,8 @@ pub struct CoreState {
     pub dq: [f32; JOINTS],
     pub tau: [f32; JOINTS],
     pub feet: [i16; 4],
+    /// The handheld remote, None when it is off or out of reach.
+    pub remote: Option<Remote>,
 }
 
 impl CoreState {
@@ -121,16 +126,17 @@ impl CoreState {
             o += 2;
         }
         b[o..o + 4].copy_from_slice(&self.last_seq.to_le_bytes());
+        b[o + 4..].copy_from_slice(&Remote::pack(self.remote));
         b
     }
     pub fn decode(b: &[u8]) -> Option<CoreState> {
-        if b.len() != STATE_LEN || b[..4] != STATE_MAGIC {
+        if !matches!(b.len(), STATE_LEN | OLD_STATE_LEN) || b[..4] != STATE_MAGIC {
             return None;
         }
         let mut o = 12;
         let mut s = CoreState {
             tick: u32::from_le_bytes([b[4], b[5], b[6], b[7]]), mode: b[8], fault: b[9], soc: b[10], last_seq: 0,
-            quat: [0.0; 4], gyro: [0.0; 3], accel: [0.0; 3], q: [0.0; JOINTS], dq: [0.0; JOINTS], tau: [0.0; JOINTS], feet: [0; 4],
+            quat: [0.0; 4], gyro: [0.0; 3], accel: [0.0; 3], q: [0.0; JOINTS], dq: [0.0; JOINTS], tau: [0.0; JOINTS], feet: [0; 4], remote: Remote::unpack(&b[OLD_STATE_LEN..]),
         };
         for v in s.quat.iter_mut().chain(&mut s.gyro).chain(&mut s.accel).chain(&mut s.q).chain(&mut s.dq).chain(&mut s.tau) {
             *v = get(b, &mut o);
@@ -164,8 +170,9 @@ mod tests {
         assert_eq!(Targets::decode(&[0u8; TARGET_LEN]), None);
         let s = CoreState {
             tick: 9, mode: 1, fault: 0, soc: 52, last_seq: 7, quat: [1.0, 0.0, 0.1, 0.2], gyro: [0.1, 0.2, 0.3], accel: [0.0, 0.0, 9.8],
-            q: [0.5; JOINTS], dq: [-0.5; JOINTS], tau: [1.5; JOINTS], feet: [1, -2, 3, 4],
+            q: [0.5; JOINTS], dq: [-0.5; JOINTS], tau: [1.5; JOINTS], feet: [1, -2, 3, 4], remote: Some(Remote { buttons: 5, ly: 1.0, ..Default::default() }),
         };
         assert_eq!(CoreState::decode(&s.encode()), Some(s));
+        assert_eq!(CoreState::decode(&s.encode()[..OLD_STATE_LEN]), Some(CoreState { remote: None, ..s }));
     }
 }

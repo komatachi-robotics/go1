@@ -56,6 +56,7 @@ def parse_cmd(b):
     return True
 
 tick = 0
+hand = bytes(40)  # the handheld remote, test only
 def state():
     b = bytearray(820); b[0] = 0xFE; b[1] = 0xEF; b[2] = 0xFF
     w, x, y, z = d.qpos[3:7]
@@ -76,6 +77,7 @@ def state():
     struct.pack_into("<4BiH4b10B", b, 715, 1, 0, 1, 90, -1200, 10,
                      23, 24, 24, 23, *([128]*6+[0]*4))
     struct.pack_into("<I", b, 755, tick)
+    b[759:799] = hand
     return bytes(b)
 
 if sys.platform == "darwin":  # real-time class, see go1-proto/src/lockout.rs
@@ -103,6 +105,8 @@ while sim_t < duration:
         b, peer = sock.recvfrom(2048)
         if b[:4] == b"PUSH" and len(b) == 28:  # test only: body speed change, m/s and rad/s
             d.qvel[:6] += struct.unpack("<6f", b[4:]); reply = False
+        elif b[:4] == b"HAND" and len(b) == 44:
+            hand = b[4:]; reply = False
         elif parse_cmd(b):
             n_cmd += 1; last_cmd = sim_t
             reply = True

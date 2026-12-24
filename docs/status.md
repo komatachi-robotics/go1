@@ -15,6 +15,7 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | Delivery around a trench and a wall with 2 kg, seen by a simulated stereo camera ([missions](mission.md)) | 5 of 5 runs in simulation. The real cameras now send the same kind of points; not walked with them yet |
 | Go to a point and return; orders under 90 % packet loss; return after radio silence ([missions](mission.md)) | Tested in simulation through the whole chain. **Not yet on the robot** |
 | Obstacle stop while driving by hand ([perception](perception.md)) | Simulation: stops before a trench and a wall at 0.5 and 1.0 m/s. **Not yet on the robot** |
+| Driving with the handheld remote ([control](control.md#handheld-remote)) | Simulation, whole chain. **Not yet on the robot** |
 | `go1-face`: lights and speaker ([hardware](hardware.md)) | Lights **run on the robot**, colours checked with its cameras |
 | Own stereo on all five cameras, live height map in `go1d` ([perception](perception.md)) | **Runs on the robot**, 19 to 25 pictures per second per camera. Robot on a stand. The front camera measures too far |
 | Our controller on the real motors, `--gentle`, robot on a stand ([control](control.md)) | **Done on the robot**: standing pose in the air and back. No weight on the legs yet |
