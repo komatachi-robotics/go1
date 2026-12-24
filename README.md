@@ -1,60 +1,95 @@
 # go1
 
-Open-source control software for the Unitree Go1, in Rust, by Komatachi Robotics.
-It replaces the Unitree programs on the robot's computers, one at a time.
-The firmware inside the motor board and the battery stays; we use its protocol.
+**Open-source software for the Unitree Go1 robot dog.** It replaces Unitree's programs on the robot's computers with
+code you can read, change and test. Written in Rust, by Komatachi Robotics.
 
-**Now:** walking, the joint loop and battery decoding run in simulation. The
-binaries accept only local simulation endpoints. See [status](docs/status.md).
+![Simulated Go1 with a load on its back crosses a trench; the station with a marker is ahead](docs/pictures/delivery.jpg)
 
-## Quick start
+*Simulation: the robot carries 2 kg over broken ground to a station, finds the marker there, and comes back.*
+
+## What it does
+
+| | In simulation | On a real Go1 Pro |
+|---|---|---|
+| Stand, walk, turn | yes | yes, with the earlier `wtw.bin` policy; our own `walk.bin` not yet |
+| Jump, get up after a fall | yes | not yet |
+| Go to a point around obstacles and return | yes | not yet |
+| Carry 2 kg over craters, blocks and a trench | yes | not yet |
+| Stop at a marker, 5 to 8 cm from the wanted place | yes | not yet |
+| Depth from all five cameras, live height map | yes | yes |
+| Battery, joints, face lights, speaker | yes | yes |
+| Talk with an AI agent that sees through the cameras | yes | yes, without movement |
+| Start at power-on, update with a way back | yes | yes; the way back only in simulation |
+
+Every claim with its numbers: [status](docs/status.md).
+
+## Try it without a robot
+
+You need a Mac or Linux computer, [Rust](https://rustup.rs) and Python 3.
 
 ```sh
-make setup      # Python environment and the MuJoCo Go1 model
-make check      # all tests
-make bench      # walk in simulation and print the scoreboard
-make train      # train a walking policy on this computer
-make arm        # binaries for the robot's computers
+git clone https://github.com/komatachi-robotics/go1 && cd go1
+make setup      # Python environment and the MuJoCo model of the Go1
+make drive      # open http://127.0.0.1:8000 and drive with W A S D
 ```
 
-You need Rust and Python 3. `make arm` also needs zig and cargo-zigbuild.
+The same programs run here as on the robot. Only the motor board is simulated.
 
-## Layout
-
-| Path | Contents |
+| Drive in the browser | Over broken ground |
 |---|---|
-| `crates/go1-core` | 500 Hz real-time joint loop and safety layer |
-| `crates/go1-policy` | Learned walking policy, 50 Hz, no PyTorch |
-| `crates/go1-terrain` | Height map from depth |
-| `crates/go1-cam` | Camera images over HTTP |
-| `crates/go1-marker` | Finds a printed marker in a camera image |
-| `crates/go1-start` | Starts our controller at power-on |
-| `crates/go1-face` | Face lights and speaker |
-| `cameras/` | Stereo reader for the five cameras |
-| `crates/go1-proto` | Wire formats: joints, battery, high level, CRC |
-| `crates/go1d`, `crates/go1ctl` | HTTP control daemon and its command line |
-| `crates/go1-agent` | See-and-drive loop with a vision-language model |
-| `crates/go1-low` | `go1-watch`: battery, remote and joints. `go1-low`: joint test tool |
-| `crates/go1-relay` | CRC relay for the ROS 2 driver |
-| `sim/` | Simulated motor board, training, benchmarks |
-| `models/` | Released policies |
-| `deploy/` | Services, network setup, updates, stereo programs for the robot |
-| `tests/` | Fault, lockout and replay tests |
-| `tools/` | Offline analysis of captures and recordings |
-| `ros2/` | ROS 2 Humble image and the first HTTP API |
+| <img src="docs/pictures/control-page.jpg" width="380" alt="Control page: picture of the robot, buttons and two control pads"> | <img src="docs/pictures/walk.gif" width="480" alt="Simulated robot walks over a trench with a load"> |
 
-## Documentation
+More commands: `make check` runs all tests, `make bench` measures walking, `make train` trains a new walking policy on your computer.
 
-- [Control](docs/control.md): architecture, simulation, API, timing
-- [Perception](docs/perception.md): cameras, stereo, height maps
-- [Battery](docs/battery.md): telemetry and usage meter
-- [Training](docs/training.md): policies and jumps
-- [Missions](docs/mission.md): position, go and return, orders over bad radio
-- [AI agent](docs/agent.md): talk to the robot, an agent sees, answers and walks with it
-- [Hardware](docs/hardware.md): network map, protocol, cameras, traps
-- [Updates](docs/updates.md): diagnostics, updates and rollback on the robot
+## How it works
+
+```mermaid
+flowchart TB
+  you(["You: browser, command line, remote or voice"]) --> go1d
+  agent["AI agent on another computer"] --> body["go1-body<br/>skills for the agent"] --> go1d
+  cams["Five stereo cameras<br/>depth on three Jetson Nanos"] --> go1d
+  subgraph pi["Raspberry Pi in the robot"]
+    go1d["go1d<br/>orders, routes, height map"] --> policy["go1-policy<br/>learned walking, 50 Hz"] --> core["go1-core<br/>joint loop and limits, 500 Hz"]
+    body
+  end
+  core <--> board["Unitree motor board<br/>motors, IMU, battery"]
+```
+
+Each layer works without the one above it. If orders stop, the robot stops; if a joint goes over its limit, `go1-core`
+stops it, whatever the policy says. The network and the AI agent are never part of the balance.
+
+The firmware in the motor board and the battery is still Unitree's. We speak its protocol.
+
+![Simulated Go1 with its load at the station in front of the printed marker](docs/pictures/station.jpg)
+
+## On a robot
+
+Read [hardware](docs/hardware.md) first, then [control](docs/control.md#on-the-robot). `make arm` builds the programs
+(needs zig and cargo-zigbuild). `python tools/robot.py look` only reads the robot and gives the motors no permission.
+
+## Find your way
+
+| You want to | Read | Code |
+|---|---|---|
+| control the robot, use the HTTP API | [Control](docs/control.md) | `crates/go1d`, `go1ctl`, `go1-core`, `go1-policy` |
+| send it to a point and back, over bad radio | [Missions](docs/mission.md) | `crates/go1-nav`, `go1-link`, `go1-marker` |
+| use the cameras and depth | [Perception](docs/perception.md) | `cameras/`, `crates/go1-cam`, `go1-terrain` |
+| talk to it, connect an AI agent | [AI agent](docs/agent.md) | `crates/go1-voice`, `go1-body`, `go1-face`, `tools/wake` |
+| train walking and jumping | [Training](docs/training.md) | `sim/`, `models/` |
+| read the battery | [Battery](docs/battery.md) | `crates/go1-proto` |
+| know the network, packets and traps | [Hardware](docs/hardware.md) | `crates/go1-proto`, `go1-low` |
+| install, start at power-on, update | [Updates](docs/updates.md) | `deploy/`, `crates/go1-start` |
+| use ROS 2 | [ROS 2 image](ros2) | `ros2/`, `crates/go1-relay` |
+
+Tests are in `tests/` and `sim/check_*.py`.
+
+## Help
+
+Found an error, or tried it on another Go1? [Open an issue](https://github.com/komatachi-robotics/go1/issues) with
+your model, firmware version and what happened. For a change, run `make check` and send a pull request.
 
 ## Licence
 
-MIT. This repository has no Unitree code. The policy weights have their own
-[MIT licence](models/WTW-LICENSE).
+[MIT](LICENSE). No Unitree code is in this repository. The `wtw.bin` policy weights have their own
+[MIT licence](models/WTW-LICENSE). The pictures show the Go1 model of
+[MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/main/unitree_go1).

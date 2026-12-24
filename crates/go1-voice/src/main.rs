@@ -11,6 +11,8 @@
 //!   GO1_VOICE_DIR    wake word model and libraries               GO1_API   go1d, for stop, 127.0.0.1:8000
 //!   SPEECH_URL       OpenAI-style API, https://api.deepinfra.com/v1/openai     SPEECH_KEY
 //!   STT_MODEL  TTS_MODEL  TTS_VOICE
+//!   TTS_GAIN         louder speech, 1 = as it comes
+//!   GREETINGS        what the robot says when it hears only its name, one of them, separated by |
 //!   AGENT_URL        OpenAI-style API of the agent, .../v1       AGENT_KEY   AGENT_MODEL
 
 mod wake;
@@ -38,7 +40,7 @@ struct Take { sound: Vec<f32>, spoken: usize, silent: usize, waited: usize, pati
 enum Heard { More, Nothing, Done(Vec<f32>) }
 
 impl Take {
-    fn new(before: &VecDeque<f32>, patience_s: f32) -> Take { Take { sound: before.iter().copied().collect(), spoken: 0, silent: 0, waited: 0, patience: (patience_s * 50.) as usize } }
+    fn new(before: &VecDeque<f32>, keep_s: f32, patience_s: f32) -> Take { Take { sound: before.iter().skip(before.len().saturating_sub((keep_s * RATE as f32) as usize)).copied().collect(), spoken: 0, silent: 0, waited: 0, patience: (patience_s * 50.) as usize } }
     fn add(&mut self, x: &[f32], speech: bool) -> Heard {
         self.sound.extend_from_slice(x);
         if speech { (self.spoken, self.silent) = (self.spoken + 1, 0) } else { self.silent += 1 }
@@ -69,11 +71,28 @@ fn wav(x: &[f32]) -> Vec<u8> {
 trait I16 { fn to_le_i16(self) -> [u8; 2]; }
 impl I16 for f32 { fn to_le_i16(self) -> [u8; 2] { (self as i16).to_le_bytes() } }
 
+/// After its name the robot waits this long for a question, then it answers to the name.
+const NAME_ONLY_S: f32 = 1.5;
+
+/// More volume for 16-bit sound. Peaks are bent, not cut: a cut peak crackles.
+fn louder(b: &mut [u8], gain: f32) {
+    for s in b.chunks_exact_mut(2) {
+        let v = i16::from_le_bytes([s[0], s[1]]) as f32 / 32768. * gain;
+        let v = if v.abs() > 0.6 { v.signum() * (0.6 + 0.39 * ((v.abs() - 0.6) / 0.39).tanh()) } else { v };
+        s.copy_from_slice(&(v * 32767.).to_le_i16());
+    }
+}
+
 /// "Stop", also with the name before or after it, and nothing else.
 fn only_stop(said: &str) -> bool {
     let words: Vec<String> = said.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
     let stop = |w: &String| ["stop", "стоп", "стій"].contains(&w.as_str());
     words.iter().any(stop) && words.iter().all(|w| stop(w) || ["hey", "hermes", "robot", "now", "гермес", "хермес"].contains(&w.as_str()))
+}
+
+/// Nothing but the name, or nothing at all.
+fn only_name(said: &str) -> bool {
+    said.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).all(|w| ["hey", "hi", "hello", "ok", "hermes", "гей", "привіт", "гермес", "хермес"].contains(&w))
 }
 
 /// Take the first complete sentence out of the text that has come so far.
@@ -94,6 +113,7 @@ fn sentence(text: &mut String) -> Option<String> {
 
 struct Voice {
     speech_url: String, speech_key: String, stt: String, tts: String, tts_voice: String,
+    greetings: Vec<String>, gain: f32,
     agent_url: String, agent_key: String, agent_model: String, session: String,
     web: ureq::Agent,
     speaker: Mutex<Option<TcpStream>>,
@@ -156,6 +176,7 @@ impl Voice {
             have += n;
             if have == b.len() || n == 0 {
                 let whole = have & !1;
+                if self.gain != 1. { louder(&mut b[..whole], self.gain); }
                 if whole > 0 && !self.send(Some(turn), &[&(whole as u32).to_le_bytes(), &b[..whole]]) { return Ok(all as f32 / 48000.); }
                 all += whole;
                 have = 0;
@@ -186,13 +207,15 @@ impl Voice {
     }
 
     /// From sound to the spoken answer. Returns when the robot has finished speaking.
-    fn turn(self: &Arc<Self>, turn: u64, sound: Vec<f32>) {
+    fn turn(self: &Arc<Self>, turn: u64, sound: Vec<f32>, called: bool) {
         self.light("5020ff"); // thinking
         let start = Instant::now();
         let since = || start.elapsed().as_secs_f32();
         let said = match self.listen(&sound) { Ok(t) => t, Err(e) => { eprintln!("go1-voice: speech to text: {e}"); return self.excuse(turn); } };
         eprintln!("go1-voice: {:.1} s heard {said:?}", since());
-        if !said.chars().any(char::is_alphanumeric) || !self.live(turn) { return; }
+        if !self.live(turn) { return; }
+        if called && only_name(&said) { return self.greet(turn); }
+        if !said.chars().any(char::is_alphanumeric) { return; }
         // A plain "stop" does not wait for the agent.
         if only_stop(&said) { return self.halt(); }
         // Speaking in its own thread: the next sentence is made while this one plays.
@@ -219,6 +242,22 @@ impl Voice {
         if let Err(e) = r { eprintln!("go1-voice: agent: {e}"); self.excuse(turn); }
     }
 
+    /// Somebody said only the name: answer, then listen.
+    fn greet(&self, turn: u64) {
+        let Some(text) = self.greetings.get(turn as usize % self.greetings.len().max(1)) else { return };
+        eprintln!("go1-voice: only the name, says {text:?}");
+        let start = Instant::now();
+        match self.say(turn, text) {
+            Ok(secs) => {
+                self.send(Some(turn), &[&0u32.to_le_bytes()]);
+                // The sound comes faster than it plays: wait until the speaker is quiet.
+                let end = start + Duration::from_secs_f32(secs + 0.9);
+                while Instant::now() < end && self.live(turn) { std::thread::sleep(Duration::from_millis(20)); }
+            }
+            Err(e) => { eprintln!("go1-voice: text to speech: {e}"); self.excuse(turn); }
+        }
+    }
+
     /// Something does not answer: two low tones, which need no network.
     fn excuse(&self, turn: u64) {
         if !self.live(turn) { return; }
@@ -241,6 +280,8 @@ fn main() {
     let v = Arc::new(Voice {
         speech_url: trim(env("SPEECH_URL", "https://api.deepinfra.com/v1/openai")), speech_key: need("SPEECH_KEY"),
         stt: env("STT_MODEL", "openai/whisper-large-v3"), tts: env("TTS_MODEL", "Qwen/Qwen3-TTS"), tts_voice: env("TTS_VOICE", ""),
+        gain: env("TTS_GAIN", "1").parse().unwrap_or(1.),
+        greetings: env("GREETINGS", "Yes? I am listening.").split('|').map(|g| g.trim().to_string()).filter(|g| !g.is_empty()).collect(),
         agent_url: trim(need("AGENT_URL")), agent_key: need("AGENT_KEY"), agent_model: env("AGENT_MODEL", "hermes-agent"), session: format!("go1-voice-{day}"),
         web: ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).build(),
         speaker: Mutex::new(None), turn: AtomicU64::new(0), lights, api: env("GO1_API", "127.0.0.1:8000"),
@@ -281,6 +322,7 @@ fn bench(files: &[String]) {
 fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, mut mic: TcpStream) -> std::io::Error {
     let _ = mic.set_read_timeout(Some(Duration::from_secs(3)));
     let mut take = None::<Take>;
+    let mut called = false; // by name, and nothing said yet
     let (mut last, mut older, mut quiet) = (wake::Scores::default(), 0f32, Instant::now());
     let mut busy: Option<std::thread::JoinHandle<()>> = None;
     let mut before = VecDeque::new();
@@ -305,7 +347,7 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, mut mic: TcpStream) -> std::i
             Some("wake") => {
                 eprintln!("go1-voice: wake word");
                 v.cut();
-                (take, busy) = (Some(Take::new(&before, 6.)), None); // the phrase is found late: the next words have begun
+                (take, busy, called) = (Some(Take::new(&before, 1.6, NAME_ONLY_S)), None, true); // with the name: the phrase is found late, and the next words may have begun
                 v.light("0080ff");
                 continue;
             }
@@ -314,21 +356,26 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, mut mic: TcpStream) -> std::i
         if let Some(t) = &mut take {
             match t.add(&x, speech) {
                 Heard::More => {}
-                Heard::Nothing => { take = None; v.light("auto"); }
-                Heard::Done(sound) => {
-                    take = None;
+                Heard::Nothing if called => {
+                    (take, called) = (None, false);
                     let (me, turn) = (v.clone(), v.turn.fetch_add(1, Ordering::SeqCst) + 1);
-                    busy = Some(std::thread::spawn(move || me.turn(turn, sound)));
+                    busy = Some(std::thread::spawn(move || me.greet(turn)));
+                }
+                Heard::Nothing => { eprintln!("go1-voice: nothing said"); take = None; v.light("auto"); }
+                Heard::Done(sound) => {
+                    let (me, turn, name) = (v.clone(), v.turn.fetch_add(1, Ordering::SeqCst) + 1, called);
+                    (take, called) = (None, false);
+                    busy = Some(std::thread::spawn(move || me.turn(turn, sound, name)));
                 }
             }
         } else if busy.as_ref().is_some_and(|b| b.is_finished()) {
             // Go on talking without the wake word.
             busy = None;
-            take = Some(Take::new(&before, 6.));
+            take = Some(Take::new(&before, 0.7, 6.));
             v.light("0080ff");
         }
         before.extend(&x);
-        while before.len() > RATE * 7 / 10 { before.pop_front(); }
+        while before.len() > RATE * 16 / 10 { before.pop_front(); }
     }
 }
 
@@ -355,8 +402,14 @@ mod tests {
     }
 
     #[test]
+    fn the_name_alone_is_no_question() {
+        for s in ["Hey Hermes.", "Hermes?", "", "..."] { assert!(only_name(s), "{s}"); }
+        for s in ["Hey Hermes, sit.", "What?"] { assert!(!only_name(s), "{s}"); }
+    }
+
+    #[test]
     fn hears_the_end_of_speech() {
-        let mut t = Take::new(&VecDeque::new(), 6.);
+        let mut t = Take::new(&VecDeque::new(), 0.7, 6.);
         for i in 0..400 {
             if let Heard::Done(sound) = t.add(&[0.; PIECE], (50..150).contains(&i)) {
                 assert_eq!(i, 190);
@@ -369,9 +422,17 @@ mod tests {
 
     #[test]
     fn silence_ends_the_wait() {
-        let mut t = Take::new(&VecDeque::new(), 1.);
+        let mut t = Take::new(&VecDeque::new(), 0.7, 1.);
         for i in 0..60 { if let Heard::Nothing = t.add(&[0.; PIECE], false) { assert_eq!(i, 50); return; } }
         panic!("waits for ever");
+    }
+
+    #[test]
+    fn louder_never_overflows() {
+        let mut b: Vec<u8> = [1000i16, -1000, 30000, -32768].iter().flat_map(|v| v.to_le_bytes()).collect();
+        louder(&mut b, 2.);
+        let v: Vec<i16> = b.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        assert!((v[0] - 2000).abs() < 2 && (v[1] + 2000).abs() < 2 && v[2] > 31000 && v[3] < -31000, "{v:?}");
     }
 
     #[test]
