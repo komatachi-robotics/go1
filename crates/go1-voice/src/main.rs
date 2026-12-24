@@ -26,27 +26,11 @@ use std::time::{Duration, Instant};
 const RATE: usize = 16000;
 /// One piece of sound, 20 ms.
 const PIECE: usize = RATE / 50;
+/// From these scores on a phrase counts. Stop is easier: a wrong stop does no harm.
+const WAKE_AT: f32 = 0.6;
+const STOP_AT: f32 = 0.5;
 
 fn env(k: &str, d: &str) -> String { std::env::var(k).unwrap_or_else(|_| d.to_string()) }
-
-/// When does somebody speak? Loudness without the rumble, against the quietest recent sound.
-struct Ear { low: f32, last: f32, floor: f32 }
-
-impl Ear {
-    fn new() -> Ear { Ear { low: 0., last: 0., floor: 0.003 } }
-    fn speech(&mut self, x: &[f32]) -> bool {
-        let mut sum = 0.;
-        for &v in x {
-            self.low = 0.94 * (self.low + v - self.last); // high-pass, 150 Hz
-            self.last = v;
-            sum += self.low * self.low;
-        }
-        let loud = (sum / x.len() as f32).sqrt();
-        // Down at once, up 2 dB per second: a new fan becomes the floor, a sentence does not.
-        self.floor = if loud < self.floor { 0.9 * self.floor + 0.1 * loud } else { self.floor * 1.0046 }.max(0.0004);
-        loud > 2.2 * self.floor
-    }
-}
 
 /// What is said: from just before the first word to a pause.
 struct Take { sound: Vec<f32>, spoken: usize, silent: usize, waited: usize, patience: usize }
@@ -239,6 +223,9 @@ impl Voice {
 }
 
 fn main() {
+    if let [_, cmd, files @ ..] = &std::env::args().collect::<Vec<_>>()[..] {
+        if cmd == "try" { return bench(files); }
+    }
     let need = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| { eprintln!("go1-voice: {k} is not set"); std::process::exit(78) });
     let trim = |s: String| s.trim_end_matches('/').to_string();
     let mut ears = wake::Wake::open(std::path::Path::new(&env("GO1_VOICE_DIR", "/home/pi/go1/voice"))).unwrap_or_else(|e| { eprintln!("go1-voice: {e}"); std::process::exit(78) });
@@ -247,7 +234,7 @@ fn main() {
     let day = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86400);
     let v = Arc::new(Voice {
         speech_url: trim(env("SPEECH_URL", "https://api.deepinfra.com/v1/openai")), speech_key: need("SPEECH_KEY"),
-        stt: env("STT_MODEL", "nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B"), tts: env("TTS_MODEL", "Qwen/Qwen3-TTS"), tts_voice: env("TTS_VOICE", ""),
+        stt: env("STT_MODEL", "openai/whisper-large-v3"), tts: env("TTS_MODEL", "Qwen/Qwen3-TTS"), tts_voice: env("TTS_VOICE", ""),
         agent_url: trim(need("AGENT_URL")), agent_key: need("AGENT_KEY"), agent_model: env("AGENT_MODEL", "hermes-agent"), session: format!("go1-voice-{day}"),
         web: ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).build(),
         speaker: Mutex::new(None), turn: AtomicU64::new(0), lights, api: env("GO1_API", "127.0.0.1:8000"),
@@ -269,20 +256,45 @@ fn main() {
     }
 }
 
+/// go1-voice try FILE...: the best scores in raw 16-bit 16 kHz recordings, and the time for one second of sound.
+fn bench(files: &[String]) {
+    let mut ears = wake::Wake::open(std::path::Path::new(&env("GO1_VOICE_DIR", "/home/pi/go1/voice"))).expect("models");
+    for f in files {
+        let b = std::fs::read(f).expect("file");
+        let x: Vec<f32> = b.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
+        let (mut wake, mut stop, mut talk, mut last, t) = (0f32, 0f32, 0, wake::Scores::default(), Instant::now());
+        for p in x.chunks_exact(PIECE) {
+            talk += (ears.speech(p).expect("speech") > 0.4) as usize;
+            if let Some(s) = ears.hear(p).expect("phrases") { (wake, stop, last) = (wake.max(s.wake.min(last.wake)), stop.max(s.stop.min(last.stop)), s); }
+        }
+        println!("{f} wake {wake:.2} stop {stop:.2} speech {:.2} s, {:.0} ms for 1 s", talk as f32 / 50., t.elapsed().as_secs_f32() * 1e3 * RATE as f32 / x.len() as f32);
+    }
+}
+
 /// Listen until the connection breaks.
 fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, mut mic: TcpStream) -> std::io::Error {
     let _ = mic.set_read_timeout(Some(Duration::from_secs(3)));
-    let (mut ear, mut take) = (Ear::new(), None::<Take>);
+    let mut take = None::<Take>;
+    let (mut last, mut quiet) = (wake::Scores::default(), Instant::now());
     let mut busy: Option<std::thread::JoinHandle<()>> = None;
     let mut before = VecDeque::new();
     let mut raw = [0u8; PIECE * 2];
     loop {
         if let Err(e) = mic.read_exact(&mut raw) { return e; }
         let x: Vec<f32> = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
-        let speech = ear.speech(&x);
-        // The model expects a normal level.
-        let louder: Vec<f32> = x.iter().map(|s| (s * 6.).clamp(-1., 1.)).collect();
-        match ears.hear(&louder).as_deref() {
+        let (speech, said) = match ears.speech(&x).and_then(|s| Ok((s, ears.hear(&x)?))) { Ok(r) => r, Err(e) => return std::io::Error::other(e.to_string()) };
+        let speech = speech > 0.4;
+        // A phrase counts once, and only when two steps of 80 ms agree.
+        let mut phrase = None;
+        if let Some(s) = said {
+            if s.wake.max(s.stop) > 0.1 { eprintln!("go1-voice: phrase? wake {:.2} stop {:.2}", s.wake, s.stop); }
+            if quiet.elapsed() > Duration::from_secs(1) {
+                if s.stop.min(last.stop) > STOP_AT { phrase = Some("stop") } else if s.wake.min(last.wake) > WAKE_AT { phrase = Some("wake") }
+                if phrase.is_some() { quiet = Instant::now(); }
+            }
+            last = s;
+        }
+        match phrase {
             Some("stop") => { v.cut(); v.halt(); (take, busy) = (None, None); v.light("auto"); }
             Some("wake") => {
                 eprintln!("go1-voice: wake word");
@@ -330,21 +342,13 @@ mod tests {
         assert_eq!(sentence(&mut t).as_deref(), Some("Привіт, Андрію!"));
     }
 
-    /// Noise as on the robot, then a voice 10 dB over it, then noise again.
     #[test]
-    fn hears_start_and_end_of_speech_in_noise() {
-        let mut r = 1u32;
-        let mut noise = |a: f32| { r = r.wrapping_mul(1664525).wrapping_add(1013904223); (r >> 8) as f32 / 8388608. * a - a };
-        let (mut e, mut t) = (Ear::new(), Take::new(&VecDeque::new(), 6.));
-        for _ in 0..200 { let x: Vec<f32> = (0..PIECE).map(|_| noise(0.002)).collect(); e.speech(&x); }
+    fn hears_the_end_of_speech() {
+        let mut t = Take::new(&VecDeque::new(), 6.);
         for i in 0..400 {
-            let voice = (50..150).contains(&i);
-            let x: Vec<f32> = (0..PIECE).map(|k| noise(0.002) + if voice { 0.008 * (k as f32 * 0.2).sin() } else { 0. }).collect();
-            let s = e.speech(&x);
-            if let Heard::Done(sound) = t.add(&x, s) {
-                assert!((185..200).contains(&i), "{i}");
-                let secs = sound.len() as f32 / RATE as f32;
-                assert!((2.8..3.6).contains(&secs), "{secs}");
+            if let Heard::Done(sound) = t.add(&[0.; PIECE], (50..150).contains(&i)) {
+                assert_eq!(i, 190);
+                assert!((2.8..3.6).contains(&(sound.len() as f32 / RATE as f32)));
                 return;
             }
         }

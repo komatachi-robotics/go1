@@ -21,13 +21,13 @@ can speak, look or stop meanwhile. A new order replaces the old one.
 `go1-body` is an MCP server (Streamable HTTP, `/mcp`, bearer key). `go1-voice` needs an agent and a speech service with
 OpenAI-style APIs. Tried with Hermes Agent and DeepInfra.
 
-1. Download from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) releases: `sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu-lib` and
-   the model `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` (not the `-mobile` one, it crashes). Put the libraries
-   and `tokens.txt` in one directory, with the model files as `encoder.onnx`, `decoder.onnx` and `joiner.onnx`.
+1. Put into one directory: `libonnxruntime.so` for aarch64 ([ONNX Runtime](https://github.com/microsoft/onnxruntime), tried with 1.28.2),
+   `melspectrogram.onnx` and `embedding_model.onnx` of [openWakeWord](https://github.com/dscripka/openWakeWord/releases/tag/v0.5.1),
+   `silero_vad.onnx` of [Silero VAD](https://github.com/snakers4/silero-vad).
 2. `make arm`, `deploy/nano/face.sh on`, `deploy/pi/voice.sh on <directory>`, `deploy/pi/voice.sh keys`.
 3. Give the agent the MCP address `http://<robot>:8020/mcp` and the key. Use a private network, such as a VPN.
 
-`GO1_BODY_MOVE=0` leaves only looking, feeling and stopping. Other wake words: `crates/go1-voice/keywords.txt`.
+`GO1_BODY_MOVE=0` leaves only looking, feeling and stopping. The phrases are "Hey Hermes" and "Hermes, stop" (`models/wake.bin`).
 
 ## Limits
 
@@ -38,7 +38,15 @@ OpenAI-style APIs. Tried with Hermes Agent and DeepInfra.
 
 ## Measured
 
-Simulated robot, real APIs, spoken orders with noise at the level of the real microphone: "stand up", "walk one metre",
-"Hermes stop" were understood; first spoken word 4.6 to 7.2 s after the end of the order; "Hermes stop" ended speech and
-walk. By text: stand, look, walk 2 m, turn, come back, lie down, 20 cm from the start. On the Raspberry Pi the wake word takes
-18 % of one core. On the real robot, without motor permission, the agent read battery and posture and described the pictures of its cameras. **Not yet there:** a spoken conversation, and any movement.
+The microphone sits next to motors and fans: with the controller running the noise is as loud as a voice, strongest at 3 kHz. A
+general wake word model found nothing in it. `models/wake.bin` is trained with this noise (`tools/wake`). Voices it never
+heard, in artificial noise with the measured spectrum:
+
+| | Found | False per hour, other sound |
+|---|---|---|
+| "Hey Hermes" | about 88 % | 3 |
+| "Hermes, stop" | 85 % | 12 |
+
+Speech to text in the same noise: 7 to 10 % wrong words. Full chain with real APIs: first spoken word about 4 s after the end of
+the sentence. On the real robot, without motor permission, the agent read battery and posture and described the pictures of its
+cameras. **Not yet there:** a spoken conversation, and any movement.
