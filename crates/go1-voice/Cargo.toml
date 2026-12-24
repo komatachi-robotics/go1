@@ -1,0 +1,11 @@
+[package]
+name = "go1-voice"
+description = "Talk with an AI agent through the robot: wake word on the robot, speech and thinking over APIs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libloading = "0.8"
+serde_json = "1"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
