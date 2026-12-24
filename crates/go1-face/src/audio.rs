@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const LENGTH_CUT: u32 = u32::MAX;
 const LONGEST: u32 = 1 << 20;
@@ -30,7 +31,7 @@ fn hear(device: &str, mut to: TcpStream) -> std::io::Result<Child> {
 }
 
 fn say(device: &str, from: &mut TcpStream, speech: &Speech) -> std::io::Result<()> {
-    let mut pipe = None;
+    let (mut pipe, mut began) = (None, Instant::now());
     loop {
         let mut n = [0u8; 4];
         from.read_exact(&mut n)?;
@@ -41,13 +42,20 @@ fn say(device: &str, from: &mut TcpStream, speech: &Speech) -> std::io::Result<(
             n => {
                 let mut b = vec![0u8; n as usize];
                 from.read_exact(&mut b)?;
+                // The player ends when something else holds the speaker, or when a tone takes it. Start it again: without this
+                // the robot would stay silent for the rest of a conversation.
+                if pipe.is_some() && began.elapsed() > Duration::from_millis(100) {
+                    let over = speech.lock().unwrap().as_mut().map_or(Some("a tone took the speaker".to_string()), |c| c.try_wait().ok().flatten().map(|e| e.to_string()));
+                    if let Some(why) = over { eprintln!("go1-face: player ended: {why}"); pipe = None; }
+                }
                 if pipe.is_none() {
+                    began = Instant::now();
                     if let Some(mut old) = speech.lock().unwrap().take() { let _ = old.wait(); }
                     let mut c = Command::new("aplay").args(["-q", "-D", device, "--buffer-time=120000", "--period-time=20000", "-t", "raw", "-f", "S16_LE", "-r", "24000", "-c", "1"]).stdin(Stdio::piped()).spawn()?;
                     pipe = c.stdin.take();
                     *speech.lock().unwrap() = Some(c);
                 }
-                // A tone may have ended the player. The rest of this speech is then lost, the connection is not.
+                // A player that has just ended loses this piece, not the connection.
                 if let Some(p) = &mut pipe { let _ = p.write_all(&b); }
             }
         }

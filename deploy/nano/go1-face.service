@@ -6,6 +6,9 @@ StartLimitIntervalSec=0
 Environment=GO1_FACE_AUDIO=192.168.123.13:8018
 # Loudness of the speaker, 0 to 37 (0 dB).
 ExecStartPre=-/usr/bin/amixer -q -c Device sset Speaker 30
+# Microphone at a fixed level. Its automatic level spoils the echo canceller: echo left -31 dB with it, -72 dB without.
+ExecStartPre=-/usr/bin/amixer -q -c Device sset "Auto Gain Control" off
+ExecStartPre=-/usr/bin/amixer -q -c Device sset Mic 12 cap
 ExecStart=%h/go1/go1-face
 Restart=always
 RestartSec=2
