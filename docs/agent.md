@@ -41,4 +41,4 @@ OpenAI-style APIs. Tried with Hermes Agent and DeepInfra.
 Simulated robot, real APIs, spoken orders with noise at the level of the real microphone: "stand up", "walk one metre",
 "Hermes stop" were understood; first spoken word 4.6 to 7.2 s after the end of the order; "Hermes stop" ended speech and
 walk. By text: stand, look, walk 2 m, turn, come back, lie down, 20 cm from the start. On the Raspberry Pi the wake word takes
-18 % of one core. **Not yet on the real robot:** a full conversation, and any movement.
+18 % of one core. On the real robot, without motor permission, the agent read battery and posture and described the pictures of its cameras. **Not yet there:** a spoken conversation, and any movement.
