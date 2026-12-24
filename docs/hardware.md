@@ -61,6 +61,27 @@ The onboard systems are too old for a native ROS 2 Humble. Docker works on the N
 
 Unitree's camera nodes copy each frame into System V shared memory: key `9000 + camera number` (1 face, 2 chin, 3 left, 4 right, 5 belly), 556,804 bytes: a 4-byte status word (0 or 2), then 464 x 400 BGR of **one** eye, 20-25 new frames per second. Any process can attach read-only. `go1-cam` does this. Stereo needs the camera device itself, which has one reader. Unitree computes no depth on the chin camera.
 
+## Lights and speaker
+
+`go1-face` on 192.168.123.13 replaces Unitree's `faceLightServer`, `faceLightMqtt` and `wsaudio`. Install: `deploy/nano/face.sh on`.
+
+| Lights | Meaning |
+|---|---|
+| Blue, slowly up and down | The computer runs, no controller |
+| Weak white | Controller runs, motors off |
+| Orange, moving | It stands up, gets up, lies down or jumps: keep away |
+| Green | Stands |
+| White | Walks. Also a head light |
+| Red, blinking | Stopped by a fault |
+| Orange, blinking | Battery below 20 % |
+
+Three short tones come when the robot starts to stand up, falling tones after a fault. By hand: `go1ctl light ff8000`, `go1ctl sound horn`, or the control page.
+
+The twelve lights are on `/dev/spidev0.0`: 3.2 MHz, mode 3, two light bits per byte (`00` 0x88, `01` 0x8e, `10` 0xe8, `11` 0xee),
+red, green, blue, high bit first, then one zero byte. 145 bytes in all. The speaker is a USB sound card (`plughw:CARD=Device`).
+
+`ukd2udp_client` on the same computer reads the radio tag of Unitree's "follow me" on `/dev/ttyUSB0`. We do not use it.
+
 ## Power on only when the robot lies on its belly with the legs folded
 
 This also holds for a stand: start the robot on the floor, then lift it with the power on. On the stand limp legs fall

@@ -44,6 +44,7 @@ input{accent-color:var(--green);width:100%}output{text-align:right;font-variant-
 <div id="video"></div>
 <section id="ground" hidden><p id="where">Ground seen by the cameras. Click a point: the robot walks there.</p><canvas id="map" width="560" height="560" aria-label="Height map around the robot"></canvas><div class="row"><button id="back">Walk back to the start</button></div></section>
 <div class="row"><button id="stand">Stand</button><button id="stop">Stop</button><button id="jump">Jump</button><button id="lie">Lie down</button></div>
+<div class="row" id="face" hidden><button data-c="auto">Lights: state</button><button data-c="ffffff">Lights on</button><button data-c="off">Lights off</button><button id="horn">Horn</button></div>
 <div class="pads">
 <div><p>Move: W A S D</p><div class="pad" id="left"><i></i></div></div>
 <div><p>Turn: Q E</p><div class="pad" id="right"><i></i></div></div>
@@ -147,6 +148,8 @@ $('map').onclick = e => {
   post('/goto', {points: [[pose.x + c * f - s * l, pose.y + s * f + c * l]], speed: Math.min(.5, +$('top').value * limits.vx)})
 }
 $('back').onclick = () => post('/return')
+for (const b of document.querySelectorAll('#face [data-c]')) b.onclick = () => post('/light', {color: b.dataset.c})
+$('horn').onclick = () => post('/sound', {name: 'horn'})
 
 const deg = v => (Math.round(v * 10) / 10 || 0).toFixed(1)
 async function state() {
@@ -205,6 +208,7 @@ async function begin() {
     range('body', info.limits.body_height); range('jh', info.limits.jump_height); range('jl', info.limits.jump_length)
     const cm = v => Math.round(v * 100) + ' cm'
     show($('top'), v => (v * info.limits.vx).toFixed(2) + ' m/s'); show($('body'), cm); show($('jh'), cm); show($('jl'), cm)
+    $('face').hidden = !info.face
     const all = info.cameras.map(camera); watch(all.filter((_, i) => i % 2 === 0)); watch(all.filter((_, i) => i % 2))
     limits = info.limits
   } catch { setTimeout(begin, 1000) }

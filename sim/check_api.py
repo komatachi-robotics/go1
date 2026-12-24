@@ -7,6 +7,7 @@ Stand up, walk, jump twice, fall and get up twice, lie down. Checks the motion o
 import csv
 import json
 from pathlib import Path
+import socket
 import subprocess
 import time
 import urllib.request
@@ -17,6 +18,17 @@ from stack import BIN, Stack
 def main():
     s = Stack(60)
     env = s.env
+    face = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)  # in place of go1-face
+    face.bind(("127.0.0.1", int(env["GO1_FACE"].split(":")[1])))
+    face.setblocking(False)
+
+    def shown():
+        out = []
+        try:
+            while True:
+                out.append(face.recv(500).decode())
+        except BlockingIOError:
+            return out
 
     def ctl(*args, ok=True):
         r = subprocess.run([BIN / "go1ctl", *map(str, args)], env=env, capture_output=True, text=True, timeout=10)
@@ -74,6 +86,14 @@ def main():
             if again:
                 ctl("stand"); wait("standing", 6)
         print("lie down, stand up again, lie down")
+        phases = [line.split()[1] for line in shown() if line.startswith("state ")]
+        assert {"passive", "standing_up", "standing", "walking", "stopped"} <= set(phases), set(phases)
+        assert ctl("light", "red", ok=False).returncode, "a wrong colour must be refused"
+        assert ctl("sound", "song", ok=False).returncode, "an unknown sound must be refused"
+        ctl("light", "#FF8000"); ctl("light", "auto"); ctl("sound", "horn")
+        time.sleep(.2)
+        assert [line for line in shown() if not line.startswith("state ")] == ["light ff8000", "light auto", "sound horn"]
+        print("lights and sound: every state, colour and tone arrives")
         assert s.board.poll() is None
         print("API chain passed")
     finally:

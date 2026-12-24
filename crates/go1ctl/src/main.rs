@@ -4,6 +4,7 @@
 //!   go1ctl move <vx> <vy> <yaw> <seconds>
 //!   go1ctl goto <x m> <y m> [speed m/s] | return      go to a point; go back the same way
 //!   go1ctl jump <height m> [length m]
+//!   go1ctl light auto|off|<rrggbb> | sound ready|warn|fault|low|horn
 //!   go1ctl camera <name> <file.jpg>
 //!
 //! --robot: go1d drives the real robot. From another computer use an SSH tunnel to its port 8000.
@@ -56,6 +57,8 @@ fn run() -> Result<(), String> {
         ["return"] => request("POST", "/return", None)?,
         ["get-up"] => request("POST", "/get_up", None)?,
         ["lie-down"] => request("POST", "/lie_down", None)?,
+        ["light", c] => request("POST", "/light", Some(&json!({ "color": c })))?,
+        ["sound", n] => request("POST", "/sound", Some(&json!({ "name": n })))?,
         ["passive"] => request("POST", "/passive", None)?,
         ["move", vx, vy, yaw, d, opts @ ..] => {
             // Options: gait=1|2|3|4  foot=<m>  height=<m>  (relative to Unitree's defaults)

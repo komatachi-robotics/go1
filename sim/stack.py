@@ -39,6 +39,7 @@ class Stack:
         watchers = [port + 4] * view + [port + 5] * eyes
         if watchers:
             env["SIM_VIEW"] = ",".join(map(str, watchers))
+        env["GO1_FACE"] = f"127.0.0.1:{port + 7}"
         if eyes:
             env["GO1_POINTS_LISTEN"] = f"127.0.0.1:{port + 6}"
         self.procs, self.logs = [], []
