@@ -16,6 +16,24 @@ The agent is never in a control loop. Its orders are skills with limits (`stand_
 `lie_down`, `look`, `feel`, `stop`, `wait`, `lights`). A skill returns after at most 8 s with what happened so far, so the agent
 can speak, look or stop meanwhile. A new order replaces the old one.
 
+## Live conversation
+
+Two minds: a fast voice model (Gemini Live) hears and speaks at the same time, and the agent decides and acts.
+
+```mermaid
+flowchart LR
+  mic["Microphone"] --> echo["Echo canceller<br/>on the robot"] --> live["Voice model<br/>small talk, 0.6 s"]
+  live --> speaker["Speaker"]
+  live -- "ask_brain" --> agent["Agent<br/>decides, sees, moves"] -- "answer" --> live
+  live -- "stop" --> go1d["go1d"]
+```
+
+- It is connected only during a conversation: from the wake word to 8 s of silence (`LIVE_IDLE_S`), at most 60 minutes in 24 h (`LIVE_MINUTES`). Waiting costs nothing.
+- You can speak into its speech: it is quiet at once. "Stop" is found on the robot and also in the text of the voice model.
+- While the agent works the voice model talks on. It gets the answer when it is ready.
+- Set `LIVE_KEY` to a Gemini API key. Without the key or without an answer, the slower way works: speech to text, agent, text to speech.
+- `go1-voice echo FILE` plays speech and shows how much of it the canceller leaves.
+
 ## Install
 
 `go1-body` is an MCP server (Streamable HTTP, `/mcp`, bearer key). `go1-voice` needs an agent and a speech service with
@@ -34,7 +52,7 @@ OpenAI-style APIs. Tried with Hermes Agent and DeepInfra.
 - Anyone near the robot can speak to it. A wake word is no password. Give this agent no tools for mail, files or money.
 - If it hears only its name it answers with one of `GREETINGS` (separated by `|`) and listens. `TTS_VOICE` and `TTS_GAIN` set the voice and its level; the character is part of the agent.
 - What is said after the wake word goes to the speech service and the agent. For 6 s after an answer it listens without the wake word.
-- While the robot speaks it hears itself, so only the wake word and the stop phrases work then.
+- Without the live conversation the robot hears itself while it speaks: only the wake word and the stop phrases work then.
 - The stop phrase is a convenience. The handheld remote and the power button are the emergency stop.
 
 ## Measured
@@ -49,5 +67,9 @@ heard, in artificial noise with the measured spectrum:
 | "Hermes, stop" | 85 % | 12 |
 
 Speech to text in the same noise: 7 to 10 % wrong words. Full chain with real APIs: first spoken word about 4 s after the end of
-the sentence. On the real robot, without motor permission, computer voices from its own speaker
+the sentence. Live conversation with the real service: first sound 0.6 s after the end of the sentence. Echo canceller on the real robot at full
+volume: own voice from -16 dB to -50 dB, the level of the motor noise; none of 13 s was taken for speech; 7 % of one core.
+Two people speaking at once has not been measured.
+
+On the real robot, without motor permission, computer voices from its own speaker
 woke it over its real noise; the agent told the charge and described the room. **Not yet there:** any movement.

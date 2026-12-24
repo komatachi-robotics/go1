@@ -1,5 +1,6 @@
 //! Sound for go1-voice: one TCP connection. Out: the microphone, 16-bit mono 16 kHz. In: speech to play, in frames
 //! of a 32-bit length and 16-bit mono 24 kHz samples. Length 0: the speech is complete. LENGTH_CUT: be quiet now.
+//! Both run in steps of 20 ms with short buffers: in a live conversation the speaker must follow at once.
 //! Nothing listens to the microphone while nobody is connected.
 
 use std::io::{Read, Write};
@@ -18,7 +19,7 @@ pub fn quiet(s: &Speech) {
 }
 
 fn hear(device: &str, mut to: TcpStream) -> std::io::Result<Child> {
-    let mut mic = Command::new("arecord").args(["-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1"]).stdout(Stdio::piped()).spawn()?;
+    let mut mic = Command::new("arecord").args(["-q", "-D", device, "--buffer-time=200000", "--period-time=20000", "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1"]).stdout(Stdio::piped()).spawn()?;
     let mut from = mic.stdout.take().unwrap();
     std::thread::spawn(move || {
         let mut b = [0u8; 640]; // 20 ms
@@ -42,7 +43,7 @@ fn say(device: &str, from: &mut TcpStream, speech: &Speech) -> std::io::Result<(
                 from.read_exact(&mut b)?;
                 if pipe.is_none() {
                     if let Some(mut old) = speech.lock().unwrap().take() { let _ = old.wait(); }
-                    let mut c = Command::new("aplay").args(["-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", "24000", "-c", "1"]).stdin(Stdio::piped()).spawn()?;
+                    let mut c = Command::new("aplay").args(["-q", "-D", device, "--buffer-time=120000", "--period-time=20000", "-t", "raw", "-f", "S16_LE", "-r", "24000", "-c", "1"]).stdin(Stdio::piped()).spawn()?;
                     pipe = c.stdin.take();
                     *speech.lock().unwrap() = Some(c);
                 }
