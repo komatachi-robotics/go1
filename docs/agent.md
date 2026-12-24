@@ -32,6 +32,7 @@ OpenAI-style APIs. Tried with Hermes Agent and DeepInfra.
 ## Limits
 
 - Anyone near the robot can speak to it. A wake word is no password. Give this agent no tools for mail, files or money.
+- If it hears only its name it answers with one of `GREETINGS` (separated by `|`) and listens. `TTS_VOICE` and `TTS_GAIN` set the voice and its level; the character is part of the agent.
 - What is said after the wake word goes to the speech service and the agent. For 6 s after an answer it listens without the wake word.
 - While the robot speaks it hears itself, so only the wake word and the stop phrases work then.
 - The stop phrase is a convenience. The handheld remote and the power button are the emergency stop.

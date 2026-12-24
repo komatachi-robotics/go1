@@ -1,7 +1,6 @@
 # Status
 
-What has been tested, and where. "Robot" results are from one Go1 Pro with the
-builds before the simulation-only release. Current binaries run in simulation.
+What has been tested, and where. "Robot" results are from one Go1 Pro.
 
 On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 
@@ -18,7 +17,7 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | Driving with the handheld remote ([control](control.md#handheld-remote)) | Simulation, whole chain. **Not yet on the robot** |
 | Delivery of 2 kg over craters, blocks and a trench, 12 m and back ([mission](mission.md#delivery-over-broken-ground)) | Simulation, 8 of 8 layouts. **Not yet on the robot** |
 | Stop at a station with a printed marker, front camera only ([mission](mission.md#station-with-a-marker)) | Simulation, 4 layouts: 5 to 7 cm and up to 4 degrees off, before 44 to 51 cm. **Not yet on the robot** |
-| AI agent with voice and body tools: `go1-voice`, `go1-body` ([agent](agent.md)) | Walking in simulation. **On the robot:** talks, sees and feels, tested with computer voices; "Hermes, stop" is not reliable there. **No movement there yet** |
+| AI agent with voice and body tools: `go1-voice`, `go1-body` ([agent](agent.md)) | Walking in simulation. **On the robot:** talks, sees and feels, also with a person speaking; "Hermes, stop" is not reliable there. **No movement there yet** |
 | `go1-start`: our controller at power-on ([control](control.md#start-at-power-on)) | **Runs on the robot** without motor permission. With permission: simulation only |
 | Updates with a check and the way back ([updates](updates.md)) | Install and update **done on the robot**. The way back: simulation only |
 | `go1-face`: lights and speaker ([hardware](hardware.md)) | Lights **run on the robot**, colours checked with its cameras |

@@ -7,3 +7,5 @@ camera[1-5].map
 profile.map
 capture.csv
 MUJOCO_LOG.TXT
+# Pictures of the documentation: from simulation only.
+!docs/pictures/*.jpg
