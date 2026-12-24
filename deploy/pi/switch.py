@@ -49,6 +49,16 @@ class Robot:
         lines = [l for l in (folder / "go1.env").read_text().splitlines() if l and not l.startswith("#")]
         return subprocess.Popen(["sudo", "-n", "env", *lines, "./go1-start", "watch", "--robot"], cwd=str(folder), stdin=subprocess.DEVNULL)
 
+    def end(self, trial):
+        """The trial belongs to root, so root must end it. sudo hands the signal on to go1-start, which stops its programs."""
+        for sig, secs in (("TERM", 15), ("KILL", 5)):
+            if trial.poll() is None:
+                subprocess.run(["sudo", "-n", "kill", "-" + sig, str(trial.pid)])
+            try:
+                return trial.wait(timeout=secs)
+            except subprocess.TimeoutExpired:
+                pass
+
     def install(self, folder, mode):
         """Start at power-on. Drive starts at the next power-on only."""
         done = subprocess.run(["sudo", "-n", "cp", str(folder / "go1@.service"), UNIT]).returncode == 0 and self.systemctl("daemon-reload")
@@ -116,11 +126,7 @@ def switch(base, name, robot, mode=None, say=print):
         try:
             wrong = healthy(robot, lambda: trial.poll() is None)
         finally:
-            trial.terminate()
-            try:
-                trial.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                trial.kill()
+            robot.end(trial)
         if wrong:
             raise Refused("%s failed the test without motors: %s. Nothing changed" % (name, wrong))
         if mode:

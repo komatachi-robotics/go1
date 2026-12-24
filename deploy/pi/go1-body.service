@@ -1,0 +1,17 @@
+[Unit]
+Description=Go1 body tools for an AI agent (MCP), in front of go1d
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=pi
+EnvironmentFile=/home/pi/go1/voice/keys.env
+ExecStart=/home/pi/go1/voice/go1-body --robot
+CPUAffinity=0 1
+Nice=5
+MemoryMax=100M
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

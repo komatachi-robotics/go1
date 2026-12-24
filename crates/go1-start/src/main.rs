@@ -66,7 +66,7 @@ fn run(drive: bool, robot: Option<u32>) -> (String, Duration) {
     let mut api = program("go1d");
     if let Some(user) = robot { api.uid(user); }
     let rest = Running::start("go1-policy", policy.arg("serve").args(flag).stdin(Stdio::null()))
-        .and_then(|p| Ok([Running::start("go1d", api.args(flag).env("GO1_SERVICE", "1").stdin(Stdio::null()))?, p]));
+        .and_then(|p| Ok([Running::start("go1d", api.args(flag).env("GO1_SERVICE", "1").env("GO1_MODE", if drive { "drive" } else { "watch" }).stdin(Stdio::null()))?, p]));
     let mut rest = match rest { Ok(r) => r, Err(e) => return (e, REFUSED) };
     if drive {
         let sent = permission.as_mut().is_some_and(|p| p.write_all(code.as_bytes()).and_then(|_| p.flush()).is_ok());

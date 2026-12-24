@@ -3,6 +3,7 @@
   MENAGERIE=.../unitree_go1 python sim/check_start.py
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -12,6 +13,27 @@ from check_remote import A, B, L2, Remote
 from stack import BIN, Stack
 
 START = 1 << 2
+
+
+def empty(port):
+    """An empty battery: one stop with the reason, no endless restart."""
+    s = Stack(40, port=port, only_board=True)
+    s.start("start", [BIN / "go1-start", "watch"], stdin=subprocess.DEVNULL)
+    try:
+        end, seen, last = time.monotonic() + 14, [], {}
+        while time.monotonic() < end:
+            try:
+                with urllib.request.urlopen(f"http://{s.env['GO1_LISTEN']}/state", timeout=2) as f:
+                    last = json.load(f)
+                seen.append(last.get("phase"))
+            except OSError:
+                seen.append(None)
+            time.sleep(.2)
+        assert set(seen[25:]) == {"stopped"}, seen
+        assert "battery is too low" in last["fault"], last
+        print("empty battery passed: stops once and says why")
+    finally:
+        s.close()
 
 
 def main(mode, port):
@@ -67,7 +89,8 @@ def main(mode, port):
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
-        main(sys.argv[1], int(sys.argv[2]))
-    else:  # both at once
-        both = [subprocess.Popen([sys.executable, "-B", __file__, *a]) for a in (("watch", "19040"), ("drive", "19050"))]
-        sys.exit(max(p.wait() != 0 for p in both))
+        (empty(int(sys.argv[2])) if sys.argv[1] == "empty" else main(sys.argv[1], int(sys.argv[2])))
+    else:  # all at once
+        both = [subprocess.Popen([sys.executable, "-B", __file__, *a], env={**os.environ, "SIM_SOC": soc}) for *a, soc in (("watch", "19040", "90"), ("drive", "19050", "90"))]
+        bad = max(p.wait() != 0 for p in both)  # the next one also runs "go1-start watch", so not at the same time
+        sys.exit(bad or subprocess.run([sys.executable, "-B", __file__, "empty", "19060"], env={**os.environ, "SIM_SOC": "16"}).returncode)

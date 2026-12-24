@@ -53,11 +53,8 @@ pub fn startup_pose(st: &LowState) -> bool {
         && st.gyro.iter().all(|v| v.abs() < 0.15)
         && st.motors.iter().all(|m| m.dq.abs() < 0.3)
         && st.motors.chunks_exact(3).enumerate().all(|(i, leg)| {
-            // After a stop the hips lie up to 0.5 rad outward (left legs: positive). Inward the legs would cross.
-            let outward = if i % 2 == 1 { leg[0].q } else { -leg[0].q };
-            (-0.5..0.8).contains(&outward)
-                && (1.0..=1.45).contains(&leg[1].q)
-                && (-2.9..=-2.6).contains(&leg[2].q)
+            // After a stop the hips lie up to 0.5 rad outward. Inward the legs would cross.
+            go1_proto::core::leg_folded(i, [leg[0].q, leg[1].q, leg[2].q])
         })
 }
 

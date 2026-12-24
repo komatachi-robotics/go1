@@ -1,0 +1,12 @@
+[package]
+name = "go1-body"
+description = "Body tools for an AI agent: MCP over HTTP in front of go1d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+go1-proto = { path = "../go1-proto" }
+base64 = "0.22"
+serde_json = "1"
+tiny_http = "0.12"

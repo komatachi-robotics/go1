@@ -63,9 +63,12 @@ def at_foot(c):
     if c.geom1 in feet or c.geom2 in feet: return True
     return min(math.dist(c.pos, d.geom_xpos[f]) for f in feet) < .06
 hits = 0  # steps in which the robot touched the world with something else than a foot or the shin next to it
+light = None
+if carried := os.environ.pop("SIM_LOAD", None):  # built now: later it would hold the 500 Hz loop up for too long
+    light = world.load(xml)
 def drop_load():  # the robot hands its load over: the trunk becomes that of a robot without it
-    kg = os.environ.pop("SIM_LOAD", None); light = world.load(xml); b = m.body("trunk").id
-    if kg: m.geom("load").rgba[3] = 0
+    if light is None: return
+    b = m.body("trunk").id; m.geom("load").rgba[3] = 0
     for k in ("body_mass", "body_inertia", "body_ipos", "body_iquat"): getattr(m, k)[b] = getattr(light, k)[b]
     mujoco.mj_setConst(m, mujoco.MjData(m))
 def state():
@@ -85,7 +88,7 @@ def state():
         struct.pack_into("<h", b, o + 11, int(max(-32767, min(32767, round(d.ctrl[i] * 256)))))
         b[o + 23] = 35
     # Synthetic six-cell fixture for the controller's BMS output.
-    struct.pack_into("<4BiH4b10B", b, 715, 1, 0, 1, 90, -1200, 10,
+    struct.pack_into("<4BiH4b10B", b, 715, 1, 0, 1, int(os.environ.get("SIM_SOC", "90")), -1200, 10,
                      23, 24, 24, 23, *([128]*6+[0]*4))
     struct.pack_into("<I", b, 755, tick)
     b[759:799] = hand

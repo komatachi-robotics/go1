@@ -116,13 +116,14 @@ fn restart(why: &str) -> ! {
 }
 
 impl Restart {
-    fn due(&mut self, phase: Phase, now: Instant) -> bool {
+    fn due(&mut self, phase: Phase, soc: u8, now: Instant) -> bool {
         if phase != Phase::Stopped {
             self.stood |= phase != Phase::Passive;
             self.stopped = None;
             return false;
         }
-        !self.stood && now - *self.stopped.get_or_insert(now) > Duration::from_secs(2)
+        // Nor for an empty battery: that would start and stop again until it is dead.
+        !self.stood && !go1_proto::core::battery_empty(soc) && now - *self.stopped.get_or_insert(now) > Duration::from_secs(2)
     }
 }
 
@@ -322,7 +323,7 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String, limits: [f32; 3]) {
             }
             seq += 1;
             hand_step(&mut s, &mut hand, limits);
-            if service() && s.policy.is_some_and(|p| again.due(p.phase, Instant::now())) { restart("stopped before it stood up"); }
+            if service() && s.policy.is_some_and(|p| again.due(p.phase, p.soc, Instant::now())) { restart("stopped before it stood up"); }
             let mission = mission_step(&mut s);
             s.sight.brake = 1.;
             brake(&mut s);
@@ -469,8 +470,13 @@ fn state_json(s: &Shared) -> Value {
         v["standing"] = json!(connected && matches!(p.phase, Phase::Standing | Phase::Walking));
         v["core_fault"] = json!(p.core_fault);
         v["can_get_up"] = json!(connected && p.phase == Phase::Stopped && p.core_fault == go1_proto::core::TILT_FAULT);
-        v["fault"] = json!(go1_proto::core::fault_text(p.core_fault));
+        v["fault"] = if p.phase == Phase::Stopped && go1_proto::core::battery_empty(p.soc) { json!("The battery is too low, charge it") } else { json!(go1_proto::core::fault_text(p.core_fault)) };
         v["battery"] = json!({ "percent": p.soc });
+        v["joints"] = json!(p.joints.map(r3));
+        if connected && p.phase == Phase::Passive {
+            v["before_start"] = json!((0..4).filter_map(|i| go1_proto::core::unfolded(i, [p.joints[i * 3], p.joints[i * 3 + 1], p.joints[i * 3 + 2]])).collect::<Vec<_>>());
+        }
+        v["motors_allowed"] = json!(std::env::var("GO1_MODE").as_deref() != Ok("watch"));
         v["pose"] = json!({ "roll_deg": r3(p.rpy[0].to_degrees()), "pitch_deg": r3(p.rpy[1].to_degrees()), "yaw_deg": r3(p.rpy[2].to_degrees()),
             "x": r3(p.position[0]), "y": r3(p.position[1]), "z": r3(p.position[2]) });
         v["velocity"] = json!({ "x": r3(p.velocity[0]), "y": r3(p.velocity[1]) });

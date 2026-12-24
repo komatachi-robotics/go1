@@ -10,7 +10,10 @@
 //! A fault or an empty battery is shown even if `light` set another colour.
 //!
 //! Lights: chips of the WS2812 kind on SPI, 3.2 MHz, four SPI bits per light bit, red first.
+//! Sound for go1-voice goes over TCP, see audio.rs: GO1_FACE_AUDIO (address, off if unset), GO1_FACE_AUDIO_PEER (192.168.123.161).
 //! Environment: GO1_FACE_LISTEN (0.0.0.0:8017), GO1_FACE_SPI (/dev/spidev0.0), GO1_FACE_SOUND (plughw:CARD=Device).
+
+mod audio;
 
 use std::io::Write;
 use std::net::UdpSocket;
@@ -181,6 +184,13 @@ fn main() {
     sock.set_read_timeout(Some(Duration::from_millis(40))).unwrap();
     let (mut face, start) = (Face::new(), Instant::now());
     let mut playing: Option<Child> = None;
+    let speech = audio::Speech::default();
+    let listen = env("GO1_FACE_AUDIO", "");
+    if !listen.is_empty() {
+        let peer = env("GO1_FACE_AUDIO_PEER", "192.168.123.161").parse().expect("GO1_FACE_AUDIO_PEER");
+        let (device, speech) = (device.clone(), speech.clone());
+        std::thread::spawn(move || audio::serve(listen, peer, device, speech));
+    }
     let mut last = None;
     let mut sent = start;
     let mut buf = [0u8; 256];
@@ -188,7 +198,10 @@ fn main() {
         if let Ok((n, from)) = sock.recv_from(&mut buf) {
             match face.command(&String::from_utf8_lossy(&buf[..n]), Instant::now()) {
                 // One at a time: a sound that comes during another one is dropped.
-                Ok(Some(s)) if playing.as_mut().map_or(true, |p| !matches!(p.try_wait(), Ok(None))) => playing = play(&device, s, face.volume),
+                Ok(Some(s)) if playing.as_mut().map_or(true, |p| !matches!(p.try_wait(), Ok(None))) => {
+                    audio::quiet(&speech); // tones warn: they come before speech
+                    playing = play(&device, s, face.volume);
+                }
                 Ok(_) => {}
                 Err(e) => { let _ = sock.send_to(e.as_bytes(), from); }
             }

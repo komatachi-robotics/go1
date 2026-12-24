@@ -3,6 +3,9 @@ Description=Go1 face lights and speaker
 StartLimitIntervalSec=0
 
 [Service]
+Environment=GO1_FACE_AUDIO=192.168.123.13:8018
+# Loudness of the speaker, 0 to 37 (0 dB).
+ExecStartPre=-/usr/bin/amixer -q -c Device sset Speaker 30
 ExecStart=%h/go1/go1-face
 Restart=always
 RestartSec=2
