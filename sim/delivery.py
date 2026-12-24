@@ -5,6 +5,7 @@
 The robot knows only roughly where the station is, and the number of the marker there. It finds the way with its simulated
 stereo camera and its own position estimate, and the exact place with the marker; the true position is only used for the
 report. SIM_STATION and SIM_MARKER (world.py) move the station or change the marker, and the robot is not told.
+SIM_SEARCH=0: the robot does not look around when it has not seen the marker on the way.
 SIM_BASE_PORT: another port range, 19100 if not set. `delivery_film.py` makes a film of a recording.
 """
 import csv
@@ -69,7 +70,7 @@ def run(seed, kg=2., port=19100):
     try:
         ctl("stand"); wait(lambda v: v.get("phase") == "standing" and v["mission"]["sees"], 10); time.sleep(1)
         first = len(true())
-        for name, order, goal in (("out", ("goto", *STATION, f"marker={MARKER}"), place), ("back", ("return",), (0, 0))):
+        for name, order, goal in (("out", ("goto", *STATION, f"marker={MARKER}", *["search=on"] * (os.environ.get("SIM_SEARCH", "1") == "1")), place), ("back", ("return",), (0, 0))):
             start, k = time.monotonic(), len(true())
             ctl(*order)
             v = wait(lambda v: v.get("mission", {}).get("state") not in ("going", "returning"), 150)

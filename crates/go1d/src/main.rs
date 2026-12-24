@@ -204,7 +204,10 @@ fn mission_step(s: &mut Shared) -> [f32; 3] {
                 dock::Step::Missed => "stuck",
                 dock::Step::Far => match route.step(here, p.rpy[2], s.sight.via, 0.02) {
                     Step::Go(v, w) => return [v, 0., w],
-                    Step::Arrived => "arrived",
+                    Step::Arrived => match s.dock.as_mut().and_then(|d| d.look(p.rpy[2], 0.02)) {
+                        Some(w) => return [0., 0., w],
+                        None => "arrived",
+                    },
                     Step::Stuck => "stuck",
                 },
             }
@@ -541,7 +544,8 @@ fn num(body: &Value, key: &str, default: f32) -> Result<f32, String> {
     }
 }
 
-/// POST /goto {"x", "y"} or {"points": [[x, y], ...]}, with "marker": number of the marker at the last point; and /return: back along the way the robot came.
+/// POST /goto {"x", "y"} or {"points": [[x, y], ...]}, and /return: back along the way the robot came.
+/// "marker": number of the marker near the last point. "search": true: look around there if it was not seen on the way.
 /// Metres in the frame of the start pose. The mission runs here on the robot: it does not need the caller any more.
 fn start_mission(s: &mut Shared, body: &Value, back: bool, max_vx: f32, max_yaw: f32) -> Result<f32, (u16, &'static str)> {
     let bad = |_| (400, "values must be numbers");
@@ -566,7 +570,7 @@ fn start_mission(s: &mut Shared, body: &Value, back: bool, max_vx: f32, max_yaw:
         Some(m) => {
             let id = m.as_u64().filter(|m| *m < 50).ok_or((400, "marker must be 0 to 49"))? as u8;
             if !s.marker_eye { return Err((409, "no camera for markers: GO1_MARKER_LENS and face in GO1_CAMERAS")); }
-            Some(Dock::new(id, end))
+            Some(Dock::new(id, end, body.get("search").and_then(Value::as_bool).unwrap_or(false)))
         }
     };
     let left = route.left(here);

@@ -12,11 +12,15 @@ const LEAST: usize = 4;
 const SPREAD: (f32, f32) = (0.3, 0.35);
 /// Docking begins at this distance, m.
 const NEAR: f32 = 0.5;
-/// There: m and rad. The robot sets its feet 2 to 5 cm short when it stops, so this is small.
-const THERE: (f32, f32) = (0.015, 0.03);
+/// There: m and rad, for STILL seconds. Stopping in the middle of a turn turned the robot 2 degrees further.
+const THERE: (f32, f32) = (0.02, 0.03);
+const STILL: f32 = 0.4;
 /// After this time, s, the place reached must do, if it is within GOOD, m and rad.
 const LONG: f32 = 15.;
 const GOOD: (f32, f32) = (0.1, 0.087);
+/// Search: one turn on the spot at this rate, rad/s, and the longest time for it, s.
+const LOOK: f32 = 0.35;
+const LOOK_S: f32 = 30.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
@@ -28,11 +32,11 @@ pub enum Step {
     Missed,
 }
 
-/// `id`: number of the marker. `told`: the ordered place.
-pub struct Dock { pub id: u8, told: Point, seen: VecDeque<[f32; 3]>, place: Option<[f32; 3]>, time: f32 }
+/// `id`: number of the marker. `told`: the ordered place. `search`: look around there if the marker was not seen.
+pub struct Dock { pub id: u8, search: bool, looked: (Option<f32>, f32, f32), told: Point, seen: VecDeque<[f32; 3]>, place: Option<[f32; 3]>, time: f32, still: f32 }
 
 impl Dock {
-    pub fn new(id: u8, told: Point) -> Dock { Dock { id, told, seen: VecDeque::new(), place: None, time: 0. } }
+    pub fn new(id: u8, told: Point, search: bool) -> Dock { Dock { id, search, looked: (None, 0., 0.), told, seen: VecDeque::new(), place: None, time: 0., still: 0. } }
 
     /// One sighting: where the robot should stand, x and y, m, and its heading there. False: too far from the ordered place.
     pub fn add(&mut self, p: [f32; 3]) -> bool {
@@ -52,20 +56,28 @@ impl Dock {
     /// Where the robot should stand, and its heading. None: the marker was not seen well enough yet.
     pub fn place(&self) -> Option<[f32; 3]> { self.place }
 
+    /// At the ordered place without the marker: the turn to look around, rad/s. None: no search, or it is over.
+    pub fn look(&mut self, yaw: f32, dt: f32) -> Option<f32> {
+        if !self.search || self.place.is_some() { return None; }
+        let (last, angle, time) = self.looked;
+        self.looked = (Some(yaw), angle + last.map_or(0., |l| wrap(yaw - l)), time + dt);
+        (self.looked.1 < std::f32::consts::TAU && time < LOOK_S).then_some(LOOK)
+    }
+
     /// `free`: how far the robot can go in a direction of its body, m.
     pub fn step(&mut self, p: Point, yaw: f32, free: impl Fn([f32; 2]) -> f32, dt: f32) -> Step {
         let Some(to) = self.place else { return Step::Far };
         let (dx, dy, turn) = (to[0] - p[0], to[1] - p[1], wrap(to[2] - yaw));
         let away = dx.hypot(dy);
-        if away > if self.time > 0. { 1.5 * NEAR } else { NEAR } { self.time = 0.; return Step::Far; }
+        if away > if self.time > 0. { 1.5 * NEAR } else { NEAR } { (self.time, self.still) = (0., 0.); return Step::Far; }
         self.time += dt;
-        if away < THERE.0 && turn.abs() < THERE.1 { return Step::Arrived; }
+        self.still = if away < THERE.0 && turn.abs() < THERE.1 { self.still + dt } else { 0. };
+        if self.still > STILL { return Step::Arrived; }
         if self.time > LONG { return if away < GOOD.0 && turn.abs() < GOOD.1 { Step::Arrived } else { Step::Missed }; }
         let (s, c) = yaw.sin_cos();
         let ahead = [(c * dx + s * dy) / away.max(1e-3), (c * dy - s * dx) / away.max(1e-3)];
         // Below 0.1 m/s the gait does not advance well.
-        let mut speed = if away < THERE.0 { 0. } else { (0.8 * away).clamp(0.1, 0.25) };
-        if speed > 0. { speed = speed.min(crate::plan::safe_speed(free(ahead))); }
+        let speed = if away < THERE.0 { 0.8 * away } else { (0.8 * away).clamp(0.1, 0.25) }.min(crate::plan::safe_speed(free(ahead)));
         Step::Go([speed * ahead[0], speed * ahead[1], (1.5 * turn).clamp(-0.6, 0.6)])
     }
 }
@@ -74,11 +86,11 @@ impl Dock {
 mod tests {
     use super::*;
 
-    fn sure(p: [f32; 3]) -> Dock { let mut d = Dock::new(7, [12., 0.]); for _ in 0..LEAST { assert!(d.add(p)); } d }
+    fn sure(p: [f32; 3]) -> Dock { let mut d = Dock::new(7, [12., 0.], false); for _ in 0..LEAST { assert!(d.add(p)); } d }
 
     #[test]
     fn a_few_sightings_must_agree() {
-        let mut d = Dock::new(7, [12., 0.]);
+        let mut d = Dock::new(7, [12., 0.], false);
         for i in 0..LEAST { assert_eq!(d.place(), None, "{i}"); d.add([12.5, 0.1, 3.14]); }
         assert_eq!(d.place(), Some([12.5, 0.1, 3.14]));
         for x in [13.4, 11., 12.5] { d.add([x, 0.1, -3.14]); }
@@ -92,7 +104,7 @@ mod tests {
         for p in [[14., 0., 0.], [12., -2., 0.], [f32::NAN, 0., 0.]] { for _ in 0..KEEP { assert!(!d.add(p)); } }
         assert_eq!(d.place(), Some([12.4, 0., 0.]));
         // Sightings all over the place give no place.
-        let mut d = Dock::new(7, [12., 0.]);
+        let mut d = Dock::new(7, [12., 0.], false);
         for i in 0..20 { d.add([12. + (i % 5) as f32 * 0.5 - 1., 0., 0.]); }
         assert_eq!(d.place(), None);
     }
@@ -117,9 +129,20 @@ mod tests {
     }
 
     #[test]
+    fn looks_around_once() {
+        let mut d = Dock::new(7, [12., 0.], true);
+        let (mut yaw, mut n) = (3f32, 0);
+        while let Some(w) = d.look(wrap(yaw), 0.02) { yaw += w * 0.02; n += 1; }
+        assert!((yaw - 3. - std::f32::consts::TAU).abs() < 0.02 && n < 1000, "{yaw}");
+        let mut d = Dock::new(7, [12., 0.], true);
+        assert!((0..2000).any(|_| d.look(0., 0.02).is_none()), "a robot that cannot turn");
+        assert_eq!(Dock::new(7, [12., 0.], false).look(0., 0.02), None);
+    }
+
+    #[test]
     fn far_or_in_the_way() {
         assert_eq!(sure([12., 0., 0.]).step([11., 0.], 0., |_| f32::INFINITY, 0.02), Step::Far);
-        assert_eq!(Dock::new(7, [12., 0.]).step([12., 0.], 0., |_| f32::INFINITY, 0.02), Step::Far);
+        assert_eq!(Dock::new(7, [12., 0.], false).step([12., 0.], 0., |_| f32::INFINITY, 0.02), Step::Far);
         let mut d = sure([12., 0., 0.]);
         assert_eq!(d.step([11.7, 0.], 0., |_| 0., 0.02), Step::Go([0., 0., 0.]));
         assert_eq!((0..1000).map(|_| d.step([11.7, 0.], 0., |_| 0., 0.02)).last(), Some(Step::Missed));
