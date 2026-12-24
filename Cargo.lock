@@ -674,6 +674,7 @@ version = "0.2.0"
 dependencies = [
  "data-encoding",
  "ort",
+ "rustls",
  "serde_json",
  "sonora",
  "tungstenite",
