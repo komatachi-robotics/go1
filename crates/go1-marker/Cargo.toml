@@ -1,0 +1,9 @@
+[package]
+name = "go1-marker"
+description = "Finds a printed marker in a camera picture and says where it is. No OpenCV"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jpeg-decoder = { version = "0.3", default-features = false }

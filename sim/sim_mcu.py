@@ -7,7 +7,7 @@ Model: MuJoCo Menagerie unitree_go1 (position actuators replaced by torque motor
   python3 -I sim/sim_mcu.py <menagerie>/unitree_go1/scene.xml [seconds]
   then: GO1_MCU=127.0.0.1:8007 GO1_CORE_LISTEN=127.0.0.1:8010 GO1_CORE_RT=0 go1-core
         GO1_CORE=127.0.0.1:8010 go1-policy run ...
-Env: SIM_DAMPING (joint damping, default 0.1 N.m.s/rad), SIM_LOG (csv path), SIM_PORT (8007), SIM_VIEW (UDP ports of view.py and eyes.py), SIM_WORLD, SIM_LOAD (world.py).
+Env: SIM_DAMPING (joint damping, default 0.1 N.m.s/rad), SIM_LOG (csv path), SIM_PORT (8007), SIM_VIEW (UDP ports of view.py, eyes.py and face.py), SIM_WORLD, SIM_LOAD (world.py).
 """
 import sys, os, socket, struct, time, math, queue, threading
 import numpy as np
@@ -63,9 +63,12 @@ def at_foot(c):
     if c.geom1 in feet or c.geom2 in feet: return True
     return min(math.dist(c.pos, d.geom_xpos[f]) for f in feet) < .06
 hits = 0  # steps in which the robot touched the world with something else than a foot or the shin next to it
+light = None
+if carried := os.environ.pop("SIM_LOAD", None):  # built now: later it would hold the 500 Hz loop up for too long
+    light = world.load(xml)
 def drop_load():  # the robot hands its load over: the trunk becomes that of a robot without it
-    kg = os.environ.pop("SIM_LOAD", None); light = world.load(xml); b = m.body("trunk").id
-    if kg: m.geom("load").rgba[3] = 0
+    if light is None: return
+    b = m.body("trunk").id; m.geom("load").rgba[3] = 0
     for k in ("body_mass", "body_inertia", "body_ipos", "body_iquat"): getattr(m, k)[b] = getattr(light, k)[b]
     mujoco.mj_setConst(m, mujoco.MjData(m))
 def state():

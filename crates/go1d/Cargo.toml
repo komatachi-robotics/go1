@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 go1-proto = { path = "../go1-proto" }
 go1-nav = { path = "../go1-nav" }
+go1-marker = { path = "../go1-marker" }
 go1-terrain = { path = "../go1-terrain" }
 tiny_http = "0.12"
 serde_json = "1"

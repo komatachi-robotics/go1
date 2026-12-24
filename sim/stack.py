@@ -22,7 +22,7 @@ BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
 
 
 class Stack:
-    def __init__(self, secs, port=18900, http=None, view=False, world="", load=0, eyes=False, gentle=False, only_board=False, poses=False):
+    def __init__(self, secs, port=18900, http=None, view=False, world="", load=0, eyes=False, gentle=False, only_board=False, poses=False, face=False):
         self.tmp = Path(tempfile.mkdtemp())
         self.log = self.tmp / "body.csv"
         mcu, core, policy = (f"127.0.0.1:{port + i}" for i in range(3))
@@ -36,12 +36,14 @@ class Stack:
             env["SIM_WORLD"] = world
         if load:
             env["SIM_LOAD"] = str(load)
-        watchers = [port + 4] * view + [port + 5] * eyes + [port + 8] * poses
+        watchers = [port + 4] * view + [port + 5] * eyes + [port + 8] * poses + [port + 9] * face
         if watchers:
             env["SIM_VIEW"] = ",".join(map(str, watchers))
         env["GO1_FACE"] = f"127.0.0.1:{port + 7}"
         if eyes:
             env["GO1_POINTS_LISTEN"] = f"127.0.0.1:{port + 6}"
+        if face:
+            env.update(GO1_CAMERAS=f"face=http://127.0.0.1:{port + 9}/face.jpg", GO1_MARKER_LENS=str(self.tmp / "face.map"), GO1_PICTURE_DELAY="200")
         self.procs, self.logs = [], []
         try:
             if view:
@@ -51,6 +53,9 @@ class Stack:
             if eyes:
                 e = self.start("eyes", [sys.executable, "-I", ROOT / "sim/eyes.py", self.scene(), str(port + 5), str(port + 6)], stdout=subprocess.PIPE)
                 select.select([e.stdout], [], [], 20)
+            if face:
+                f = self.start("face", [sys.executable, "-I", ROOT / "sim/face.py", self.scene(), str(port + 9), env["GO1_MARKER_LENS"]], stdout=subprocess.PIPE)
+                select.select([f.stdout], [], [], 20)
             self.board = self.start("board", [sys.executable, "-I", ROOT / "sim/sim_mcu.py", self.scene(), str(secs)])
             time.sleep(1.5)
             if only_board:  # go1-start brings the other programs

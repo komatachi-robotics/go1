@@ -2,6 +2,8 @@
 
 SIM_WORLD=delivery: 12 m of uneven ground with craters, blocks and an open trench that is filled with rubble in one place.
 SIM_SEED=1, 2, 3 ... gives another layout. The start and the station at x = 12 m are level.
+A board with a marker stands 1 m behind the station. SIM_STATION=12,0,0: where the station really is, m, and its heading,
+degrees. SIM_MARKER=7: the number on the board; empty: no board.
 SIM_WORLD=yard: a trench ahead and a wall on the left.
 SIM_WORLD=stand: the body is fixed 0.5 m above the floor and the legs hang.
 python sim/world.py 200: the heights of 200 such layouts for the fast test of the way finding (explore.rs).
@@ -52,8 +54,35 @@ def delivery(seed):
     return h, blocks
 
 
+# Front camera, left eye: place in the trunk frame, m, and the angle that sim/face.py draws, degrees.
+FACE, FACE_FOV = (.28, .012, .05), 110
+MARKER, CELLS = .36, 6  # outer side of the black square, m, as in crates/go1-marker
+
+
+def station():
+    """Where the station really is: x, y, heading."""
+    x, y, turn = (float(v) for v in os.environ.get("SIM_STATION", "12,0,0").split(","))
+    return x, y, np.radians(turn)
+
+
+def board(s, number):
+    """A white board with an ArUco marker, 1 m from the station, upright."""
+    import cv2
+    x, y, turn = station()
+    ahead, left, middle = np.array([np.cos(turn), np.sin(turn), 0]), np.array([-np.sin(turn), np.cos(turn), 0]), np.array([x, y, .35])
+    quat = [np.cos(turn / 2), 0, 0, np.sin(turn / 2)]
+    s.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[.01, .25, .25], pos=middle + 1.01 * ahead, quat=quat, rgba=[.9, .9, .9, 1])
+    s.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[.01, .03, .05], pos=middle + 1.02 * ahead - [0, 0, .3], quat=quat, rgba=[.4, .3, .2, 1])
+    a = MARKER / CELLS
+    for (row, column), white in np.ndenumerate(cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), number, CELLS)):
+        if not white:
+            s.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[.0005, a / 2, a / 2], contype=0, conaffinity=0, group=2, rgba=[.05, .05, .05, 1], quat=quat,
+                                 pos=middle + .9995 * ahead + left * (MARKER / 2 - (column + .5) * a) + [0, 0, MARKER / 2 - (row + .5) * a])
+
+
 def load(scene):
     s = mujoco.MjSpec.from_file(str(scene))
+    s.body("trunk").add_camera(name="face", pos=FACE, quat=[.5, .5, -.5, -.5], fovy=FACE_FOV)
     kg = float(os.environ.get("SIM_LOAD", "0"))
     if kg:
         s.body("trunk").add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[.1, .06, .04], pos=[0, 0, .1], mass=kg, contype=0, conaffinity=0, group=2, rgba=[.2, .5, .3, 1], name="load")
@@ -73,8 +102,10 @@ def load(scene):
         for x, y, a, b, top, turn in blocks:
             s.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[a, b, (top + .3) / 2], pos=[x, y, (top - .3) / 2],
                                  quat=[np.cos(turn / 2), 0, 0, np.sin(turn / 2)], rgba=[.42, .4, .38, 1])
-        for x, colour in ((0, [.2, .45, .6, 1]), (12, [.2, .6, .35, 1])):  # start and station, only drawn
-            s.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[.45, .004, 0], pos=[x, 0, .008], contype=0, conaffinity=0, group=2, rgba=colour)
+        for x, y, colour in ((0, 0, [.2, .45, .6, 1]), (*station()[:2], [.2, .6, .35, 1])):  # start and station, only drawn
+            s.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[.45, .004, 0], pos=[x, y, .008], contype=0, conaffinity=0, group=2, rgba=colour)
+        if number := os.environ.get("SIM_MARKER", "7"):
+            board(s, int(number))
     elif name == "stand":
         s.body("trunk").pos = [0, 0, .5]
         s.add_equality(type=mujoco.mjtEq.mjEQ_WELD, objtype=mujoco.mjtObj.mjOBJ_BODY, name1="trunk", name2="world", solref=[.005, 1], solimp=[.99, .999, .001, .5, 2])
