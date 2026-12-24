@@ -8,17 +8,29 @@ use crate::route::Point;
 use std::collections::{BinaryHeap, HashMap};
 
 /// Half the body width and a margin, m. Closer than SOFT costs more.
-const BODY: f32 = 0.24;
-const SOFT: f32 = 0.45;
+const BODY: f32 = 0.30;
+const SOFT: f32 = 0.55;
+/// The way of the last plan costs this part of its price: of two ways of equal length the robot must not take each in turn.
+const KEEP: f32 = 0.7;
 /// Where the front camera must see the ground: its place ahead of the body centre, the distance ahead of it, m,
 /// and the half width per metre of distance. Well inside its real view, because the robot turns while it looks.
 const EYE: f32 = 0.27;
-const SEEN: (f32, f32) = (0.35, 0.85);
-const SEEN_SIDE: f32 = 0.6;
+const SEEN: (f32, f32) = (0.35, 1.10);
+const SEEN_SIDE: f32 = 0.8;
 /// Looks in a row without ground before a cell is a hole.
 const HOLE: u8 = 4;
-/// The robot may leave a bad place: cells this near are only expensive.
+/// Each further visit to a place, a square of ROOM m, makes it this much dearer. Ends walking to and fro between two dead ends.
+const AGAIN: f32 = 0.6;
+const ROOM: f32 = 0.5;
+/// Unseen ground this near costs UNSEEN: it is beside the view of the camera, not still to come. Turn and look first.
+const BESIDE: f32 = 0.7;
+const UNSEEN: f32 = 10.;
+/// The robot may leave a bad place: cells this near are only expensive, if they are not nearer to a wall than the robot is.
 const LEAVE: f32 = 0.30;
+/// Steepest ground, rise per metre (24 degrees), measured over 2 * SPAN cells: a kerb the robot can step on is no slope.
+/// The walking policy was trained to 15 degrees; steeper ground costs more and more.
+const STEEP: f32 = 0.45;
+const SPAN: i32 = 4;
 /// Steer to a point this far along the way.
 const AHEAD: f32 = 0.7;
 
@@ -40,6 +52,12 @@ pub struct Planner {
     doubt: Vec<f32>,
     best: Vec<f32>,
     from: Vec<u32>,
+    /// Cells of the last way, counted from the world's origin.
+    last: Vec<(i32, i32)>,
+    /// Places walked through on the way to `aim`: how often. And the place now.
+    been: HashMap<(i32, i32), u32>,
+    place: (i32, i32),
+    aim: Point,
 }
 
 #[derive(PartialEq)]
@@ -50,7 +68,7 @@ impl PartialOrd for Node { fn partial_cmp(&self, o: &Node) -> Option<std::cmp::O
 
 impl Planner {
     pub fn new(step: f32) -> Planner {
-        Planner { step, holes: HashMap::new(), walls: vec![], cost: vec![], height: vec![], doubt: vec![], best: vec![], from: vec![] }
+        Planner { step, holes: HashMap::new(), walls: vec![], cost: vec![], height: vec![], doubt: vec![], best: vec![], from: vec![], last: vec![], been: HashMap::new(), place: (i32::MAX, 0), aim: [f32::MAX; 2] }
     }
 
     /// Find what the robot must not touch around `at`. Call it for each new picture: a hole needs several looks.
@@ -118,7 +136,16 @@ impl Planner {
                 let j = (v * n + u) as usize;
                 rise = rise.max((self.height[j] - h).abs() - 2. * (self.doubt[i] + self.doubt[j]).sqrt()); // NaN is ignored by max
             }
-            if rise > self.step { walls.push(i as i32); } else { self.cost[i] = 1. + 3. * (rise / self.step).powi(2); }
+            // Slope along x and y. Both ends on known ground, else 0.
+            let slope = |dx: i32, dy: i32| {
+                let (a, b) = ((x - dx, y - dy), (x + dx, y + dy));
+                if a.0 < 0 || a.1 < 0 || b.0 >= n || b.1 >= n { return 0.; }
+                let (a, b) = ((a.1 * n + a.0) as usize, (b.1 * n + b.0) as usize);
+                let d = (self.height[b] - self.height[a]).abs() - 2. * (self.doubt[a] + self.doubt[b]).sqrt();
+                if d > 0. { d / (2 * SPAN) as f32 / c } else { 0. }
+            };
+            let steep = slope(SPAN, 0).hypot(slope(0, SPAN)) / STEEP;
+            if rise > self.step || steep > 1. { walls.push(i as i32); } else { self.cost[i] = 1. + 3. * (rise / self.step).powi(2) + 4. * steep.powi(2); }
         } }
         walls.extend(self.holes.iter().filter(|(_, k)| **k >= HOLE).filter_map(|(k, _)| index(k)).map(|i| i as i32));
         self.walls = walls;
@@ -145,38 +172,68 @@ impl Planner {
             } }
         }
         let r = (LEAVE / c) as i32;
+        // The opening moves with the robot: without the comparison it would creep through a wall.
+        let near_walls: Vec<(i32, i32)> = self.walls.iter().map(|w| (w % n - n / 2, w / n - n / 2)).filter(|w| w.0.abs().max(w.1.abs()) <= 2 * r + 2).collect();
+        let room = |dx: i32, dy: i32| near_walls.iter().map(|w| ((w.0 - dx).pow(2) + (w.1 - dy).pow(2)) as f32).fold(f32::MAX, f32::min).sqrt();
+        let here = room(0, 0);
         for dy in -r..=r { for dx in -r..=r {
-            if (dx as f32).hypot(dy as f32) * c > LEAVE { continue; }
+            if (dx as f32).hypot(dy as f32) * c > LEAVE || (dx, dy) != (0, 0) && room(dx, dy) < here { continue; }
             let k = &mut self.cost[((n / 2 + dy) * n + n / 2 + dx) as usize];
             *k = k.min(10.);
         } }
 
+        // A target that moves on is progress. On the way back this also frees the crossings of the way out.
+        if (goal[0] - self.aim[0]).hypot(goal[1] - self.aim[1]) > 1. { self.been.clear(); self.aim = goal; }
+        let place = ((at[0] / ROOM).floor() as i32, (at[1] / ROOM).floor() as i32);
+        if place != self.place { self.place = place; *self.been.entry(place).or_insert(0) += 1; }
+        for (p, k) in self.been.iter().filter(|b| *b.1 > 1) {
+            let (x, y) = ((p.0 as f32 * ROOM / c).round() as i32 - ox, (p.1 as f32 * ROOM / c).round() as i32 - oy);
+            let r = (ROOM / c) as i32;
+            for v in y.max(0)..(y + r).min(n) { for u in x.max(0)..(x + r).min(n) { self.cost[(v * n + u) as usize] *= 1. + AGAIN * (*k - 1) as f32; } }
+        }
+        let r = (BESIDE / c) as i32;
+        for dy in -r..=r { for dx in -r..=r {
+            let i = ((n / 2 + dy) * n + n / 2 + dx) as usize;
+            if self.height[i].is_nan() && (dx as f32).hypot(dy as f32) * c <= BESIDE { self.cost[i] = self.cost[i].max(UNSEEN); }
+        } }
+        let mut kept = std::collections::HashSet::new();
+        for (x, y) in &self.last { for dy in -2..=2 { for dx in -2..=2 { kept.insert((x + dx, y + dy)); } } }
+        for (x, y) in kept {
+            let (u, v) = (x - ox, y - oy);
+            if u < 0 || v < 0 || u >= n || v >= n { continue; }
+            // Not near a wall: a way that turned out bad must not stay cheap.
+            let i = (v * n + u) as usize;
+            if self.cost[i] <= 2. || self.height[i].is_nan() { self.cost[i] *= KEEP; }
+        }
+
         // A*. A goal outside the map: leave it at the border cell with the shortest way in total.
         let left = |i: i32| { let p = xy(i); (p[0] - goal[0]).hypot(p[1] - goal[1]) };
+        let least = |i: i32| KEEP * left(i); // never more than the real price
         self.best.clear();
         self.best.resize(cells, f32::INFINITY);
         self.from.clear();
         self.from.resize(cells, u32::MAX);
         let start = n / 2 * n + n / 2;
         self.best[start as usize] = 0.;
-        let mut open = BinaryHeap::from([Node(left(start), start as u32)]);
+        let mut open = BinaryHeap::from([Node(least(start), start as u32)]);
         let mut end = None;
         while let Some(Node(f, i)) = open.pop() {
             let i = i as i32;
             let g = self.best[i as usize];
-            if f > g + left(i) + 1e-3 { continue; } // old entry
+            if f > g + least(i) + 1e-3 { continue; } // old entry
             let (x, y) = (i % n, i / n);
             if left(i) <= near.max(c) || x == 0 || y == 0 || x == n - 1 || y == n - 1 { end = Some(i); break; }
             for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
                 let j = ((y + dy) * n + x + dx) as usize;
                 let g = g + self.cost[j] * c * if dx != 0 && dy != 0 { 1.4142 } else { 1. };
-                if g < self.best[j] { self.best[j] = g; self.from[j] = i as u32; open.push(Node(g + left(j as i32), j as u32)); }
+                if g < self.best[j] { self.best[j] = g; self.from[j] = i as u32; open.push(Node(g + least(j as i32), j as u32)); }
             }
         }
-        let Some(mut i) = end else { return Way::None };
+        let Some(mut i) = end else { self.last.clear(); return Way::None };
         let mut path = vec![i];
         while self.from[i as usize] != u32::MAX { i = self.from[i as usize] as i32; path.push(i); }
         path.reverse();
+        self.last = path.iter().map(|i| (ox + i % n, oy + i / n)).collect();
         // The farthest point near enough with a straight free line to it. No cell on the line may cost more than the path.
         let mut to = path[0];
         let (mut length, mut worst) = (0., self.cost[start as usize]);
@@ -339,6 +396,24 @@ mod tests {
         assert!(ok && way.iter().all(|p| p[1].abs() < 0.3));
         let (ok, way) = walk(kerb(0.2), [4., 0.]);
         assert!(ok && way.iter().any(|p| p[1].abs() > 1.5));
+    }
+
+    /// Round pits 1.6 m wide on the straight way: 10 cm deep is walked through or passed, 40 cm deep is passed.
+    #[test]
+    fn around_a_deep_crater() {
+        let pit = |deep: f32| move |x: f32, y: f32| { let r = (x - 2.).hypot(y) / 0.8; if r < 1. { -deep * (r * 1.5708).cos().powi(2) } else { 0. } };
+        let (ok, way) = walk(pit(0.4), [4., 0.]);
+        assert!(ok && way.iter().all(|p| pit(0.4)(p[0], p[1]) > -0.06), "{way:?}");
+        assert!(walk(pit(0.1), [4., 0.]).0);
+    }
+
+    /// A long trench across the way, both ends equally far and unseen: it must choose one side and stay with it.
+    #[test]
+    fn chooses_one_side() {
+        let world = |x: f32, y: f32| if (1.5..2.1).contains(&x) && y.abs() < 2.5 { -0.6 } else { 0. };
+        let (ok, way) = walk(world, [4., 0.]);
+        assert!(ok, "{way:?}");
+        assert!(way.iter().any(|p| p[1] > 1.) != way.iter().any(|p| p[1] < -1.), "went to both sides");
     }
 
     #[test]

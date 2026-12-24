@@ -57,6 +57,17 @@ def parse_cmd(b):
 
 tick = 0
 hand = bytes(40)  # the handheld remote, test only
+feet = {mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, n) for n in ("FR", "FL", "RR", "RL")}
+touched = set()  # part of the robot, part of the world, second
+def at_foot(c):
+    if c.geom1 in feet or c.geom2 in feet: return True
+    return min(math.dist(c.pos, d.geom_xpos[f]) for f in feet) < .06
+hits = 0  # steps in which the robot touched the world with something else than a foot or the shin next to it
+def drop_load():  # the robot hands its load over: the trunk becomes that of a robot without it
+    kg = os.environ.pop("SIM_LOAD", None); light = world.load(xml); b = m.body("trunk").id
+    if kg: m.geom("load").rgba[3] = 0
+    for k in ("body_mass", "body_inertia", "body_ipos", "body_iquat"): getattr(m, k)[b] = getattr(light, k)[b]
+    mujoco.mj_setConst(m, mujoco.MjData(m))
 def state():
     b = bytearray(820); b[0] = 0xFE; b[1] = 0xEF; b[2] = 0xFF
     w, x, y, z = d.qpos[3:7]
@@ -97,14 +108,17 @@ def write_log():  # own thread: a busy disk held the 500 Hz loop up for 76 ms
     log.close()
 writer = threading.Thread(target=write_log, daemon=True)
 if log:
-    lines.put("t,x,y,z,roll,pitch,yaw,vx," + ",".join(f"q{i}" for i in range(12)) + "\n"); writer.start()
+    lines.put("t,x,y,z,roll,pitch,yaw,vx," + ",".join(f"q{i}" for i in range(12)) + ",hits\n"); writer.start()
 print(f"sim motor board on udp {sock.getsockname()}, robot lying, {duration:.0f} s", flush=True)
+logged = sent = 0  # counted: a loop that takes several steps at once would miss a comparison of two times
 t0 = time.monotonic(); sim_t = 0.0; last_print = -1; fallen = False; n_cmd = 0; last_cmd = -1.0
 while sim_t < duration:
     try:
         b, peer = sock.recvfrom(2048)
         if b[:4] == b"PUSH" and len(b) == 28:  # test only: body speed change, m/s and rad/s
             d.qvel[:6] += struct.unpack("<6f", b[4:]); reply = False
+        elif b == b"DROP":
+            drop_load(); reply = False
         elif b[:4] == b"HAND" and len(b) == 44:
             hand = b[4:]; reply = False
         elif parse_cmd(b):
@@ -120,13 +134,23 @@ while sim_t < duration:
         tau = np.where(servo, cmd_kp * (cmd_q - q) + cmd_kd * (cmd_dq - dq) + cmd_tau, 0.0)
         if sim_t - last_cmd > 0.05: tau[:] = 0.0  # the board stops driving when commands stop
         d.ctrl[:] = np.clip(tau, -TAU_MAX, TAU_MAX)
-        mujoco.mj_step(m, d); sim_t += m.opt.timestep; tick += 2
+        mujoco.mj_step(m, d)
+        bad = [c for c in d.contact if (m.geom_bodyid[c.geom1] == 0) != (m.geom_bodyid[c.geom2] == 0) and not at_foot(c)]
+        hits += bool(bad)
+        for c in bad:
+            a, b = sorted((c.geom1, c.geom2), key=lambda g: m.geom_bodyid[g])
+            key = m.body(m.geom_bodyid[b]).name, "block" if m.geom_type[a] == mujoco.mjtGeom.mjGEOM_BOX else "ground", int(sim_t)
+            if key not in touched and n_cmd:
+                touched.add(key); print("touch", *key, *(round(float(v), 2) for v in c.pos), file=sys.stderr, flush=True)
+        sim_t += m.opt.timestep; tick += 2
     if reply: sock.sendto(state(), peer)
     w, x, y, z = d.qpos[3:7]
     tilt = math.acos(max(-1, min(1, 1 - 2 * (x * x + y * y))))
-    if log and int(sim_t * 50) != int((sim_t - m.opt.timestep) * 50):
-        lines.put("%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f" % (sim_t, *d.qpos[:3], *[math.atan2(2*(w*x+y*z),1-2*(x*x+y*y)), math.asin(max(-1,min(1,2*(w*y-z*x)))), math.atan2(2*(w*z+x*y),1-2*(y*y+z*z))], d.qvel[0]) + "," + ",".join("%.4f" % v for v in d.qpos[7:]) + "\n")
-    if watchers and int(sim_t * 25) != int((sim_t - m.opt.timestep) * 25):
+    if log and int(sim_t * 50) != logged:
+        logged = int(sim_t * 50)
+        lines.put("%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f" % (sim_t, *d.qpos[:3], *[math.atan2(2*(w*x+y*z),1-2*(x*x+y*y)), math.asin(max(-1,min(1,2*(w*y-z*x)))), math.atan2(2*(w*z+x*y),1-2*(y*y+z*z))], d.qvel[0]) + "," + ",".join("%.4f" % v for v in d.qpos[7:]) + f",{hits}\n")
+    if watchers and int(sim_t * 25) != sent:
+        sent = int(sim_t * 25)
         for w in watchers: sock.sendto(d.qpos.tobytes(), ("127.0.0.1", w))
     if tilt > 1.2 and not fallen:
         fallen = True; print(f"t={sim_t:.2f} FELL: tilt {tilt:.2f} rad", flush=True)

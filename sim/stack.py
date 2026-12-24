@@ -22,7 +22,7 @@ BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
 
 
 class Stack:
-    def __init__(self, secs, port=18900, http=None, view=False, world="", load=0, eyes=False, gentle=False, only_board=False):
+    def __init__(self, secs, port=18900, http=None, view=False, world="", load=0, eyes=False, gentle=False, only_board=False, poses=False):
         self.tmp = Path(tempfile.mkdtemp())
         self.log = self.tmp / "body.csv"
         mcu, core, policy = (f"127.0.0.1:{port + i}" for i in range(3))
@@ -36,7 +36,7 @@ class Stack:
             env["SIM_WORLD"] = world
         if load:
             env["SIM_LOAD"] = str(load)
-        watchers = [port + 4] * view + [port + 5] * eyes
+        watchers = [port + 4] * view + [port + 5] * eyes + [port + 8] * poses
         if watchers:
             env["SIM_VIEW"] = ",".join(map(str, watchers))
         env["GO1_FACE"] = f"127.0.0.1:{port + 7}"
@@ -82,6 +82,10 @@ class Stack:
         """Change the speed of the simulated body: x, y, z in m/s, then roll, pitch, yaw in rad/s."""
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.sendto(b"PUSH" + struct.pack("<6f", *speed), ("127.0.0.1", int(self.env["SIM_PORT"])))
+
+    def drop_load(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.sendto(b"DROP", ("127.0.0.1", int(self.env["SIM_PORT"])))
 
     def text(self, name):
         return (self.tmp / f"{name}.log").read_text()
