@@ -74,6 +74,9 @@ The microphone sits next to motors and fans: with the controller running the noi
 general wake word model found nothing in it. `models/wake.bin` is trained with this noise (`tools/wake`). Voices it never
 heard, in artificial noise with the measured spectrum:
 
+A quiet voice is made louder before the wake word and the voice detector. `go1-voice ears SECONDS` on the robot compares four ways to
+prepare the sound, live: it prints scores only and keeps no sound. A quiet computer voice scored 0.01 and 0.03 before, 0.84 and 0.60 with the automatic level.
+
 | | Found | False per hour, other sound |
 |---|---|---|
 | "Hey Hermes" | about 88 % | 3 |
