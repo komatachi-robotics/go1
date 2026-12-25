@@ -408,7 +408,7 @@ fn serve() {
             client = Some(from);
         }
         let Some(st) = last else { continue };
-        let action = if cmd.action == Action::Walk && cmd.vx == 0.0 && cmd.vy == 0.0 && cmd.yaw == 0.0 {
+        let action = if cmd.action == Action::Walk && [cmd.vx, cmd.vy, cmd.yaw, cmd.height] == [0.0; 4] {
             Action::Stand
         } else {
             cmd.action
@@ -531,7 +531,8 @@ fn serve() {
             rpy[2] = go1_nav::wrap(rpy[2] - origin.unwrap());
             let level = |v: [f32; 3]| [c * v[0] + s * v[1], c * v[1] - s * v[0], v[2]];
             let status = PolicyStatus { seq: cmd.seq, phase, core_fault: st.fault, soc: st.soc, rpy, gyro: st.gyro, tick: tick as u32,
-                                        position: level(odom.position), velocity: level(odom.velocity), remote: st.remote, joints: st.q };
+                                        position: level(odom.position), velocity: level(odom.velocity), remote: st.remote, joints: st.q,
+                                        torque: st.tau, feet: st.feet, accel: st.accel, hottest: st.hottest };
             let _ = api.send_to(&status.encode(), to);
         }
     }

@@ -280,7 +280,7 @@ fn main() {
                     soc: fresh.filter(|s| safety.mode() != CoreMode::Fault && s.battery.pack_mv().is_some())
                         .map_or(0, |s| s.battery.soc),
                     last_seq: targets.map_or(0, |t| t.seq), quat: s.quat, gyro: s.gyro, accel: s.accel,
-                    q: [0.0; 12], dq: [0.0; 12], tau: [0.0; 12], feet: s.foot_force, remote: fresh.and(remote),
+                    q: [0.0; 12], dq: [0.0; 12], tau: [0.0; 12], feet: s.foot_force, hottest: s.motors.iter().map(|m| m.temperature).max().unwrap_or(0), remote: fresh.and(remote),
                 };
                 for (i, m) in s.motors.iter().enumerate() {
                     out.q[i] = m.q;

@@ -6,7 +6,8 @@ pub const CMD_MAGIC: [u8; 4] = *b"G1PC";
 pub const STATUS_MAGIC: [u8; 4] = *b"G1PS";
 pub const CMD_LEN: usize = 36;
 const JOINTS_AT: usize = 64 + crate::remote::PACKED;
-pub const STATUS_LEN: usize = JOINTS_AT + 48;
+const TOUCH_AT: usize = JOINTS_AT + 48;
+pub const STATUS_LEN: usize = TOUCH_AT + 8 + 48 + 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[repr(u8)]
@@ -104,6 +105,12 @@ pub struct PolicyStatus {
     pub remote: Option<crate::remote::Remote>,
     /// Joint angles, rad: front right, front left, rear right, rear left; hip, thigh, calf.
     pub joints: [f32; 12],
+    /// Torque of the same joints, N.m, and the raw value of the four foot sensors.
+    pub torque: [f32; 12],
+    pub feet: [i16; 4],
+    pub accel: [f32; 3],
+    /// Temperature of the hottest motor, degrees C.
+    pub hottest: i8,
 }
 
 impl PolicyStatus {
@@ -123,6 +130,9 @@ impl PolicyStatus {
         b[36..40].copy_from_slice(&self.tick.to_le_bytes());
         b[64..JOINTS_AT].copy_from_slice(&crate::remote::Remote::pack(self.remote));
         for (i, q) in self.joints.iter().enumerate() { b[JOINTS_AT + i * 4..JOINTS_AT + 4 + i * 4].copy_from_slice(&q.to_le_bytes()); }
+        b[11] = self.hottest as u8;
+        for (i, v) in self.feet.iter().enumerate() { b[TOUCH_AT + i * 2..TOUCH_AT + 2 + i * 2].copy_from_slice(&v.to_le_bytes()); }
+        for (i, v) in self.torque.iter().chain(&self.accel).enumerate() { b[TOUCH_AT + 8 + i * 4..TOUCH_AT + 12 + i * 4].copy_from_slice(&v.to_le_bytes()); }
         b
     }
     pub fn decode(b: &[u8]) -> Option<PolicyStatus> {
@@ -133,7 +143,9 @@ impl PolicyStatus {
             tick: u32::from_le_bytes(b[36..40].try_into().unwrap()),
             position: [f(b, 40), f(b, 44), f(b, 48)], velocity: [f(b, 52), f(b, 56), f(b, 60)],
             remote: crate::remote::Remote::unpack(&b[64..JOINTS_AT]),
-            joints: std::array::from_fn(|i| f(b, JOINTS_AT + i * 4)),
+            joints: std::array::from_fn(|i| f(b, JOINTS_AT + i * 4)), hottest: b[11] as i8,
+            feet: std::array::from_fn(|i| i16::from_le_bytes([b[TOUCH_AT + i * 2], b[TOUCH_AT + 1 + i * 2]])),
+            torque: std::array::from_fn(|i| f(b, TOUCH_AT + 8 + i * 4)), accel: std::array::from_fn(|i| f(b, TOUCH_AT + 56 + i * 4)),
         })
     }
 }
@@ -149,7 +161,8 @@ mod tests {
         let mut b = c.encode(); b[12..16].copy_from_slice(&f32::NAN.to_le_bytes()); assert_eq!(PolicyCmd::decode(&b), None);
         let mut b = c.encode(); b[8] = 9; assert_eq!(PolicyCmd::decode(&b), None);
         assert_eq!(PolicyCmd::decode(&c.encode()[..35]), None);
-        let s = PolicyStatus { seq: 9, phase: Phase::Walking, core_fault: 0, soc: 80, rpy: [0.1, -0.2, 1.0], gyro: [0.0, 0.5, 0.0], tick: 1234, position: [1.0, -2.0, 0.3], velocity: [0.5, 0.1, -0.1], remote: Some(Default::default()), joints: std::array::from_fn(|i| i as f32) };
+        let s = PolicyStatus { seq: 9, phase: Phase::Walking, core_fault: 0, soc: 80, rpy: [0.1, -0.2, 1.0], gyro: [0.0, 0.5, 0.0], tick: 1234, position: [1.0, -2.0, 0.3], velocity: [0.5, 0.1, -0.1], remote: Some(Default::default()), joints: std::array::from_fn(|i| i as f32),
+            torque: std::array::from_fn(|i| -(i as f32)), feet: [5, -6, 7, 8], accel: [0.1, 0.2, 9.8], hottest: 38 };
         assert_eq!(PolicyStatus::decode(&s.encode()), Some(s));
         let (c, s) = (PolicyCmd { action: Action::Jump, ..c }, PolicyStatus { phase: Phase::Jumping, ..s });
         assert_eq!((PolicyCmd::decode(&c.encode()), PolicyStatus::decode(&s.encode())), (Some(c), Some(s)));

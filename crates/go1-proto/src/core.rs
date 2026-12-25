@@ -108,6 +108,8 @@ pub struct CoreState {
     pub dq: [f32; JOINTS],
     pub tau: [f32; JOINTS],
     pub feet: [i16; 4],
+    /// Temperature of the hottest motor, degrees C. 0 in old recordings.
+    pub hottest: i8,
     /// The handheld remote, None when it is off or out of reach.
     pub remote: Option<Remote>,
 }
@@ -120,6 +122,7 @@ impl CoreState {
         b[8] = self.mode;
         b[9] = self.fault;
         b[10] = self.soc;
+        b[11] = self.hottest as u8;
         let mut o = 12;
         for v in self.quat.iter().chain(&self.gyro).chain(&self.accel).chain(&self.q).chain(&self.dq).chain(&self.tau) {
             put(&mut b, &mut o, *v);
@@ -138,7 +141,7 @@ impl CoreState {
         }
         let mut o = 12;
         let mut s = CoreState {
-            tick: u32::from_le_bytes([b[4], b[5], b[6], b[7]]), mode: b[8], fault: b[9], soc: b[10], last_seq: 0,
+            tick: u32::from_le_bytes([b[4], b[5], b[6], b[7]]), mode: b[8], fault: b[9], soc: b[10], hottest: b[11] as i8, last_seq: 0,
             quat: [0.0; 4], gyro: [0.0; 3], accel: [0.0; 3], q: [0.0; JOINTS], dq: [0.0; JOINTS], tau: [0.0; JOINTS], feet: [0; 4], remote: Remote::unpack(&b[OLD_STATE_LEN..]),
         };
         for v in s.quat.iter_mut().chain(&mut s.gyro).chain(&mut s.accel).chain(&mut s.q).chain(&mut s.dq).chain(&mut s.tau) {
@@ -206,7 +209,7 @@ mod tests {
         assert_eq!(Targets::decode(&[0u8; TARGET_LEN]), None);
         let s = CoreState {
             tick: 9, mode: 1, fault: 0, soc: 52, last_seq: 7, quat: [1.0, 0.0, 0.1, 0.2], gyro: [0.1, 0.2, 0.3], accel: [0.0, 0.0, 9.8],
-            q: [0.5; JOINTS], dq: [-0.5; JOINTS], tau: [1.5; JOINTS], feet: [1, -2, 3, 4], remote: Some(Remote { buttons: 5, ly: 1.0, ..Default::default() }),
+            q: [0.5; JOINTS], dq: [-0.5; JOINTS], tau: [1.5; JOINTS], feet: [1, -2, 3, 4], hottest: 41, remote: Some(Remote { buttons: 5, ly: 1.0, ..Default::default() }),
         };
         assert_eq!(CoreState::decode(&s.encode()), Some(s));
         assert_eq!(CoreState::decode(&s.encode()[..OLD_STATE_LEN]), Some(CoreState { remote: None, ..s }));
