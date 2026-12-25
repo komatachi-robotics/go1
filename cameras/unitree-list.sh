@@ -3,8 +3,7 @@
 #   unitree-list.sh ours    skip those that our programs replace
 #   unitree-list.sh theirs  all as delivered
 # Unitree's start script skips each name that begins with # in its list; this uses only that. The first copy is kept.
-# Killing them after the start is not enough: they open the cameras first, and a camera that loses its program in the middle of a
-# USB command can hang until the robot is switched off.
+# The cameras need one of these programs once after power-on: wake.sh runs it.
 set -e
 list=${UNITREE_LIST:-$HOME/Unitree/autostart/.startlist.sh}
 [ -f "$list" ] || { echo "no $list"; exit 0; }
