@@ -35,6 +35,7 @@ flowchart LR
 - During a conversation the voice model gets the state of the body in words and one picture of each camera: at the start and after
   each own speech. So it answers "what do you see" and "how are you" in about one second, without the agent. These pictures go to
   Google. `LIVE_EYES=0` sends no pictures, only the state.
+- If a call sounds like noise (no voice near it), a short tone answers and the robot listens; it greets only when a voice was heard.
 - `go1-voice echo FILE` plays speech and shows how much of it the canceller leaves.
 
 ## Whose voice

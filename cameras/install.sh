@@ -3,7 +3,8 @@
 #   cameras/install.sh on MAPS_DIRECTORY    our cameras, now and after each power-on
 #   cameras/install.sh off                  Unitree's cameras again, after the next power-on
 #   cameras/install.sh state
-# Goes through the Raspberry Pi (GO1_PI, default pi@192.168.1.182) with your SSH key. Nothing of Unitree is deleted or changed.
+# Goes through the Raspberry Pi (GO1_PI, default pi@192.168.1.182) with your SSH key. Nothing of Unitree is
+# deleted; only its start list skips the programs that ours replace (unitree-list.sh).
 set -e
 here=$(cd "$(dirname "$0")" && pwd); mode=$1; maps=$2
 O=(-o BatchMode=yes -o ConnectTimeout=8 -o LogLevel=ERROR -o StrictHostKeyChecking=accept-new)
@@ -21,9 +22,10 @@ for board in "13 1 2" "14 3 4" "15 5"; do
         [ $(basename "$maps") = maps ] || { rm -rf maps; mv $(basename "$maps") maps; }
         pkill -x eye || true; bash cameras/build.sh; cp cameras/eye@.service cameras/quiet.service ~/.config/systemd/user/; sync
         systemctl --user daemon-reload; systemctl --user disable --now komatachi-aligned 2>/dev/null || true
+        bash cameras/unitree-list.sh ours
         systemctl --user enable -q $units quiet; systemctl --user restart quiet $units; echo board $h: on";;
-    off) on "$h" "systemctl --user disable -q --now $units quiet; systemctl --user enable -q komatachi-aligned 2>/dev/null; echo board $h: off, restart the robot" < /dev/null;;
+    off) on "$h" "systemctl --user disable -q --now $units quiet; systemctl --user enable -q komatachi-aligned 2>/dev/null; bash ~/go1/eyes/cameras/unitree-list.sh theirs; echo board $h: off, restart the robot" < /dev/null;;
     state) on "$h" "for u in $units; do echo \$u \$(systemctl --user is-active \$u) \$(journalctl --user -u \$u -n 1 -o cat 2>/dev/null); done; uptime" < /dev/null;;
-    *) sed -n '2,7p' "$0"; exit 1;;
+    *) sed -n '2,8p' "$0"; exit 1;;
   esac
 done

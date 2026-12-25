@@ -48,10 +48,13 @@ fn lift(x: &[f32]) -> Vec<f32> { x.iter().map(|v| (v * MIC).clamp(-1., 1.)).coll
 /// From this score on a phrase counts.
 const STOP_AT: f32 = 0.5;
 
+/// So much speech near a call means that a person called, not a noise. A quiet person can have less.
+const VOICE_S: f32 = 0.16;
+
 /// The name was called: one clear step of 80 ms, or a few weaker ones in a row. Computer voices give many clear steps, people
 /// in the noise of the robot often only one (measured 2026-12-24). A wrong wake costs one greeting.
 /// A weak call counts only with a voice in it: `voice` is the time with speech in the last 1.5 s. Noise alone gives weak calls too.
-fn name_called(now: f32, last: f32, older: f32, voice: f32) -> bool { now.min(last) > 0.6 || voice >= 0.16 && (now > 0.55 || now > 0.25 && now + last + older > 0.85) }
+fn name_called(now: f32, last: f32, older: f32, voice: f32) -> bool { now.min(last) > 0.6 || voice >= VOICE_S && (now > 0.55 || now > 0.25 && now + last + older > 0.85) }
 
 fn env(k: &str, d: &str) -> String { std::env::var(k).unwrap_or_else(|_| d.to_string()) }
 
@@ -408,18 +411,18 @@ fn echo(file: &str) {
 struct Talk {
     up: std::sync::mpsc::Sender<live::Up>, down: std::sync::mpsc::Receiver<live::Down>,
     turn: u64, play: VecDeque<u8>, echo: live::Echo, level: live::Level,
-    heard_s: f32, loud: f32, own: f32, begin: Instant, active: Instant, spoke: Instant, ready: bool, greeted: bool, asked: Arc<AtomicU64>, answers: (std::sync::mpsc::Sender<live::Up>, std::sync::mpsc::Receiver<live::Up>), next: Option<live::Up>, sounded: Instant, heard: String, said: String,
+    heard_s: f32, loud: f32, own: f32, begin: Instant, active: Instant, spoke: Instant, ready: bool, greeted: bool, sure: bool, asked: Arc<AtomicU64>, answers: (std::sync::mpsc::Sender<live::Up>, std::sync::mpsc::Receiver<live::Up>), next: Option<live::Up>, sounded: Instant, heard: String, said: String,
     ear: speaker::Ear, speaks: Option<speaker::Who>, learn: Option<Vec<f32>>, felt: Instant, owed: Instant,
 }
 
 impl Talk {
-    fn start(v: &Voice, set: &LiveSet, who: &Option<Ears>, before: &VecDeque<f32>) -> Talk {
+    fn start(v: &Voice, set: &LiveSet, who: &Option<Ears>, before: &VecDeque<f32>, sure: bool) -> Talk {
         let (up, down) = live::start(set.url.clone(), set.key.clone(), set.model.clone(), set.voice.clone(), set.languages.clone());
         let (now, mut level) = (Instant::now(), live::Level::new());
         if let Some(e) = who { while e.found.try_recv().is_ok() {} } // of the last conversation
         let sound = live::Up::Sound(level.set(&before.iter().copied().collect::<Vec<_>>()));
         let mut t = Talk { up, down, turn: v.turn.fetch_add(1, Ordering::SeqCst) + 1, play: VecDeque::new(), echo: live::Echo::new(), level,
-            heard_s: 0., loud: 0., own: 0., begin: now, active: now, spoke: now, ready: false, greeted: false, asked: Arc::default(), answers: std::sync::mpsc::channel(), next: None, sounded: now, heard: String::new(), said: String::new(),
+            heard_s: 0., loud: 0., own: 0., begin: now, active: now, spoke: now, ready: false, greeted: false, sure, asked: Arc::default(), answers: std::sync::mpsc::channel(), next: None, sounded: now, heard: String::new(), said: String::new(),
             ear: Default::default(), speaks: None, learn: None, felt: now, owed: now };
         t.feel(set); // before the question
         let _ = t.up.send(sound);
@@ -497,9 +500,10 @@ impl Talk {
             match m {
                 live::Down::Ready => { self.ready = true; eprintln!("go1-voice: {:.1} s live", self.begin.elapsed().as_secs_f32()); }
                 live::Down::Sound(b) => { self.greeted = true; if self.play.is_empty() { self.log(); v.light("00c060"); } self.play.extend(b); }
-                live::Down::Cut => { eprintln!("go1-voice: {:.1} s interrupted, {:.1} s not said", self.begin.elapsed().as_secs_f32(), self.play.len() as f32 / 48000.); self.play.clear(); self.log(); v.light("0080ff"); }
+                live::Down::Cut => { self.owed = now; eprintln!("go1-voice: {:.1} s interrupted, {:.1} s not said", self.begin.elapsed().as_secs_f32(), self.play.len() as f32 / 48000.); self.play.clear(); self.log(); v.light("0080ff"); }
                 live::Down::Heard(t) => {
                     self.greeted |= !only_name(&t);
+                    self.sure |= !t.trim().is_empty();
                     self.heard.push_str(&t);
                     if only_stop(&self.heard) { self.log(); return Some("stop".into()); }
                 }
@@ -549,9 +553,17 @@ impl Talk {
         // After each own speech look and feel again. Only while the model owes nobody an answer: it would end that answer.
         if self.ready && self.play.is_empty() && self.sounded > self.spoke.max(self.owed).max(self.felt) && self.sounded.elapsed() > Duration::from_millis(400)
             && self.asked.load(Ordering::SeqCst) == 0 && self.next.is_none() { self.feel(set); }
-        // Only the name was said: answer to it, once. While somebody still speaks, wait.
-        if self.ready && !self.greeted && self.begin.elapsed() > Duration::from_millis(2200) && self.spoke.elapsed() > Duration::from_millis(1200) {
-            (self.greeted, self.owed) = (true, now);
+        // Only the name was said: answer to it, once. While somebody still speaks, wait. After more speech than the end of the name a
+        // question was asked, and its answer is on the way: a greeting would replace it, so wait much longer.
+        let patience = Duration::from_millis(if self.heard_s < 0.4 { 1200 } else { 4500 });
+        if self.ready && !self.greeted && self.begin.elapsed() > Duration::from_millis(2200) && self.spoke.elapsed() > patience {
+            self.greeted = true;
+            // Noise sounds like the name a few times per hour. Without any voice only a tone answers, not a greeting to an empty room.
+            if self.sure || self.heard_s >= VOICE_S { self.owed = now } else {
+                eprintln!("go1-voice: {:.1} s perhaps a call: tone", self.begin.elapsed().as_secs_f32());
+                if let Some(s) = &v.lights { let _ = s.send(b"sound ready"); }
+                return None;
+            }
             eprintln!("go1-voice: {:.1} s only the name", self.begin.elapsed().as_secs_f32());
             let _ = self.up.send(live::Up::Tell("[Your owner or somebody else called your name and waits. Answer in two to five words, as a greeting.]".into()));
         }
@@ -613,10 +625,10 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, who: &mut Option<Ears>, mut m
         match phrase {
             Some("stop") => { v.cut(); v.halt(); (take, busy) = (None, None); v.light("auto"); }
             Some("wake") => {
-                eprintln!("go1-voice: wake word");
+                eprintln!("go1-voice: wake word, voice {voice:.1} s");
                 v.cut();
                 if let Some(set) = v.live.as_ref().filter(|s| used < s.budget && broken.is_none_or(|b| b.elapsed() > Duration::from_secs(60))) {
-                    (talk, take, busy) = (Some(Talk::start(v, set, who, &before)), None, None);
+                    (talk, take, busy) = (Some(Talk::start(v, set, who, &before, voice >= VOICE_S)), None, None);
                     v.light("0080ff");
                     continue;
                 }
