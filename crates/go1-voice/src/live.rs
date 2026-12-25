@@ -55,15 +55,16 @@ pub enum Down {
 
 fn setup(model: &str, voice: &str, languages: &str) -> Value {
     let all: Vec<&str> = languages.split(',').map(str::trim).filter(|l| !l.is_empty()).collect();
-    let text = |d: &str| json!({ "type": "OBJECT", "properties": { "request": { "type": "STRING", "description": d } }, "required": ["request"] });
+let tools: Vec<Value> = crate::TOOLS.iter().map(|t| match t.input {
+        // With an input the answer comes later: the talk goes on meanwhile.
+        Some(d) => json!({ "name": t.name, "behavior": "NON_BLOCKING", "description": t.about, "parameters": { "type": "OBJECT", "properties": { "request": { "type": "STRING", "description": d } }, "required": ["request"] } }),
+        None => json!({ "name": t.name, "description": t.about }),
+    }).collect();
     json!({ "setup": {
         "model": format!("models/{model}"),
         "generationConfig": { "responseModalities": ["AUDIO"], "speechConfig": { "languageCode": all.first().unwrap_or(&"en-US"), "voiceConfig": { "prebuiltVoiceConfig": { "voiceName": voice } } } },
         "systemInstruction": { "parts": [{ "text": CHARACTER.replace("LANGUAGES", &all.join(", ")) }] },
-        "tools": [{ "functionDeclarations": [
-            { "name": "ask_brain", "behavior": "NON_BLOCKING", "description": "Your slow, smart brain. Moves the body, remembers, searches, knows facts. Not for what you see or feel now.", "parameters": text("The order or question, complete") },
-            { "name": "stop", "description": "Stops every movement of the body now." },
-            { "name": "learn_voice", "description": "Learns the voice of the person who speaks now as the voice of the owner." }] }],
+        "tools": [{ "functionDeclarations": tools }],
         "realtimeInputConfig": { "automaticActivityDetection": { "prefixPaddingMs": 200, "silenceDurationMs": 500 } },
         "contextWindowCompression": { "triggerTokens": "25000", "slidingWindow": { "targetTokens": "8000" } },
         "inputAudioTranscription": { "languageCodes": all }, "outputAudioTranscription": {} } })

@@ -114,7 +114,7 @@ fn service() -> bool { std::env::var_os("GO1_SERVICE").is_some() }
 /// 3 kHz noise is 16 dB louder at the microphone. So such orders are refused here.
 fn locked(mode: Option<&str>) -> bool { mode == Some("watch") }
 fn motors_locked() -> bool { locked(std::env::var("GO1_MODE").ok().as_deref()) }
-const LOCKED: &str = "the motors are locked: this robot runs without motor permission";
+const LOCKED: &str = "the motors are locked: this robot runs without motor permission. The owner gives it at the computer, not by voice";
 fn needs_motors(url: &str) -> bool { matches!(url, "/stand" | "/lie_down" | "/move" | "/jump" | "/get_up" | "/goto" | "/return") }
 
 fn restart(why: &str) -> ! {
@@ -460,6 +460,8 @@ fn r3(v: f32) -> f64 {
     ((v as f64) * 1000.0).round() / 1000.0
 }
 
+const LEGS: [&str; 4] = ["front right", "front left", "rear right", "rear left"];
+
 fn state_json(s: &Shared) -> Value {
     let goal = match s.goal {
         Goal::Passive => "passive",
@@ -481,6 +483,10 @@ fn state_json(s: &Shared) -> Value {
         v["fault"] = if p.phase == Phase::Stopped && go1_proto::core::battery_empty(p.soc) { json!("The battery is too low, charge it") } else { json!(go1_proto::core::fault_text(p.core_fault)) };
         v["battery"] = json!({ "percent": p.soc });
         v["joints"] = json!(p.joints.map(r3));
+        // Each leg: how far the knee is bent, the highest torque of its motors, and the raw value of its foot sensor.
+        v["legs"] = json!((0..4).map(|i| json!({ "name": LEGS[i], "knee_deg": (-p.joints[i * 3 + 2]).to_degrees().round(),
+            "load_nm": r3(p.torque[i * 3..i * 3 + 3].iter().fold(0., |m, t| m.max(t.abs()))), "foot": p.feet[i] })).collect::<Vec<_>>());
+        v["hottest_motor_c"] = json!(p.hottest);
         if connected && p.phase == Phase::Passive {
             v["before_start"] = json!((0..4).filter_map(|i| go1_proto::core::unfolded(i, [p.joints[i * 3], p.joints[i * 3 + 1], p.joints[i * 3 + 2]])).collect::<Vec<_>>());
         }
@@ -495,7 +501,7 @@ fn state_json(s: &Shared) -> Value {
             "obstacle_m": s.sight.free.map(r3),
             "sees": s.sight.at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) });
         v["remote"] = json!(p.remote.is_some());
-        v["imu"] = json!({ "gyro": p.gyro.iter().map(|&x| r3(x)).collect::<Vec<_>>() });
+        v["imu"] = json!({ "gyro": p.gyro.map(r3), "accel": p.accel.map(r3) });
         return v;
     }
     if let Some(st) = &s.state {

@@ -594,35 +594,8 @@ impl Talk {
                 live::Down::Call { id, name, request } => {
                     self.log();
                     self.owed = now;
-                    if name == "stop" { v.halt(); let _ = self.up.send(live::Up::Answer { id, name, text: "stopped".into() }); continue; }
-                    if name == "learn_voice" {
-                        let text = match who {
-                            None => "Your ears have no model for voices.".into(),
-                            Some(e) if e.knows && self.speaks != Some(speaker::Who::Owner) => "Refused: you know your owner's voice, and this is not it for sure.".into(),
-                            Some(_) => { self.learn = Some(vec![]); format!("Listening. {} seconds of speech are needed. Keep them talking with short questions. You will be told when it is done.", speaker::LEARN_S) }
-                        };
-                        eprintln!("go1-voice: learn_voice: {text}");
-                        let _ = self.up.send(live::Up::Answer { id, name, text });
-                        continue;
-                    }
-                    let request = match self.speaks.filter(|_| who.as_ref().is_some_and(|e| e.knows)) {
-                        Some(speaker::Who::Owner) => format!("[The owner speaks.] {request}"),
-                        Some(_) => format!("[Someone else speaks, not the owner.] {request}"),
-                        None if who.as_ref().is_some_and(|e| e.knows) => format!("[Not sure who speaks.] {request}"),
-                        None => request,
-                    };
-                    eprintln!("go1-voice: {:.1} s asks the brain {request:?}", self.begin.elapsed().as_secs_f32());
-                    v.light("5020ff");
-                    self.asked.fetch_add(1, Ordering::SeqCst);
-                    let (v, answers, asked, turn, begin) = (v.clone(), self.answers.0.clone(), self.asked.clone(), self.turn, self.begin);
-                    std::thread::spawn(move || {
-                        let mut text = String::new();
-                        let r = v.ask(turn, &request, |s| { text.push_str(&s); text.push(' '); });
-                        if let Err(e) = r { eprintln!("go1-voice: agent: {e}"); text.push_str("The brain does not answer."); }
-                        eprintln!("go1-voice: {:.1} s brain {text:?}", begin.elapsed().as_secs_f32());
-                        let _ = answers.send(live::Up::Answer { id, name, text });
-                        asked.fetch_sub(1, Ordering::SeqCst);
-                    });
+                    let said = match TOOLS.iter().find(|t| t.name == name) { Some(t) => (t.run)(self, v, who, &id, request), None => Some("I have no such tool.".into()) };
+                    if let Some(text) = said { let _ = self.up.send(live::Up::Answer { id, name, text }); }
                 }
                 live::Down::Gone(why) => { self.log(); return Some(why); }
             }
@@ -650,6 +623,60 @@ impl Talk {
         let quiet = self.active.elapsed();
         if quiet > set.idle && (self.spoke.elapsed() > Duration::from_secs(2) || quiet > set.idle * 3) { self.log(); return Some("silence".into()); }
         (self.begin.elapsed() > Duration::from_secs(600)).then(|| "10 minutes".into())
+    }
+}
+
+/// Everything the fast voice can do itself, one entry each. The rest it asks of the brain.
+pub struct Tool {
+    pub name: &'static str,
+    pub about: &'static str,
+    /// What to give it, in words. None: nothing.
+    pub input: Option<&'static str>,
+    /// Some: the answer. None: the answer comes later, and the talk goes on.
+    run: fn(&mut Talk, &Arc<Voice>, &mut Option<Ears>, &str, String) -> Option<String>,
+}
+
+pub const TOOLS: [Tool; 3] = [
+    Tool { name: "ask_brain", input: Some("The order or question, complete"), run: Talk::ask_brain,
+        about: "Your slow, smart brain. Moves the body, remembers, searches, knows facts. Not for what you see or feel now." },
+    Tool { name: "stop", input: None, run: |_, v, _, _, _| { v.halt(); Some("stopped".into()) },
+        about: "Stops every movement of the body now." },
+    Tool { name: "learn_voice", input: None, run: Talk::learn_voice,
+        about: "Learns the voice of the person who speaks now as the voice of the owner." },
+];
+
+impl Talk {
+    fn learn_voice(&mut self, _: &Arc<Voice>, who: &mut Option<Ears>, _: &str, _: String) -> Option<String> {
+        let text = match who {
+            None => "Your ears have no model for voices.".into(),
+            Some(e) if e.knows && self.speaks != Some(speaker::Who::Owner) => "Refused: you know your owner's voice, and this is not it for sure.".into(),
+            Some(_) => { self.learn = Some(vec![]); format!("Listening. {} seconds of speech are needed. Keep them talking with short questions. You will be told when it is done.", speaker::LEARN_S) }
+        };
+        eprintln!("go1-voice: learn_voice: {text}");
+        Some(text)
+    }
+
+    /// The brain gets the request with a note who speaks. It thinks in its own thread.
+    fn ask_brain(&mut self, v: &Arc<Voice>, who: &mut Option<Ears>, id: &str, request: String) -> Option<String> {
+        let note = who.as_ref().filter(|e| e.knows).map_or("", |_| match self.speaks {
+            Some(speaker::Who::Owner) => "[The owner speaks.] ",
+            Some(_) => "[Someone else speaks, not the owner.] ",
+            None => "[Not sure who speaks.] ",
+        });
+        let request = format!("{note}{request}");
+        eprintln!("go1-voice: {:.1} s asks the brain {request:?}", self.begin.elapsed().as_secs_f32());
+        v.light("5020ff");
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let (v, answers, asked, turn, begin, id) = (v.clone(), self.answers.0.clone(), self.asked.clone(), self.turn, self.begin, id.to_string());
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let r = v.ask(turn, &request, |s| { text.push_str(&s); text.push(' '); });
+            if let Err(e) = r { eprintln!("go1-voice: agent: {e}"); text.push_str("The brain does not answer."); }
+            eprintln!("go1-voice: {:.1} s brain {text:?}", begin.elapsed().as_secs_f32());
+            let _ = answers.send(live::Up::Answer { id, name: "ask_brain".into(), text });
+            asked.fetch_sub(1, Ordering::SeqCst);
+        });
+        None
     }
 }
 

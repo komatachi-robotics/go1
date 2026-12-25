@@ -9,23 +9,29 @@
 //! Environment: GO1_BODY_LISTEN (127.0.0.1:8020), GO1_BODY_KEY (at least 32 characters, required),
 //! GO1_API (go1d, 127.0.0.1:8000), GO1_API_TOKEN, GO1_BODY_MOVE (0: look and feel only).
 
-use base64::Engine;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+mod tools;
+use tools::{Kind, Tool};
+
 /// Longest answer time of a skill, s.
 const WAIT_S: f32 = 8.;
 /// Farthest target of one order, m.
 const FAR: f32 = 15.;
 const TURN_RATE: f32 = 0.6;
+/// Fastest free movement, m/s.
+const SPEED: f32 = 0.4;
+const SIDEWAYS: f32 = 0.2;
 
 struct Body {
     api: String,
     token: String,
     may_move: bool,
+    tools: Vec<Tool>,
     /// Counts orders. A waiting skill ends when a newer one starts.
     order: AtomicU64,
 }
@@ -33,31 +39,6 @@ struct Body {
 type Answer = Result<Value, String>;
 
 fn text(v: impl ToString) -> Value { json!([{ "type": "text", "text": v.to_string() }]) }
-
-fn tools(may_move: bool) -> Value {
-    let none = json!({ "type": "object", "properties": {} });
-    let metres = |d: &str| json!({ "type": "number", "minimum": -FAR, "maximum": FAR, "description": d });
-    let mut list = vec![
-        json!({ "name": "feel", "description": "Your body now: posture, battery, faults, position (metres, start of the walk is 0,0), what the current order does, distance to the next obstacle.", "inputSchema": none }),
-        json!({ "name": "look", "description": "Look through one of your cameras. face looks ahead, chin at the ground in front, left and right to the sides, belly down. Fisheye: things look smaller and farther than they are.",
-            "inputSchema": { "type": "object", "properties": { "camera": { "type": "string", "enum": ["face", "chin", "left", "right", "belly"] } } } }),
-        json!({ "name": "stop", "description": "Stop walking now and stand still. Always allowed.", "inputSchema": none }),
-        json!({ "name": "wait", "description": "Watch the current order for up to 8 seconds and get the result.", "inputSchema": none }),
-        json!({ "name": "lights", "description": "Colour of your face lights.", "inputSchema": { "type": "object", "required": ["color"], "properties": { "color": { "type": "string", "description": "rrggbb, off, or auto" } } } }),
-    ];
-    if may_move {
-        list.extend([
-            json!({ "name": "stand_up", "description": "Stand up from lying. Needed before walking.", "inputSchema": none }),
-            json!({ "name": "lie_down", "description": "Lie down slowly.", "inputSchema": none }),
-            json!({ "name": "turn", "description": "Turn on the spot.", "inputSchema": { "type": "object", "required": ["degrees"], "properties": { "degrees": { "type": "number", "minimum": -180, "maximum": 180, "description": "positive is left" } } } }),
-            json!({ "name": "walk", "description": "Walk to a point relative to where you stand and look now. You find a way around obstacles by yourself. Returns after at most 8 seconds; then use wait.",
-                "inputSchema": { "type": "object", "required": ["forward"], "properties": { "forward": metres("metres ahead, negative is behind"), "left": metres("metres to the left, negative is right") } } }),
-            json!({ "name": "go_to", "description": "Walk to a position from feel (x, y in metres).", "inputSchema": { "type": "object", "required": ["x", "y"], "properties": { "x": { "type": "number" }, "y": { "type": "number" } } } }),
-            json!({ "name": "come_back", "description": "Walk back to the start on the way you came.", "inputSchema": none }),
-        ]);
-    }
-    json!({ "tools": list })
-}
 
 /// Point in the world from metres ahead and to the left.
 fn target(pose: &Value, forward: f32, left: f32) -> Option<[f32; 2]> {
@@ -74,7 +55,19 @@ fn number(args: &Value, key: &str, limit: f32) -> Result<f32, String> {
 /// Turn left, degrees, between two yaw readings.
 fn turned(from: f32, to: f32) -> f32 { (to - from + 180.).rem_euclid(360.) - 180. }
 
+/// The order for go1d from the arguments of `move`.
+fn movement(args: &Value) -> Result<Value, String> {
+    let get = |key: &str, limit: f32| if args.get(key).is_some_and(|v| !v.is_null()) { number(args, key, limit) } else { Ok(0.) };
+    if number(args, "seconds", WAIT_S)? <= 0. { return Err("seconds must be more than 0".into()); }
+    Ok(json!({ "vx": get("forward", SPEED)?, "vy": get("left", SIDEWAYS)?, "yaw": get("turn", TURN_RATE)?, "duration": 0.4,
+        "body_height": get("height_cm", 12.)? / 100. }))
+}
+
 impl Body {
+    fn new(api: String, token: String, may_move: bool) -> Body {
+        Body { api, token, may_move, tools: tools::all().into_iter().filter(|t| may_move || t.kind != Kind::Move).collect(), order: AtomicU64::new(0) }
+    }
+
     fn http(&self, method: &str, path: &str, body: &str) -> Result<Vec<u8>, String> {
         let addr = self.api.parse().map_err(|_| "GO1_API must be ip:port")?;
         let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(1)).map_err(|_| "My body does not answer: the robot's controller is not running.")?;
@@ -101,6 +94,7 @@ impl Body {
         Ok(json!({ "connected": s["connected"], "posture": s["phase"], "fault": s["fault"], "battery_percent": s["battery"]["percent"],
             "position": { "x": s["pose"]["x"], "y": s["pose"]["y"], "heading_deg": s["pose"]["yaw_deg"] },
             "order": m["state"], "metres_left": m["left_m"], "way_blocked": m["blocked"], "next_obstacle_m": m["obstacle_m"], "sees_ground": m["sees"],
+            "tilt_deg": [s["pose"]["roll_deg"], s["pose"]["pitch_deg"]], "speed_m_s": s["velocity"], "legs": s["legs"], "hottest_motor_c": s["hottest_motor_c"], "handheld_remote": s["remote"],
             "may_move": self.may_move && s["motors_allowed"] != false, "fix_before_standing_up": s["before_start"] }))
     }
 
@@ -118,7 +112,7 @@ impl Body {
         }
         let mut v = self.feel()?;
         v["result"] = json!(said);
-        Ok(v)
+        Ok(text(v))
     }
 
     fn mission(s: &Value) -> Option<&'static str> {
@@ -133,40 +127,26 @@ impl Body {
         }
     }
 
+    /// Find the tool and run it. That is all.
     fn call(&self, name: &str, args: &Value) -> Answer {
-        let moves = ["stand_up", "lie_down", "turn", "walk", "go_to", "come_back"];
-        if moves.contains(&name) && !self.may_move { return Err("Moving is switched off on this robot.".into()); }
-        // Watching and looking replace nothing.
-        let mine = if name == "stop" || moves.contains(&name) { self.order.fetch_add(1, Ordering::SeqCst) + 1 } else { self.order.load(Ordering::SeqCst) };
-        match name {
-            "feel" => self.feel().map(text),
-            "look" => {
-                let camera = args["camera"].as_str().unwrap_or("face");
-                if !["face", "chin", "left", "right", "belly", "sim"].contains(&camera) { return Err("unknown camera".into()); }
-                let jpg = self.http("GET", &format!("/camera/{camera}.jpg"), "")?;
-                if !jpg.starts_with(&[0xff, 0xd8]) { return Err("this camera gave no picture".into()); }
-                Ok(json!([{ "type": "image", "mimeType": "image/jpeg", "data": base64::engine::general_purpose::STANDARD.encode(jpg) }, { "type": "text", "text": format!("Camera {camera}, now.") }]))
-            }
-            "stop" => { self.post("/stop", json!({}))?; self.feel().map(text) }
-            "wait" => self.watch(mine, Self::mission).map(text),
-            "lights" => { self.post("/light", json!({ "color": args["color"] }))?; Ok(text("done")) }
-            "stand_up" => { self.post("/stand", json!({}))?; self.watch(mine, |s| (s["phase"] == "standing").then_some("standing")).map(text) }
-            "lie_down" => { self.post("/lie_down", json!({}))?; self.watch(mine, |s| matches!(s["phase"].as_str(), Some("lying" | "passive")).then_some("lying")).map(text) }
-            "turn" => {
-                let want = number(args, "degrees", 180.)?;
-                self.turn(mine, want).map(text)
-            }
-            "walk" | "go_to" => {
-                let [x, y] = if name == "walk" {
-                    let left = if args.get("left").is_some_and(|v| !v.is_null()) { number(args, "left", FAR)? } else { 0. };
-                    target(&self.state()?["pose"], number(args, "forward", FAR)?, left).ok_or("I do not know where I am")?
-                } else { [number(args, "x", 1000.)?, number(args, "y", 1000.)?] };
-                self.post("/goto", json!({ "x": x, "y": y, "speed": 0.4 }))?;
-                self.watch(mine, Self::mission).map(text)
-            }
-            "come_back" => { self.post("/return", json!({ "speed": 0.4 }))?; self.watch(mine, Self::mission).map(text) }
-            _ => Err("unknown tool".into()),
+        let tool = self.tools.iter().find(|t| t.name == name).ok_or("I have no such tool now")?;
+        let replaces = (tool.kind != Kind::Sense) as u64;
+        let mine = self.order.fetch_add(replaces, Ordering::SeqCst) + replaces;
+        (tool.run)(self, args, mine)
+    }
+
+    /// Short orders until the time is over. If this program dies, the last one ends by itself.
+    fn go(&self, mine: u64, seconds: f32, order: Value) -> Answer {
+        let (begin, mut said) = (Instant::now(), "done");
+        while begin.elapsed().as_secs_f32() < seconds {
+            if self.order.load(Ordering::SeqCst) != mine { said = "replaced by a newer order"; break; }
+            self.post("/move", order.clone())?;
+            std::thread::sleep(Duration::from_millis(100));
         }
+        if said == "done" { self.post("/stop", json!({}))?; }
+        let mut v = self.feel()?;
+        v["result"] = json!(said);
+        Ok(text(v))
     }
 
     /// Short turn orders until the angle is reached. If this program dies, the last one ends by itself.
@@ -186,7 +166,7 @@ impl Body {
         if self.order.load(Ordering::SeqCst) == mine { self.post("/stop", json!({}))?; }
         let mut v = self.feel()?;
         v["result"] = json!(format!("turned {done:.0} of {want:.0} degrees"));
-        Ok(v)
+        Ok(text(v))
     }
 
     /// One JSON-RPC message. None: a notification, no answer.
@@ -198,7 +178,7 @@ impl Body {
                 "serverInfo": { "name": "go1-body", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": "This is your own body, a Unitree Go1 robot dog. Look and feel before you move. Report only what the tools returned." }),
             "ping" => json!({}),
-            "tools/list" => tools(self.may_move),
+            "tools/list" => json!({ "tools": self.tools.iter().map(Tool::describe).collect::<Vec<_>>() }),
             "tools/call" => match self.call(p["name"].as_str().unwrap_or(""), &p["arguments"]) {
                 Ok(content) => json!({ "content": content }),
                 Err(e) => json!({ "content": text(e), "isError": true }),
@@ -218,7 +198,7 @@ fn main() {
     go1_proto::lockout::local_or_robot(&[&api]);
     let key = env("GO1_BODY_KEY", "");
     if key.len() < 32 { eprintln!("go1-body: GO1_BODY_KEY needs at least 32 characters"); std::process::exit(78); }
-    let body = Body { api, token: env("GO1_API_TOKEN", ""), may_move: env("GO1_BODY_MOVE", "1") != "0", order: AtomicU64::new(0) };
+    let body = Body::new(api, env("GO1_API_TOKEN", ""), env("GO1_BODY_MOVE", "1") != "0");
     let listen = env("GO1_BODY_LISTEN", "127.0.0.1:8020");
     // After power-on the address of the private network comes some seconds later than this program.
     let mut said = String::new();
@@ -256,7 +236,7 @@ fn main() {
 mod tests {
     use super::*;
 
-    fn body(may_move: bool) -> Body { Body { api: "127.0.0.1:1".into(), token: String::new(), may_move, order: AtomicU64::new(0) } }
+    fn body(may_move: bool) -> Body { Body::new("127.0.0.1:1".into(), String::new(), may_move) }
 
     #[test]
     fn target_turns_with_the_body() {
@@ -264,6 +244,13 @@ mod tests {
         let t = target(&p, 3., 1.).unwrap();
         assert!((t[0] - 0.).abs() < 1e-5 && (t[1] - 5.).abs() < 1e-5, "{t:?}");
         assert!(target(&json!({}), 1., 0.).is_none());
+    }
+
+    #[test]
+    fn free_movement_has_limits() {
+        let m = movement(&json!({ "seconds": 2, "left": -0.2, "height_cm": -10 })).unwrap();
+        assert!((m["vy"].as_f64().unwrap() + 0.2).abs() < 1e-6 && (m["body_height"].as_f64().unwrap() + 0.1).abs() < 1e-6 && m["vx"] == 0.);
+        for bad in [json!({}), json!({ "seconds": 0 }), json!({ "seconds": 60 }), json!({ "seconds": 1, "forward": 2 }), json!({ "seconds": 1, "turn": "fast" })] { assert!(movement(&bad).is_err(), "{bad}"); }
     }
 
     #[test]

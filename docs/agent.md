@@ -68,6 +68,17 @@ OpenAI-style APIs. Tried with Hermes Agent and DeepInfra.
 - Without the live conversation the robot hears itself while it speaks: only the wake word and the stop phrases work then.
 - The stop phrase is a convenience. The handheld remote and the power button are the emergency stop.
 
+## Tools
+
+Everything the agent can do is a tool, one entry in one table; the loop finds the entry and runs it, nothing else.
+
+- Body, for the brain: `crates/go1-body/src/tools.rs`. Without permission to move, the moving tools are not in the table.
+- Fast voice: `TOOLS` in `crates/go1-voice/src/main.rs`. What it feels: `SENSES` in `feel.rs`, one small function each.
+
+A tool is short, has limits, can be replaced by the next one or by `stop`, and answers with what the body measured, not with what was
+ordered. A tool that does not really work is not offered: our walking network leans the body by 2 to 4 degrees when asked for 15, so there is no tool
+for leaning. `sim/check_body.py` uses the tools as the agent does. Raw foot sensor values are passed on; what they mean is not calibrated yet.
+
 ## Measured
 
 The microphone sits next to motors and fans: with the controller running the noise is as loud as a voice, strongest at 3 kHz. A

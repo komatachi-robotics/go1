@@ -48,6 +48,7 @@ bench: build
 	$(PY) -B sim/check_stop.py
 	GO1_MAX_VX=1.5 $(PY) -B sim/check_stop.py 1.0
 	$(PY) -B sim/check_stand.py
+	$(PY) -B sim/check_body.py
 
 # Drive a simulated robot in the browser: http://127.0.0.1:8000
 .PHONY: drive
