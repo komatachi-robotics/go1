@@ -56,6 +56,25 @@ const VOICE_S: f32 = 0.16;
 /// A weak call counts only with a voice in it: `voice` is the time with speech in the last 1.5 s. Noise alone gives weak calls too.
 fn name_called(now: f32, last: f32, older: f32, voice: f32) -> bool { now.min(last) > 0.6 || voice >= VOICE_S && (now > 0.55 || now > 0.25 && now + last + older > 0.85) }
 
+/// Noise in a quiet room sometimes sounds like the name. So a call counts only with a voice near it: in the 1.5 s before, or
+/// in the 0.8 s after, as the voice detector is slower than the name.
+#[derive(Default, Clone, Copy)]
+struct Name { wait: u8 }
+
+impl Name {
+    /// Each 20 ms. `voice`: seconds of speech in the last 1.5 s.
+    fn step(&mut self, called: bool, voice: f32) -> bool {
+        self.wait = if called { 40 } else { self.wait.saturating_sub(1) };
+        let yes = self.wait > 0 && voice >= 0.1;
+        if yes { self.wait = 0; }
+        yes
+    }
+}
+
+/// The detectors get sound with a level, see `live::Level`. Peaks below this are noise. With 0.02 the noise of a quiet room came up
+/// with the voice, and the voice detector found 0 s of speech in 6 s; with 0.07 it found 4 s (measured on the robot, 2026-12-25).
+const NOISE: f32 = 0.07;
+
 fn env(k: &str, d: &str) -> String { std::env::var(k).unwrap_or_else(|_| d.to_string()) }
 
 /// What is said: from just before the first word to a pause.
@@ -304,7 +323,7 @@ fn main() {
         if cmd == "try" { return bench(files); }
         if cmd == "who" { return compare(files); }
         if cmd == "echo" { return echo(&files[0]); }
-        if cmd == "ears" { return test_ears(files[0].parse().expect("seconds")); }
+        if cmd == "ears" { return test_ears(files[0].parse().expect("seconds"), files.get(1)); }
     }
     let need = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| { eprintln!("go1-voice: {k} is not set"); std::process::exit(78) });
     let trim = |s: String| s.trim_end_matches('/').to_string();
@@ -365,28 +384,49 @@ fn bench(files: &[String]) {
     }
 }
 
-/// go1-voice ears SECONDS: what the detectors make of the microphone now, in four ways of preparing the sound. Keeps no sound.
-fn test_ears(seconds: usize) {
-    let mut mic = TcpStream::connect(env("GO1_VOICE_AUDIO", "192.168.123.13:8018")).expect("go1-face");
+/// go1-voice ears SECONDS [FILE]: what the detectors make of the microphone now, or of a raw 16-bit 16 kHz file, in several ways
+/// of preparing the sound: seconds of speech / best score of the name. Keeps no sound.
+fn test_ears(seconds: usize, file: Option<&String>) {
+    let mut mic: Box<dyn Read> = match file {
+        Some(f) => Box::new(std::fs::File::open(f).expect("file")),
+        None => Box::new(TcpStream::connect(env("GO1_VOICE_AUDIO", "192.168.123.13:8018")).expect("go1-face")),
+    };
+    const WAYS: [&str; 4] = ["level .02", "level .04", "level .07", "to live"];
     let m = models().expect("models");
-    let mut w: Vec<wake::Wake> = (0..4).map(|_| wake::Wake::open(&m).expect("models")).collect();
-    let (mut e, mut l, mut l2, mut raw) = (live::Echo::new(true), live::Level::new(), live::Level::new(), [0u8; PIECE * 2]);
-    let (mut best, mut db) = ([[0f32; 2]; 4], 0f32);
-    println!("   s  level |  as now       level only   no noise     both      (voice wake)");
+    let mut w: Vec<wake::Wake> = WAYS.iter().map(|_| wake::Wake::open(&m).expect("models")).collect();
+    let mut l = [0.02, 0.04, 0.07, 0.02].map(live::Level::above);
+    let (mut quiet, mut raw) = (live::Echo::new(true), [0u8; PIECE * 2]); // "to live": with noise removal, as for the voice model
+    let (mut now, mut sum, mut calls, mut db) = ([[0f32; 2]; 4], [0f32; 4], [0; 4], 0f32);
+    let (mut last, mut names, mut heard, mut rest) = ([[0f32; 2]; 4], [Name::default(); 4], [const { VecDeque::new() }; 4], [0usize; 4]);
+    println!("   s level | {}", WAYS.map(|n| format!("{n:10}")).join(" "));
     for i in 0..seconds * 50 {
         if mic.read_exact(&mut raw).is_err() { break; }
         let x: Vec<f32> = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
         db += x.iter().map(|v| v * v).sum::<f32>();
-        let c = e.clean(&[0.; PIECE * 3 / 2], &x);
-        for (k, y) in [lift(&x), l.set(&lift(&x)), lift(&c), l2.set(&lift(&c))].iter().enumerate() {
-            best[k][0] = best[k][0].max(w[k].speech(y).expect("speech"));
-            if let Some(s) = w[k].hear(y).expect("phrases") { best[k][1] = best[k][1].max(s.wake); }
+        let still = [0.; PIECE * 3 / 2];
+        let (n, x) = (lift(&quiet.clean(&still, &x)), lift(&x));
+        let ways = [l[0].set(&x), l[1].set(&x), l[2].set(&x), l[3].set(&n)];
+        for (k, y) in ways.iter().enumerate() {
+            let speech = w[k].speech(y).expect("speech") > 0.4;
+            (now[k][0], sum[k]) = (now[k][0] + speech as u8 as f32 / 50., sum[k] + speech as u8 as f32 / 50.);
+            heard[k].push_back(speech);
+            if heard[k].len() > 75 { heard[k].pop_front(); }
+            rest[k] = rest[k].saturating_sub(1);
+            let voice = heard[k].iter().filter(|v| **v).count() as f32 / 50.;
+            let mut called = false;
+            if let Some(s) = w[k].hear(y).expect("phrases") {
+                now[k][1] = now[k][1].max(s.wake);
+                called = rest[k] == 0 && name_called(s.wake, last[k][0], last[k][1], voice);
+                last[k] = [s.wake, last[k][0]];
+            }
+            if names[k].step(called, voice) { (calls[k], rest[k]) = (calls[k] + 1, 50); }
         }
         if i % 50 == 49 {
-            println!("{:4}  {:5.0} | {}", i / 50 + 1, 10. * (db / 16000. + 1e-9).log10(), best.map(|b| format!("{:.2} {:.2}", b[0], b[1])).join("    "));
-            (best, db) = ([[0.; 2]; 4], 0.);
+            println!("{:4} {:5.0} | {}", i / 50 + 1, 10. * (db / 16000. + 1e-9).log10(), now.map(|b| format!("{:.2} {:.2} ", b[0], b[1])).join(" "));
+            (now, db) = ([[0.; 2]; 4], 0.);
         }
     }
+    println!("speech s   | {}\ncalls      | {}", sum.map(|v| format!("{v:10.1}")).join(" "), calls.map(|v| format!("{v:10}")).join(" "));
 }
 
 /// go1-voice who FILE...: how alike the voices in raw 16-bit 16 kHz recordings are. Same person: above 0.5.
@@ -602,7 +642,8 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, who: &mut Option<Ears>, mut m
     let mut called = false; // by name, and nothing said yet
     let (mut last, mut older, mut quiet) = (wake::Scores::default(), wake::Scores::default(), Instant::now());
     let mut busy: Option<std::thread::JoinHandle<()>> = None;
-    let (mut voices, mut level) = (VecDeque::new(), live::Level::new());
+    let (mut voices, mut level) = (VecDeque::new(), live::Level::above(NOISE));
+    let mut name = Name::default();
     let mut before = VecDeque::new();
     let mut raw = [0u8; PIECE * 2];
     let mut talk = None::<Talk>;
@@ -619,15 +660,16 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, who: &mut Option<Ears>, mut m
         if voices.len() > 75 { voices.pop_front(); }
         let voice = voices.iter().filter(|v| **v).count() as f32 / 50.;
         // A phrase counts once. For stop, two of three steps of 80 ms must agree: one may dip in the noise.
-        let mut phrase = None;
+        let (mut phrase, mut called_now) = (None, false);
         if let Some(s) = said {
             if s.wake.max(s.stop) > 0.1 { eprintln!("go1-voice: phrase? wake {:.2} stop {:.2} voice {voice:.1} s", s.wake, s.stop); }
             if quiet.elapsed() > Duration::from_secs(1) {
-                if s.stop > STOP_AT && last.stop.max(older.stop) > STOP_AT { phrase = Some("stop") } else if s.wake > s.stop && name_called(s.wake, last.wake, older.wake, voice) { phrase = Some("wake") }
-                if phrase.is_some() { quiet = Instant::now(); }
+                if s.stop > STOP_AT && last.stop.max(older.stop) > STOP_AT { phrase = Some("stop") } else { called_now = s.wake > s.stop && name_called(s.wake, last.wake, older.wake, voice); }
             }
             (older, last) = (last, s);
         }
+        if name.step(called_now, voice) && phrase.is_none() { phrase = Some("wake"); }
+        if phrase.is_some() { quiet = Instant::now(); }
         let mut over = None;
         if let (Some(t), Some(set)) = (&mut talk, &v.live) {
             over = if phrase == Some("stop") { Some("stop".into()) } else { t.step(v, set, who, &x, speech) };
@@ -688,6 +730,15 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, who: &mut Option<Ears>, mut m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_name_needs_a_voice() {
+        let mut n = Name::default();
+        assert!(!n.step(true, 0.) && (0..60).all(|_| !n.step(false, 0.)), "noise");
+        assert!(!n.step(false, 1.), "a voice much later is no call");
+        assert!(!n.step(true, 0.) && !n.step(false, 0.05) && n.step(false, 0.1) && !n.step(false, 0.5), "a voice just after, once");
+        assert!(n.step(true, 0.3), "a voice before");
+    }
 
     #[test]
     fn sentences_as_they_come() {
