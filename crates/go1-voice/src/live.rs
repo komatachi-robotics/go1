@@ -215,13 +215,15 @@ impl Echo {
 }
 
 /// The microphone is quiet: bring speech to a good level, slowly, without lifting pure noise to full level.
-pub struct Level { peak: f32 }
+pub struct Level { peak: f32, floor: f32 }
 
 impl Level {
-    pub fn new() -> Level { Level { peak: 0.05 } }
+    pub fn new() -> Level { Level::above(0.02) }
+    /// Sound with a peak below `floor` is noise and stays quiet.
+    pub fn above(floor: f32) -> Level { Level { peak: 0.05, floor } }
     pub fn set(&mut self, x: &[f32]) -> Vec<f32> {
         let now = x.iter().fold(0f32, |m, v| m.max(v.abs()));
-        self.peak = now.max(self.peak * 0.991).max(0.02); // falls to one half in 1.5 s: people are quieter than the last loud sound
+        self.peak = now.max(self.peak * 0.991).max(self.floor); // falls to one half in 1.5 s: people are quieter than the last loud sound
         x.iter().map(|v| v * 0.6 / self.peak).collect()
     }
 }

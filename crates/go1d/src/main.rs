@@ -110,6 +110,13 @@ struct Restart { stood: bool, stopped: Option<Instant> }
 
 fn service() -> bool { std::env::var_os("GO1_SERVICE").is_some() }
 
+/// Runs without motor permission (go1@watch). An order that reaches go1-core then is a fault: it brakes the motors, and their
+/// 3 kHz noise is 16 dB louder at the microphone. So such orders are refused here.
+fn locked(mode: Option<&str>) -> bool { mode == Some("watch") }
+fn motors_locked() -> bool { locked(std::env::var("GO1_MODE").ok().as_deref()) }
+const LOCKED: &str = "the motors are locked: this robot runs without motor permission";
+fn needs_motors(url: &str) -> bool { matches!(url, "/stand" | "/lie_down" | "/move" | "/jump" | "/get_up" | "/goto" | "/return") }
+
 fn restart(why: &str) -> ! {
     eprintln!("go1d: start again: {why}");
     std::process::exit(3)
@@ -136,6 +143,7 @@ fn hand_step(s: &mut Shared, hand: &mut Hand, limits: [f32; 3]) {
         if service() { restart("remote"); }
         return;
     }
+    if motors_locked() { return; }
     let now = Instant::now();
     if order != Order::Return && s.goal == Goal::Mission { (s.route, s.mission) = (None, "cancelled"); }
     s.goal = match order {
@@ -476,7 +484,7 @@ fn state_json(s: &Shared) -> Value {
         if connected && p.phase == Phase::Passive {
             v["before_start"] = json!((0..4).filter_map(|i| go1_proto::core::unfolded(i, [p.joints[i * 3], p.joints[i * 3 + 1], p.joints[i * 3 + 2]])).collect::<Vec<_>>());
         }
-        v["motors_allowed"] = json!(std::env::var("GO1_MODE").as_deref() != Ok("watch"));
+        v["motors_allowed"] = json!(!motors_locked());
         v["pose"] = json!({ "roll_deg": r3(p.rpy[0].to_degrees()), "pitch_deg": r3(p.rpy[1].to_degrees()), "yaw_deg": r3(p.rpy[2].to_degrees()),
             "x": r3(p.position[0]), "y": r3(p.position[1]), "z": r3(p.position[2]) });
         v["velocity"] = json!({ "x": r3(p.velocity[0]), "y": r3(p.velocity[1]) });
@@ -683,6 +691,7 @@ fn main() {
             let _ = req.as_reader().take(4096).read_to_string(&mut raw);
             let body: Value = serde_json::from_str(&raw).unwrap_or(json!({}));
 
+            if post && needs_motors(&url) && motors_locked() { respond(req, 409, json!({ "error": LOCKED })); continue; }
             match (post, url.as_str()) {
                 (false, "/") if req.headers().iter().any(|h| h.field.equiv("Accept") && h.value.as_str().contains("text/html")) => {
                     let h = tiny_http::Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap();
@@ -836,4 +845,16 @@ fn main() {
         }
     };
     std::thread::scope(|t| { for _ in 0..12 { t.spawn(work); } });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locked_motors_get_no_orders_but_stop_works() {
+        assert!(locked(Some("watch")) && !locked(Some("drive")) && !locked(None));
+        for u in ["/stand", "/lie_down", "/move", "/jump", "/get_up", "/goto", "/return"] { assert!(needs_motors(u), "{u}"); }
+        for u in ["/stop", "/passive", "/restart", "/light"] { assert!(!needs_motors(u), "{u}"); }
+    }
 }
