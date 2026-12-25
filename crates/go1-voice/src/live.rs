@@ -197,8 +197,9 @@ pub fn start(url: String, key: String, model: String, voice: String, languages: 
 pub struct Echo(sonora::AudioProcessing);
 
 impl Echo {
-    pub fn new() -> Echo {
-        let config = sonora::Config { echo_canceller: Some(Default::default()), noise_suppression: Some(Default::default()), ..Default::default() };
+    /// `quiet`: take out the noise too. Good for the voice model, bad for the wake word: the phrases were trained in the noise.
+    pub fn new(quiet: bool) -> Echo {
+        let config = sonora::Config { echo_canceller: Some(Default::default()), noise_suppression: quiet.then(Default::default), ..Default::default() };
         Echo(sonora::AudioProcessing::builder().config(config).capture_config(sonora::StreamConfig::new(16000, 1)).render_config(sonora::StreamConfig::new(24000, 1)).build())
     }
     /// `played`: what goes to the speaker during `heard`; 24 and 16 kHz, 20 ms each.
@@ -267,7 +268,7 @@ mod tests {
         let mut low = 0.;
         let played: Vec<f32> = (0..n * 480).map(|i| { low += 0.3 * (noise() - low); if (i / 4800) % 3 == 2 { 0. } else { 0.5 * low } }).collect();
         let echo = |i: usize| { let at = (i as f32 * 1.5) as isize - 4320; if at < 1 { 0. } else { 0.3 * played[at as usize] + 0.1 * played[(at - 1).max(0) as usize] } };
-        let mut e = Echo::new();
+        let mut e = Echo::new(true);
         let (mut before, mut after) = (0., 0.);
         for k in 0..n {
             let heard: Vec<f32> = (k * 320..(k + 1) * 320).map(echo).collect();

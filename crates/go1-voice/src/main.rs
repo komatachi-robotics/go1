@@ -304,6 +304,7 @@ fn main() {
         if cmd == "try" { return bench(files); }
         if cmd == "who" { return compare(files); }
         if cmd == "echo" { return echo(&files[0]); }
+        if cmd == "ears" { return test_ears(files[0].parse().expect("seconds")); }
     }
     let need = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| { eprintln!("go1-voice: {k} is not set"); std::process::exit(78) });
     let trim = |s: String| s.trim_end_matches('/').to_string();
@@ -364,6 +365,30 @@ fn bench(files: &[String]) {
     }
 }
 
+/// go1-voice ears SECONDS: what the detectors make of the microphone now, in four ways of preparing the sound. Keeps no sound.
+fn test_ears(seconds: usize) {
+    let mut mic = TcpStream::connect(env("GO1_VOICE_AUDIO", "192.168.123.13:8018")).expect("go1-face");
+    let m = models().expect("models");
+    let mut w: Vec<wake::Wake> = (0..4).map(|_| wake::Wake::open(&m).expect("models")).collect();
+    let (mut e, mut l, mut l2, mut raw) = (live::Echo::new(true), live::Level::new(), live::Level::new(), [0u8; PIECE * 2]);
+    let (mut best, mut db) = ([[0f32; 2]; 4], 0f32);
+    println!("   s  level |  as now       level only   no noise     both      (voice wake)");
+    for i in 0..seconds * 50 {
+        if mic.read_exact(&mut raw).is_err() { break; }
+        let x: Vec<f32> = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
+        db += x.iter().map(|v| v * v).sum::<f32>();
+        let c = e.clean(&[0.; PIECE * 3 / 2], &x);
+        for (k, y) in [lift(&x), l.set(&lift(&x)), lift(&c), l2.set(&lift(&c))].iter().enumerate() {
+            best[k][0] = best[k][0].max(w[k].speech(y).expect("speech"));
+            if let Some(s) = w[k].hear(y).expect("phrases") { best[k][1] = best[k][1].max(s.wake); }
+        }
+        if i % 50 == 49 {
+            println!("{:4}  {:5.0} | {}", i / 50 + 1, 10. * (db / 16000. + 1e-9).log10(), best.map(|b| format!("{:.2} {:.2}", b[0], b[1])).join("    "));
+            (best, db) = ([[0.; 2]; 4], 0.);
+        }
+    }
+}
+
 /// go1-voice who FILE...: how alike the voices in raw 16-bit 16 kHz recordings are. Same person: above 0.5.
 fn compare(files: &[String]) {
     let mut s = speaker::Speaker::open(&models().expect("models"), &dir()).expect("speaker.onnx");
@@ -383,7 +408,7 @@ fn echo(file: &str) {
     let gain = env("TTS_GAIN", "1").parse().unwrap_or(1.);
     let mut s = TcpStream::connect(env("GO1_VOICE_AUDIO", "192.168.123.13:8018")).expect("go1-face");
     let mut ears = wake::Wake::open(&models().expect("models")).expect("models");
-    let (mut e, mut raw, mut busy) = (live::Echo::new(), [0u8; PIECE * 2], Duration::ZERO);
+    let (mut e, mut raw, mut busy) = (live::Echo::new(true), [0u8; PIECE * 2], Duration::ZERO);
     let db = |x: f64, n: usize| 10. * (x / n.max(1) as f64 + 1e-12).log10();
     // One second of silence, the speech, one second of silence.
     let sound: Vec<u8> = [vec![0; 48000], b, vec![0; 48000]].concat();
@@ -410,7 +435,7 @@ fn echo(file: &str) {
 /// pace of the microphone and the echo canceller always knows what was played.
 struct Talk {
     up: std::sync::mpsc::Sender<live::Up>, down: std::sync::mpsc::Receiver<live::Down>,
-    turn: u64, play: VecDeque<u8>, echo: live::Echo, level: live::Level,
+    turn: u64, play: VecDeque<u8>, echo: live::Echo, ears: live::Echo, clear: Vec<f32>, level: live::Level,
     heard_s: f32, loud: f32, own: f32, begin: Instant, active: Instant, spoke: Instant, ready: bool, greeted: bool, asked: Arc<AtomicU64>, answers: (std::sync::mpsc::Sender<live::Up>, std::sync::mpsc::Receiver<live::Up>), next: Option<live::Up>, sounded: Instant, heard: String, said: String,
     ear: speaker::Ear, speaks: Option<speaker::Who>, learn: Option<Vec<f32>>, felt: Instant, owed: Instant,
 }
@@ -421,7 +446,7 @@ impl Talk {
         let (now, mut level) = (Instant::now(), live::Level::new());
         if let Some(e) = who { while e.found.try_recv().is_ok() {} } // of the last conversation
         let sound = live::Up::Sound(level.set(&before.iter().copied().collect::<Vec<_>>()));
-        let mut t = Talk { up, down, turn: v.turn.fetch_add(1, Ordering::SeqCst) + 1, play: VecDeque::new(), echo: live::Echo::new(), level,
+        let mut t = Talk { up, down, turn: v.turn.fetch_add(1, Ordering::SeqCst) + 1, play: VecDeque::new(), echo: live::Echo::new(true), ears: live::Echo::new(false), clear: vec![], level,
             heard_s: 0., loud: 0., own: 0., begin: now, active: now, spoke: now, ready: false, greeted: false, asked: Arc::default(), answers: std::sync::mpsc::channel(), next: None, sounded: now, heard: String::new(), said: String::new(),
             ear: Default::default(), speaks: None, learn: None, felt: now, owed: now };
         t.feel(set); // before the question
@@ -437,7 +462,7 @@ impl Talk {
         let _ = self.up.send(live::Up::Feel(f));
     }
 
-    /// Play the next piece and take it out of the microphone.
+    /// Play the next piece and take it out of the microphone. For the voice model it goes to `clear`, for the own ears it returns.
     fn sound(&mut self, v: &Voice, x: &[f32]) -> Vec<f32> {
         let mut b = [0u8; PIECE * 3];
         let n = self.play.len().min(b.len()) & !1;
@@ -449,7 +474,8 @@ impl Talk {
         }
         v.send(Some(self.turn), &[&(b.len() as u32).to_le_bytes(), &b]);
         let played: Vec<f32> = b.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
-        self.echo.clean(&played, x)
+        self.clear = lift(&self.echo.clean(&played, x));
+        self.ears.clean(&played, x)
     }
 
     fn log(&mut self) {
@@ -491,9 +517,9 @@ impl Talk {
         if speech {
             self.spoke = now;
             self.heard_s += 0.02;
-            self.loud = self.loud.max((clean.iter().map(|v| v * v).sum::<f32>() / clean.len() as f32).sqrt());
+            self.loud = self.loud.max((self.clear.iter().map(|v| v * v).sum::<f32>() / self.clear.len() as f32).sqrt());
         }
-        let _ = self.up.send(live::Up::Sound(self.level.set(clean)));
+        let _ = self.up.send(live::Up::Sound(self.level.set(&self.clear)));
         if let Some(e) = who { self.know(e, clean, speech); }
         while let Ok(m) = self.down.try_recv() {
             self.active = now;
@@ -576,7 +602,7 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, who: &mut Option<Ears>, mut m
     let mut called = false; // by name, and nothing said yet
     let (mut last, mut older, mut quiet) = (wake::Scores::default(), wake::Scores::default(), Instant::now());
     let mut busy: Option<std::thread::JoinHandle<()>> = None;
-    let mut voices = VecDeque::new();
+    let (mut voices, mut level) = (VecDeque::new(), live::Level::new());
     let mut before = VecDeque::new();
     let mut raw = [0u8; PIECE * 2];
     let mut talk = None::<Talk>;
@@ -585,7 +611,8 @@ fn converse(v: &Arc<Voice>, ears: &mut wake::Wake, who: &mut Option<Ears>, mut m
         if let Err(e) = mic.read_exact(&mut raw) { return e; }
         let mut x: Vec<f32> = raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
         if let Some(t) = &mut talk { x = t.sound(v, &x); }
-        x = lift(&x);
+        // People are often quieter than the voices of the training: without the level "Hey Hermes" from across the room scored 0.03, with it 0.6.
+        x = level.set(&lift(&x));
         let (speech, said) = match ears.speech(&x).and_then(|s| Ok((s, ears.hear(&x)?))) { Ok(r) => r, Err(e) => return std::io::Error::other(e.to_string()) };
         let speech = speech > 0.4;
         voices.push_back(speech);
