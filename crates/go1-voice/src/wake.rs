@@ -56,7 +56,7 @@ impl Head {
 pub struct Wake {
     mel: Session, emb: Session, vad: Session, head: Head,
     sound: Vec<f32>, mels: Vec<f32>, embs: Vec<f32>,
-    vad_sound: Vec<f32>, vad_state: Vec<f32>, speech: f32,
+    vad_sound: Vec<f32>, vad_state: Vec<f32>, speech: f32, silent: usize, pub forget: bool,
 }
 
 pub type Fail = Box<dyn std::error::Error + Send + Sync>;
@@ -80,7 +80,7 @@ impl Wake {
         let load = |n: &str| models.load(n);
         let head = Head::read(include_bytes!("../../../models/wake.bin")).ok_or("models/wake.bin is damaged")?;
         let (mel, emb, vad) = (load("melspectrogram.onnx")?, load("embedding_model.onnx")?, load("silero_vad.onnx")?);
-        Ok(Wake { mel, emb, vad, head, sound: vec![0.; LEAD], mels: vec![1.; FRAMES * MEL], embs: vec![], vad_sound: vec![0.; VAD_LEAD], vad_state: vec![0.; 256], speech: 0. })
+        Ok(Wake { mel, emb, vad, head, sound: vec![0.; LEAD], mels: vec![1.; FRAMES * MEL], embs: vec![], vad_sound: vec![0.; VAD_LEAD], vad_state: vec![0.; 256], speech: 0., silent: 0, forget: true })
     }
 
     /// Next piece of sound, 16 kHz, -1 to 1. Returns the scores each 80 ms, from 1.3 s after the start.
@@ -114,6 +114,9 @@ impl Wake {
             self.vad_state = out["stateN"].try_extract_tensor::<f32>()?.1.to_vec();
             drop(out);
             self.vad_sound.drain(..VAD);
+            // Its memory of a long time without speech can hide the next words. So after 4 s without speech it starts fresh.
+            self.silent = if self.speech > 0.4 { 0 } else { self.silent + 1 };
+            if self.forget && self.silent >= 125 { self.silent = 0; self.vad_state.fill(0.); }
         }
         Ok(self.speech)
     }

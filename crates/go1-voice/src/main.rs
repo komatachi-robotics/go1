@@ -323,6 +323,7 @@ fn main() {
         if cmd == "try" { return bench(files); }
         if cmd == "who" { return compare(files); }
         if cmd == "echo" { return echo(&files[0]); }
+        if cmd == "words" { return test_words(files); }
         if cmd == "ears" { return test_ears(files[0].parse().expect("seconds"), files.get(1)); }
     }
     let need = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| { eprintln!("go1-voice: {k} is not set"); std::process::exit(78) });
@@ -391,10 +392,11 @@ fn test_ears(seconds: usize, file: Option<&String>) {
         Some(f) => Box::new(std::fs::File::open(f).expect("file")),
         None => Box::new(TcpStream::connect(env("GO1_VOICE_AUDIO", "192.168.123.13:8018")).expect("go1-face")),
     };
-    const WAYS: [&str; 4] = ["level .02", "level .04", "level .07", "to live"];
+    const WAYS: [&str; 4] = ["level .02", "no reset", "level .07", "to live"];
     let m = models().expect("models");
     let mut w: Vec<wake::Wake> = WAYS.iter().map(|_| wake::Wake::open(&m).expect("models")).collect();
-    let mut l = [0.02, 0.04, 0.07, 0.02].map(live::Level::above);
+    let mut l = [0.02, NOISE, NOISE, 0.02].map(live::Level::above);
+    w[1].forget = false;
     let (mut quiet, mut raw) = (live::Echo::new(true), [0u8; PIECE * 2]); // "to live": with noise removal, as for the voice model
     let (mut now, mut sum, mut calls, mut db) = ([[0f32; 2]; 4], [0f32; 4], [0; 4], 0f32);
     let (mut last, mut names, mut heard, mut rest) = ([[0f32; 2]; 4], [Name::default(); 4], [const { VecDeque::new() }; 4], [0usize; 4]);
@@ -427,6 +429,22 @@ fn test_ears(seconds: usize, file: Option<&String>) {
         }
     }
     println!("speech s   | {}\ncalls      | {}", sum.map(|v| format!("{v:10.1}")).join(" "), calls.map(|v| format!("{v:10}")).join(" "));
+}
+
+/// go1-voice words FILE...: what the speech service understands of raw 16-bit 16 kHz recordings, with and without the noise filter.
+fn test_words(files: &[String]) {
+    std::thread::scope(|t| for f in files { for (way, filter) in [("filter", true), ("no filter", false)] { t.spawn(move || {
+        let raw = std::fs::read(f).expect("file");
+        let (up, down) = live::start(env("LIVE_URL", live::URL), env("LIVE_KEY", ""), env("LIVE_MODEL", "gemini-live-1"), env("LIVE_VOICE", "Algenib"), env("LIVE_LANGUAGES", "en-US"));
+        let (mut e, mut l, mut text, begin) = (live::Echo::new(filter), live::Level::new(), String::new(), Instant::now());
+        for i in 0..raw.len() / (PIECE * 2) + 200 { // 4 s more for the answer
+            let x: Vec<f32> = raw.chunks_exact(PIECE * 2).nth(i).map_or(vec![0.; PIECE], |b| b.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect());
+            let _ = up.send(live::Up::Sound(l.set(&lift(&e.clean(&[0.; PIECE * 3 / 2], &x)))));
+            while let Ok(d) = down.try_recv() { match d { live::Down::Heard(h) => text.push_str(&h), live::Down::Gone(w) => text.push_str(&format!("[ended: {w}]")), _ => {} } }
+            std::thread::sleep((begin + Duration::from_millis(20 * (i as u64 + 1))).saturating_duration_since(Instant::now()));
+        }
+        println!("{:24} {way:9} {:?}", f.rsplit('/').next().unwrap_or(f), text.trim());
+    }); } });
 }
 
 /// go1-voice who FILE...: how alike the voices in raw 16-bit 16 kHz recordings are. Same person: above 0.5.

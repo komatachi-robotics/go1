@@ -83,7 +83,8 @@ Those numbers are for two clear steps in a row. Real people often gave only one,
 that moment. How many more false wakes this gives is not measured.
 
 A quiet voice is made louder before the wake word and the voice detector, but noise below a limit is not: raised noise hid every word from
-the voice detector. The name counts only with a voice near it. `go1-voice ears SECONDS` on the robot compares such settings, live: it prints
+the voice detector. The name counts only with a voice near it. The voice detector starts fresh after 4 s
+without speech: its memory of the noise hid later words (3.8 s of speech found in 3 minutes without this, 15.4 s with it, same sound). `go1-voice ears SECONDS` on the robot compares such settings, live: it prints
 numbers only and keeps no sound. Locked motors must stay without current: braking motors are 16 dB louder at the microphone.
 
 Speech to text in the same noise: 7 to 10 % wrong words. Full chain with real APIs: first spoken word about 4 s after the end of
