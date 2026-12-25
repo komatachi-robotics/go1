@@ -220,7 +220,14 @@ fn main() {
     if key.len() < 32 { eprintln!("go1-body: GO1_BODY_KEY needs at least 32 characters"); std::process::exit(78); }
     let body = Body { api, token: env("GO1_API_TOKEN", ""), may_move: env("GO1_BODY_MOVE", "1") != "0", order: AtomicU64::new(0) };
     let listen = env("GO1_BODY_LISTEN", "127.0.0.1:8020");
-    let server = tiny_http::Server::http(&listen).expect("GO1_BODY_LISTEN");
+    // After power-on the address of the private network comes some seconds later than this program.
+    let mut said = String::new();
+    let server = loop {
+        match tiny_http::Server::http(&listen) {
+            Ok(s) => break s,
+            Err(e) => { let e = e.to_string(); if e != said { eprintln!("go1-body: waits for {listen}: {e}"); said = e; } std::thread::sleep(std::time::Duration::from_secs(1)); }
+        }
+    };
     eprintln!("go1-body: MCP at http://{listen}/mcp, moving {}", if body.may_move { "allowed" } else { "off" });
     let wanted = format!("Bearer {key}");
     let work = || for mut req in server.incoming_requests() {
