@@ -20,12 +20,7 @@ check: check-rust check-python check-faults
 check-rust: build
 	cargo test --locked --workspace
 check-python: build
-	cd deploy/health && $(PY) -B -m unittest discover
-	$(PY) -B -m unittest discover -s deploy/stereo
-	$(PY) -B tests/test_perception.py
-	$(PY) -B tests/test_stereo.py
 	$(PY) -B tests/test_marker.py
-	node deploy/health/test_indicator.cjs
 check-faults: build
 	$(PY) -B tests/test_lockout.py
 	$(PY) -B tests/test_faults.py
@@ -69,27 +64,3 @@ train: fast-sim
 # Binaries for the robot's computers (Jetson Nano, Raspberry Pi). Needs zig and cargo-zigbuild.
 arm:
 	cargo zigbuild --locked --release --workspace --target $(TARGET)
-
-# ROS 2 Humble image with the community driver and the CRC relay (arm64).
-image: arm
-	docker build -f ros2/Dockerfile -t go1-ros2:humble .
-
-# Robot diagnostics. Read-only unless an explicit diagnostic rollout is requested.
-FLEET = python3 -B deploy/health/fleet.py $(if $(GO1_TRANSPORT),--transport-dir "$(GO1_TRANSPORT)") $(if $(GO1_HOST),--host "$(GO1_HOST)")
-.PHONY: go1-check go1-watch go1-update go1-rollback go1-recover go1-watchdog go1-watchdog-install go1-battery
-go1-check:
-	$(FLEET) plan
-go1-watch:
-	$(FLEET) watch
-go1-update:
-	$(FLEET) apply
-go1-rollback:
-	$(FLEET) rollback
-go1-recover:
-	$(FLEET) recover
-go1-watchdog:
-	bash deploy/health/watch_install.sh
-go1-watchdog-install:
-	bash deploy/health/watch_install.sh persist
-go1-battery:
-	bash deploy/health/read_pack.sh

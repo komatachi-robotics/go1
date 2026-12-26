@@ -2,7 +2,7 @@
 
   python cameras/make_maps.py cameras.json pairs/ out/ --roll 0.009 --pitch -0.044
 
-cameras.json: made by deploy/stereo/catalog.py from the robot's own files. pairs/: camera1.jpg to camera5.jpg, 1856 x 800,
+cameras.json: made by catalog.py from the robot's own files. pairs/: camera1.jpg to camera5.jpg, 1856 x 800,
 taken while the robot stands or hangs still over a flat floor. roll, pitch: from `go1-watch` at that moment.
 
 1. A small turn between the two lenses, fitted on the vertical error of matched points. The same turn also moves points
