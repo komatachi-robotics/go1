@@ -27,6 +27,7 @@ With `GO1_POINTS_LISTEN` set, `go1d` takes ground points from a camera (`crates/
 12 m height map around the robot, and plans a way 5 times per second.
 
 - A step higher or deeper than `GO1_MAX_STEP` (0.08 m) is blocked, with room for the body.
+- `GO1_LIFT` is the lift of the feet: 0.04 m on a floor, 0.08 m (default) on broken ground. `deploy/pi/go1.env` has 0.04.
 - Ground steeper than 24 degrees is blocked too. The walking policy was trained to 15 degrees.
 - The robot keeps its chosen way unless another one is clearly shorter. Unseen ground right beside it is expensive: it turns and looks first.
 - Ground that the camera should see but does not is a hole. The edge of a trench hides its bottom.

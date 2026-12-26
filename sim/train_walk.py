@@ -1,6 +1,6 @@
 """Train the walking, jumping or get-up policy with PPO on this computer. Simulation only.
 
-  python sim/train_walk.py --out ~/go1/runs/walk --minutes 60 [--task jump|rise|rough] [--resume]
+  python sim/train_walk.py --out ~/go1/runs/walk --minutes 60 [--task jump|rise|rough|two] [--resume]
 
 Writes last.pt every 50 iterations and one line per 10 iterations to log.csv. It stops itself when it
 uses more memory than --max-gb.
@@ -64,7 +64,7 @@ class Agent(nn.Module):
 def main():
     a = argparse.ArgumentParser(description=__doc__)
     a.add_argument("--out", type=Path, required=True)
-    a.add_argument("--task", choices=("walk", "jump", "rise", "rough"), default="walk")
+    a.add_argument("--task", choices=("walk", "jump", "rise", "rough", "two"), default="walk")
     a.add_argument("--minutes", type=float, default=60)
     a.add_argument("--robots", type=int, default=1024)
     a.add_argument("--threads", type=int, default=6)
@@ -158,7 +158,7 @@ def main():
             m = mean / ends
             fpm = falls / (ends * N * .02 / 60)
             # Robots that never leave the ground already get .88 for the feet of a jump: ask for more.
-            need = dict(walk=(.75, .65, .8), jump=(.9, .5, .94), rise=(.7, .65, .5), rough=(.65, .55, .55))[a.task]
+            need = dict(walk=(.75, .65, .8), jump=(.9, .5, .94), rise=(.7, .65, .5), rough=(.65, .55, .55), two=(.8, .5, .7))[a.task]
             if all(x > y for x, y in zip(m, need)) and fpm < 1.5: level = min(1., level + .02)
             elif fpm > 6 and level > 0: level = max(0., level - .02)
             env.set(.3 + .7 * level, .6 + 1.4 * level)

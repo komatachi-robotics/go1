@@ -477,7 +477,7 @@ fn serve() {
                     gait: Gait::parse(GAIT_NAMES[cmd.gait as usize % 4]).unwrap(),
                     ..Command::default()
                 };
-                if slowing.is_some() { c = Command::default(); }
+                if slowing.is_some() { c = Command { foot_swing: c.foot_swing, ..Command::default() }; }
                 [c.vx, c.vy, c.yaw] = ramp.step([c.vx, c.vy, c.yaw], DT);
                 c.vy += line.vy_command(c.vy == 0.0 && c.yaw == 0.0, [odom.position[0], odom.position[1]], yaw(st.quat));
                 c.yaw = hold.yaw_command(c.yaw, yaw(st.quat), DT);
@@ -491,7 +491,7 @@ fn serve() {
             }
             // go1-core ends a try that takes too long.
             Phase::GettingUp => {
-                let action = riser.as_mut().unwrap().try_step(&Sensors { quat: st.quat, gyro: st.gyro, q: st.q, dq: st.dq }, &Command::default());
+                let action = riser.as_mut().unwrap().try_step(&Sensors { quat: st.quat, gyro: st.gyro, q: st.q, dq: st.dq }, &Command { foot_swing: 0.0, ..Command::default() });
                 let near = st.q.iter().zip(&DEFAULT_Q).all(|(a, b)| (a - b).abs() < 0.35);
                 risen = if near && gravity(st.quat)[2] < -0.95 { risen + DT } else { 0.0 };
                 if risen >= RISEN {

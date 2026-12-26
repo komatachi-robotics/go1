@@ -10,7 +10,7 @@ pub const KP: f32 = 25.0;
 pub const KD: f32 = 0.6;
 const SCALE: [f32; 3] = [0.15, 0.3, 0.3];
 const GAIT_HZ: f32 = 2.5;
-const CMD_SCALE: [f32; 6] = [1.0, 1.0, 1.0, 5.0, 2.0, 2.0];
+const CMD_SCALE: [f32; 6] = [1.0, 1.0, 1.0, 5.0, 2.0, 10.0];
 
 /// One jump on the policy's clock, s. Equal to JUMP_TIME in the simulator.
 pub const JUMP_TIME: f32 = 1.2;
@@ -81,7 +81,9 @@ impl Walk {
         o[3..6].copy_from_slice(&gravity(s.quat));
         let active = self.moving(c);
         if active || self.jump.is_none() {
-            for (i, v) in [c.vx, c.vy, c.yaw, c.height, c.pitch, c.roll].into_iter().enumerate() { o[6 + i] = v * CMD_SCALE[i]; }
+            // The lift of the feet is an order of the walk only.
+            let lift = if self.jump.is_none() { c.foot_swing } else { 0.0 };
+            for (i, v) in [c.vx, c.vy, c.yaw, c.height, c.pitch, lift].into_iter().enumerate() { o[6 + i] = v * CMD_SCALE[i]; }
         }
         for i in 0..12 {
             o[12 + i] = s.q[i] - DEFAULT_Q[i];

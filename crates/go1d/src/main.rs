@@ -317,6 +317,8 @@ fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32, delay: Dura
 
 /// Policy backend: 50 Hz PolicyCmd to go1-policy serve, PolicyStatus back.
 fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String, limits: [f32; 3]) {
+    // Lift of the feet, m. 0.04 steps softly on a floor; broken ground needs 0.08.
+    let lift = env("GO1_LIFT", "0.08").parse::<f32>().ok().filter(|v| (0.03..=0.1).contains(v)).expect("GO1_LIFT must be 0.03 to 0.1");
     let (mut hand, mut again) = (Hand::default(), Restart::default());
     let sock = UdpSocket::bind("0.0.0.0:0").expect("bind UDP");
     sock.connect(&addr).expect("connect policy server");
@@ -343,14 +345,14 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String, limits: [f32; 3]) {
                 Goal::Jump { height, length, .. } => PolicyCmd { seq, action: Action::Jump, vx: length, height, ..Default::default() },
                 Goal::Trick { which, .. } => PolicyCmd { seq, action: Action::Trick, gait: which, ..Default::default() },
                 Goal::Mission => match mission {
-                    Some([vx, vy, yaw]) => PolicyCmd { seq, action: Action::Walk, vx, vy, yaw, ..Default::default() },
+                    Some([vx, vy, yaw]) => PolicyCmd { seq, action: Action::Walk, vx, vy, yaw, foot: lift, ..Default::default() },
                     None => PolicyCmd { seq, action: Action::Stand, ..Default::default() },
                 },
                 Goal::GetUp { .. } => PolicyCmd { seq, action: Action::GetUp, ..Default::default() },
                 Goal::LieDown { .. } => PolicyCmd { seq, action: Action::LieDown, ..Default::default() },
                 Goal::Move { cmd, .. } => PolicyCmd {
                     seq, action: Action::Walk, gait: cmd.gait, vx: cmd.vx * safe, vy: cmd.vy * safe, yaw: cmd.yaw_speed,
-                    freq: 0.0, foot: 0.08 + cmd.foot_raise, height: cmd.body_height,
+                    freq: 0.0, foot: lift + cmd.foot_raise, height: cmd.body_height,
                 },
             }
         };
