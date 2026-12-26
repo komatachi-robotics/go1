@@ -2,6 +2,7 @@
 
 use crate::{movement, number, target, text, Answer, Body, FAR, SIDEWAYS, SPEED, TURN_RATE, WAIT_S};
 use base64::Engine;
+use go1_proto::policy::TRICKS;
 use serde_json::{json, Value};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -77,6 +78,12 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "get_up", kind: Move, inputs: none.clone(), need: &[],
             about: "After a fall: one try to get back on your feet.",
             run: |b, _, mine| { b.post("/get_up", json!({}))?; b.watch(mine, standing) } },
+        Tool { name: "trick", kind: Move, inputs: json!({ "name": { "type": "string", "enum": TRICKS.map(|t| t.0) } }), need: &["name"],
+            about: "Do a trick on the spot, all feet on the ground. You must stand.",
+            run: |b, args, mine| {
+                b.post("/trick", json!({ "name": args["name"] }))?;
+                b.watch(mine, |s| (s["goal"] == "stand" && s["phase"] == "standing").then_some("done"))
+            } },
         Tool { name: "turn", kind: Move, inputs: json!({ "degrees": range(-180., 180., "positive is left") }), need: &["degrees"],
             about: "Turn on the spot.",
             run: |b, args, mine| b.turn(mine, number(args, "degrees", 180.)?) },

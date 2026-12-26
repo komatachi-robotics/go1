@@ -5,9 +5,9 @@
 
 type V3 = [f32; 3];
 
-const HIP: [f32; 2] = [0.1881, 0.04675];
-const ABD: f32 = 0.08;
-const LINK: f32 = 0.213;
+pub const HIP: [f32; 2] = [0.1881, 0.04675];
+pub const ABD: f32 = 0.08;
+pub const LINK: f32 = 0.213;
 const FOOT_R: f32 = 0.023;
 const G: f32 = 9.81;
 /// A foot counts from LOAD.0 newtons, fully from LOAD.1.

@@ -4,6 +4,7 @@
 //!   go1ctl move <vx> <vy> <yaw> <seconds> [stop=off]      stop=off: no obstacle stop
 //!   go1ctl goto <x m> <y m> [speed m/s] [marker=<number> [search=on]] | return      go to a point, or to the marker near it; go back the same way
 //!   go1ctl jump <height m> [length m]
+//!   go1ctl trick bow|sit|wiggle|look_around|dance
 //!   go1ctl light auto|off|<rrggbb> | sound ready|warn|fault|low|horn
 //!   go1ctl camera <name> <file.jpg>
 //!
@@ -84,6 +85,7 @@ fn run() -> Result<(), String> {
             let body = json!({ "height": n(h)?, "length": l.first().map_or(Ok(0.0), |x| n(x))? });
             request("POST", "/jump", Some(&body))?
         }
+        ["trick", name] => request("POST", "/trick", Some(&json!({ "name": name })))?,
         ["camera", name, file] => {
             let (st, b) = request("GET", &format!("/camera/{name}.jpg"), None)?;
             if st != 200 {
@@ -93,7 +95,7 @@ fn run() -> Result<(), String> {
             println!("{} bytes -> {file}", b.len());
             return Ok(());
         }
-        _ => return Err("usage: go1ctl state|battery|stand|stop|lie-down|get-up|passive | move <vx> <vy> <yaw> <s> | goto <x> <y> [speed] [marker=<number> [search=on]] | return | jump <height> [length] | camera <name> <file>".into()),
+        _ => return Err("usage: go1ctl state|battery|stand|stop|lie-down|get-up|passive | move <vx> <vy> <yaw> <s> | goto <x> <y> [speed] [marker=<number> [search=on]] | return | jump <height> [length] | trick <name> | camera <name> <file>".into()),
     };
     println!("{}", String::from_utf8_lossy(&body));
     if status < 300 { Ok(()) } else { Err(format!("http {status}")) }

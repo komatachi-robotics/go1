@@ -4,6 +4,7 @@
 //! adaptation module (2100 -> 2 latent) and body (2102 -> 12 actions), ELU, 50 Hz.
 //! Joint order inside the policy is FL, FR, RL, RR; the robot (and go1-core) uses FR, FL, RR, RL.
 
+pub mod pose;
 pub mod walk;
 
 pub const OBS: usize = 70;
