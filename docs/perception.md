@@ -34,6 +34,19 @@ python cameras/make_maps.py cameras.json pairs/ maps/ --roll R --pitch P    # va
 cameras/install.sh on maps/     # now and after each power-on; `state` and `off` also exist
 ```
 
+**Then level the cameras with the robot itself.** `make_maps.py` knows only that a floor is flat. When the robot stands, its joint
+angles say where the floor is. On our robot all five cameras saw the floor 2 to 8 cm too high; after `cameras/level.py` about 1 cm.
+Record a short walk on a free flat floor, standing still for 3 s before and 2 s after it:
+
+```bash
+sudo python3 points.py 26 points.bin                              # on the Pi: tools/points.py, during the walk
+python cameras/level.py points.bin robot.rec SHIFT maps/ level/ corrected.bin
+cargo run --release -p go1-nav --example sight -- corrected.bin robot.rec SHIFT   # what the obstacle stop makes of it
+```
+
+`robot.rec` is the `GO1_RECORD` of `go1-policy`; SHIFT is when it started on the clock of `points.bin`, in seconds. `sight` replays a
+run through the map and the obstacle stop, and prints what was in the way: `GRID=9.1` also prints the map at 9.1 s.
+
 `install.sh on` also stops these Unitree programs after each power-on: `point_cloud_node`, `example_point`,
 `mqttControlNode`, `wsaudio`, and on the Pi `node_lcm`, `node_obstacle_*`. **Unitree's obstacle avoidance and app video do not
 work then.** Nothing is deleted. `off` and a restart bring everything back.

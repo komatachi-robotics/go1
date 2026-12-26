@@ -14,8 +14,9 @@ const SOFT: f32 = 0.55;
 const KEEP: f32 = 0.7;
 /// Where the front camera must see the ground: its place ahead of the body centre, the distance ahead of it, m,
 /// and the half width per metre of distance. Well inside its real view, because the robot turns while it looks.
+/// Measured on the robot: it stands 5 degrees nose up, and then no camera sees the ground from 0.55 to 0.70 m ahead.
 const EYE: f32 = 0.27;
-const SEEN: (f32, f32) = (0.35, 1.10);
+const SEEN: (f32, f32) = (0.50, 1.10);
 const SEEN_SIDE: f32 = 0.8;
 /// Looks in a row without ground before a cell is a hole.
 const HOLE: u8 = 4;
@@ -335,6 +336,20 @@ mod tests {
         near(seen(&|x, _| x < 0.6, [0., 0.], 0.), 0.6 - 0.42); // the edge is nearer than the start of the search
         assert_eq!(seen(&|_, _| false, [0., 0.], 0.), 0.);
         near(seen(&|_, y| y > -1.4, [0., 0.], -std::f32::consts::FRAC_PI_2), 1.4 - 0.42);
+    }
+
+    /// The real robot stands nose up, and no camera sees the ground from 0.55 to 0.70 m ahead. It stopped for that.
+    #[test]
+    fn blind_strip_is_no_hole() {
+        let mut planner = Planner::new(0.08);
+        let mut look = |trench: f32| {
+            let ground = |x: f32, _: f32| (!(0.55..0.70).contains(&x) && !(trench..trench + 0.4).contains(&x)).then_some((-0.28, 1e-4));
+            let mut walls = vec![];
+            for _ in 0..20 { walls = planner.survey(&View { side: 240, cell: 0.05, ground: &ground }, [0., 0.], 0.); }
+            free(&walls, [0., 0.], 0., [0.2, 0.])
+        };
+        assert_eq!(look(9.), f32::INFINITY);
+        assert!(look(0.9) < 0.6);
     }
 
     #[test]
