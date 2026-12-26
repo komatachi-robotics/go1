@@ -19,7 +19,9 @@ pushes. "Before" is the policy without rough training:
 Weak points: without disturbance 1.5 m/s gives 1.59, and "8 cm lower" gives 4 to 5 cm. It has run on the
 robot only in the air, on a stand, with `tools/robot.py gentle` (0.5 rad/s, 5 N·m): 8 s of slow steps, no fault, joints within 0.07 rad
 in the standing pose, at most 1.2 N·m at a joint. On the floor it stood up and stood for 5 s: 4.4 degrees nose up, 5 and 9 N·m in the front and rear knees.
-The simulated robot does the same when it is 3 kg heavier than the model (12.7 kg). **It has not walked on the floor.** `wtw.bin` has.
+The simulated robot does the same when it is 3 kg heavier than the model (12.7 kg). On the floor it took slow steps
+three times, 0.2 m/s ordered for 2.5 s: no fall, no fault, at most 5 degrees of tilt, and 10 to 25 cm of way, because the obstacle
+stop took a strip that no camera sees for a trench. **Its walk at full speed on the floor is not yet tested.** `wtw.bin` has walked there.
 
 `sim/check_real.py` runs the real `go1d`, `go1-policy` and `go1-core` against a simulated robot with faults: late measurements
 (16 ms), weak motors (80 %), stiff joints, smooth or rough floor, wrong sensors (2 degrees, 0.04 rad), noise, a shifted centre of
