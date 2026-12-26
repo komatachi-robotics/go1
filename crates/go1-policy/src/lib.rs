@@ -329,6 +329,25 @@ impl HeadingHold {
     }
 }
 
+/// Keeps the line of a straight walk. The policy follows a speed, not a place: on the real robot it slid 1.5 to 2 cm/s to
+/// the right. The leg odometry shows the offset, and a small sideways order takes it back.
+#[derive(Default)]
+pub struct LineHold { line: Option<([f32; 2], f32)> }
+
+impl LineHold {
+    const GAIN: f32 = 2.5;
+    const MOST: f32 = 0.1;
+    pub fn reset(&mut self) { self.line = None; }
+
+    /// The sideways speed to order, m/s. `straight`: the order has no turn and no sideways speed. Else the line starts again.
+    pub fn vy_command(&mut self, straight: bool, at: [f32; 2], heading: f32) -> f32 {
+        if !straight { self.line = None; return 0.0; }
+        let (from, h) = *self.line.get_or_insert((at, heading));
+        let left = h.cos() * (at[1] - from[1]) - h.sin() * (at[0] - from[0]);
+        (-Self::GAIN * left).clamp(-Self::MOST, Self::MOST)
+    }
+}
+
 pub struct Controller {
     adapt: Mlp,
     body: Mlp,
@@ -492,6 +511,18 @@ mod tests {
         for _ in 0..500 { h.yaw_command(1.0, 0.0, DT); }
         assert!((h.yaw_command(1.0, 0.0, DT) - MAX_YAW).abs() < 1e-6);
         assert!((yaw([0.7071068, 0.0, 0.0, 0.7071068]) - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn line_hold_takes_a_slide_back() {
+        let mut l = LineHold::default();
+        let north = std::f32::consts::FRAC_PI_2;
+        assert_eq!(l.vy_command(true, [1.0, 2.0], north), 0.0);
+        assert!(l.vy_command(true, [1.0, 5.0], north).abs() < 1e-6); // along the line
+        assert!((l.vy_command(true, [1.02, 3.0], north) - 0.05).abs() < 1e-5); // slid right: go left
+        assert_eq!(l.vy_command(true, [0.0, 3.0], north), -0.1); // far off: slowly
+        assert_eq!(l.vy_command(false, [0.0, 3.0], north), 0.0); // a turn ends the line
+        assert_eq!(l.vy_command(true, [0.0, 3.0], north), 0.0);
     }
 
     #[test]

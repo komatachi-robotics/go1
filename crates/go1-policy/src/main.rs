@@ -14,7 +14,7 @@
 //!      GO1_POLICY_LISTEN (serve; default 127.0.0.1:8011).
 
 use go1_policy::walk::{self, Walk, JUMP_HEIGHT, JUMP_LENGTH, JUMP_TIME};
-use go1_policy::{gravity, yaw, MAX_YAW, Command, Gait, HeadingHold, Policy, Sensors, DEFAULT_Q, DT};
+use go1_policy::{gravity, yaw, MAX_YAW, Command, Gait, HeadingHold, LineHold, Policy, Sensors, DEFAULT_Q, DT};
 use go1_proto::core::{charge_permits_motion, CoreMode, CoreState, JointTarget, Targets, RECOVER_MAGIC, RELEASE_MAGIC, STOP_MAGIC, SUBSCRIBE_MAGIC, TILT_FAULT};
 use go1_nav::odom::{Odometry, Sample};
 use std::net::UdpSocket;
@@ -361,7 +361,7 @@ fn serve() {
     let mut blend: Option<Blend> = None;
     let mut lying: Option<Instant> = None;
     let mut slowing: Option<Instant> = None;
-    let mut hold = HeadingHold::default();
+    let (mut hold, mut line) = (HeadingHold::default(), LineHold::default());
     let (mut seq, mut tick, mut sub_tick) = (0u32, 0u64, 0u64);
     let t0 = Instant::now();
     loop {
@@ -430,7 +430,7 @@ fn serve() {
                 let from = blend.as_ref().map_or(DEFAULT_Q, |b| b.at().0);
                 blend = Some(Blend::new(from, LIE_Q, 3.0)); phase = Phase::LyingDown;
             }
-            (Phase::Standing, Action::Walk) => { ctl.reset(); hold.reset(); phase = Phase::Walking; }
+            (Phase::Standing, Action::Walk) => { ctl.reset(); hold.reset(); line.reset(); phase = Phase::Walking; }
             (Phase::Standing, Action::Jump) if jump_ready => if let Some(j) = &mut jumper {
                 jump = Command { height: cmd.height.clamp(JUMP_HEIGHT.0, JUMP_HEIGHT.1), vx: cmd.vx.clamp(JUMP_LENGTH.0, JUMP_LENGTH.1), ..Command::default() };
                 j.start_jump(JUMP_WAIT);
@@ -471,6 +471,7 @@ fn serve() {
                     ..Command::default()
                 };
                 if slowing.is_some() { c = Command::default(); }
+                c.vy += line.vy_command(c.vy == 0.0 && c.yaw == 0.0, [odom.position[0], odom.position[1]], yaw(st.quat));
                 c.yaw = hold.yaw_command(c.yaw, yaw(st.quat), DT);
                 ctl.set(c);
                 let action = ctl.try_step(&Sensors { quat: st.quat, gyro: st.gyro, q: st.q, dq: st.dq });
