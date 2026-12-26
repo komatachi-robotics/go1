@@ -329,6 +329,25 @@ impl HeadingHold {
     }
 }
 
+/// Speeds change gradually: a hard step in the order is a jerk in the legs. Slowing down is faster, for the obstacle stop.
+#[derive(Default)]
+pub struct Ramp { now: [f32; 3] }
+
+impl Ramp {
+    /// Forward and left, m/s2, and turn, rad/s2.
+    const UP: [f32; 3] = [0.8, 0.8, 2.5];
+    const DOWN: [f32; 3] = [2.0, 2.0, 5.0];
+    pub fn clear(&mut self) { self.now = [0.; 3]; }
+    pub fn step(&mut self, to: [f32; 3], dt: f32) -> [f32; 3] {
+        for i in 0..3 {
+            let faster = to[i].abs() > self.now[i].abs() && to[i] * self.now[i] >= 0.;
+            let most = if faster { Self::UP[i] } else { Self::DOWN[i] } * dt;
+            self.now[i] += (to[i] - self.now[i]).clamp(-most, most);
+        }
+        self.now
+    }
+}
+
 /// Keeps the line of a straight walk. The policy follows a speed, not a place: on the real robot it slid 1.5 to 2 cm/s to
 /// the right. The leg odometry shows the offset, and a small sideways order takes it back.
 #[derive(Default)]
@@ -493,6 +512,17 @@ mod tests {
     fn controller() -> Controller {
         let (a, b) = load(include_bytes!("../../../models/wtw.bin")).unwrap();
         Controller::new(a, b)
+    }
+
+    #[test]
+    fn speed_changes_gradually_and_stops_fast() {
+        let mut r = Ramp::default();
+        let steps = |r: &mut Ramp, to: [f32; 3], end: f32| (1..500).find(|_| (r.step(to, DT)[0] - end).abs() < 1e-4).unwrap() as f32 * DT;
+        assert!((0.6..0.7).contains(&steps(&mut r, [0.5, 0., 0.], 0.5)));
+        assert!(steps(&mut r, [0.; 3], 0.) < 0.3);
+        // From forward to backward: first a quick stop.
+        r.step([0.5, 0., 0.], DT);
+        assert!(r.step([-0.5, 0., 0.], DT)[0] <= 0.);
     }
 
     #[test]

@@ -34,6 +34,8 @@ const STEEP: f32 = 0.45;
 const SPAN: i32 = 4;
 /// Steer to a point this far along the way.
 const AHEAD: f32 = 0.7;
+/// Nearest point to steer to, m, if the line there is free. On the real robot the map flickers: points 0.1 m away made it swing.
+const NOT_NEAR: f32 = 0.35;
 
 /// The map: `side` cells of `cell` m around the robot. `ground` gives the height and its variance, None for unknown.
 pub struct View<'a> { pub side: usize, pub cell: f32, pub ground: &'a dyn Fn(f32, f32) -> Option<(f32, f32)> }
@@ -249,7 +251,8 @@ impl Planner {
                 let t = k as f32 / steps as f32;
                 let p = [at[0] + t * (b[0] - at[0]), at[1] + t * (b[1] - at[1])];
                 let (x, y) = ((p[0] / c).floor() as i32 - ox, (p[1] / c).floor() as i32 - oy);
-                self.cost[(y * n + x) as usize] <= worst + 0.5
+                let k = self.cost[(y * n + x) as usize];
+                k <= worst + 0.5 || length <= NOT_NEAR && k.is_finite()
             });
             if free { to = w[1]; }
             if length > AHEAD { break; }

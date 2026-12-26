@@ -10,6 +10,8 @@ const CRUMB: f32 = 0.25;
 const CRUMBS: usize = 20_000;
 /// A point on the way counts as reached at this distance, the last one at ARRIVE.
 const PASS: f32 = 0.3;
+/// This near the last point the robot steps to it in any direction, m. Turning to a point so near makes it swing.
+const NEAR: f32 = 0.35;
 pub const ARRIVE: f32 = 0.12;
 /// Turned to the wanted heading, rad.
 const FACING: f32 = 0.1;
@@ -44,8 +46,8 @@ impl Trail {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
-    /// Forward speed, m/s, and turn, rad/s.
-    Go(f32, f32),
+    /// Speed forward and left, m/s, and turn, rad/s.
+    Go([f32; 3]),
     Arrived,
     Stuck,
 }
@@ -99,6 +101,13 @@ impl Route {
             (self.there, self.slow, self.turn) = (true, 0., 0.);
             return self.turn_to(wrap(face - yaw), dt);
         }
+        if self.next == last && away < NEAR && dist(to, self.points[last]) < 0.1 {
+            self.slow += dt;
+            if self.slow > 2. * STUCK_S { return Step::Stuck; }
+            let (s, c) = (wrap((to[1] - p[1]).atan2(to[0] - p[0]) - yaw)).sin_cos();
+            let speed = self.speed.min((0.8 * away).max(0.2));
+            return Step::Go([speed * c, speed * s, 0.]);
+        }
         let mut turn = wrap((to[1] - p[1]).atan2(to[0] - p[0]) - yaw);
         // A point behind: finish the turn in the direction it began.
         if turn.abs() > 2.0 && turn * self.turn < 0. { turn += self.turn.signum() * std::f32::consts::TAU; }
@@ -109,7 +118,7 @@ impl Route {
         let ahead = turn.cos().max(0.).powi(3);
         // Slow down for the last point; below 0.15 m/s the gait does not advance well.
         let speed = if self.next == last { self.speed.min((0.8 * away).max(0.15)) } else { self.speed };
-        Step::Go(if turn.abs() > 0.8 { 0. } else { speed * ahead }, (1.5 * turn).clamp(-self.max_yaw, self.max_yaw))
+        Step::Go([if turn.abs() > 0.8 { 0. } else { speed * ahead }, 0., (1.5 * turn).clamp(-self.max_yaw, self.max_yaw)])
     }
 
     /// On the spot. Below 0.3 rad/s the gait does not turn well.
@@ -119,7 +128,7 @@ impl Route {
         self.turn = turn;
         self.slow += dt;
         if self.slow > 2. * STUCK_S { return Step::Stuck; }
-        Step::Go(0., turn.signum() * (1.5 * turn.abs()).max(0.3).min(self.max_yaw))
+        Step::Go([0., 0., turn.signum() * (1.5 * turn.abs()).max(0.3).min(self.max_yaw)])
     }
 }
 
@@ -129,16 +138,17 @@ mod tests {
 
     /// A robot that does what it is told, a little late.
     fn walk(r: &mut Route, p: &mut Point, yaw: &mut f32, trail: &mut Trail, wall: Option<f32>) -> (Step, f32) {
-        let (dt, mut v, mut w, mut t) = (0.02, 0f32, 0f32, 0f32);
+        let (dt, mut v, mut t) = (0.02, [0f32; 3], 0f32);
         loop {
             match r.step(*p, *yaw, None, dt) {
-                Step::Go(a, b) => { v += (a - v) * 0.1; w += (b - w) * 0.1; }
+                Step::Go(to) => for i in 0..3 { v[i] += (to[i] - v[i]) * 0.1; },
                 end => return (end, t),
             }
-            *yaw += w * dt;
-            let x = p[0] + v * yaw.cos() * dt;
+            *yaw += v[2] * dt;
+            let (s, c) = yaw.sin_cos();
+            let x = p[0] + (v[0] * c - v[1] * s) * dt;
             if wall.is_none_or(|m| x < m) { p[0] = x; }
-            p[1] += v * yaw.sin() * dt;
+            p[1] += (v[0] * s + v[1] * c) * dt;
             trail.add(*p, *yaw);
             t += dt;
             assert!(t < 300., "never ends at {p:?}");
@@ -174,7 +184,7 @@ mod tests {
     fn target_that_moves_behind_does_not_change_the_turn() {
         let mut r = Route::new(vec![[-2., 0.]], false, 0.6, 1.).unwrap();
         for side in [0.1, -0.1, 0.1, -0.1] {
-            assert!(matches!(r.step([0., 0.], 0., Some([-1., side]), 0.02), Step::Go(v, w) if v == 0. && w > 0.));
+            assert!(matches!(r.step([0., 0.], 0., Some([-1., side]), 0.02), Step::Go([v, _, w]) if v == 0. && w > 0.));
         }
     }
 

@@ -75,7 +75,7 @@ fn deliver(g: &Ground, seed: u32) -> (String, f32) {
 
     let mut noise = Noise(seed);
     let (mut map, mut planner, mut trail) = (GroundMap::new(240, CELL), Planner::new(0.08), Trail::default());
-    let (mut at, mut est, mut yaw, mut v, mut w, mut length) = ([0f32; 2], [0f32; 2], 0f32, 0f32, 0f32, 0f32);
+    let (mut at, mut est, mut yaw, mut v, mut w, mut length) = ([0f32; 2], [0f32; 2], 0f32, [0f32; 2], 0f32, 0f32);
     for back in [false, true] {
         let points = if back { trail.back() } else { vec![STATION] };
         let mut route = Route::new(points, back, 0.5, 0.8).unwrap();
@@ -95,11 +95,11 @@ fn deliver(g: &Ground, seed: u32) -> (String, f32) {
                 let (goal, near) = route.target(est);
                 via = match planner.plan(&view, est, goal, near) { Way::To(p) => Some(p), Way::None => None };
             }
-            let (mut a, mut b) = (0., 0.);
+            let mut to = [0f32; 3];
             if via.is_some() {
                 none = 0.;
                 match route.step(est, yaw, via, 0.02) {
-                    Step::Go(x, y) => (a, b) = (x, y),
+                    Step::Go(v) => to = v,
                     Step::Arrived => break,
                     Step::Stuck => return (name("stuck"), length),
                 }
@@ -107,13 +107,13 @@ fn deliver(g: &Ground, seed: u32) -> (String, f32) {
                 none += 0.02;
                 if none > 5. { return (name("no way"), length); }
             }
-            v += (a - v) * 0.06;
-            w += (b - w) * 0.1;
+            for i in 0..2 { v[i] += (to[i] - v[i]) * 0.06; }
+            w += (to[2] - w) * 0.1;
             yaw += w * 0.02;
-            let (dx, dy) = (v * yaw.cos() * 0.02, v * yaw.sin() * 0.02);
+            let (dx, dy) = ((v[0] * yaw.cos() - v[1] * yaw.sin()) * 0.02, (v[0] * yaw.sin() + v[1] * yaw.cos()) * 0.02);
             at = [at[0] + dx, at[1] + dy];
             est = [est[0] + LONG * dx, est[1] + LONG * dy];
-            length += v * 0.02;
+            length += v[0].hypot(v[1]) * 0.02;
             trail.add(est, yaw);
             t += 0.02;
             if let Some(why) = g.bad(at[0], at[1], yaw) { return (name(why), length); }
