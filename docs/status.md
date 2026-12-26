@@ -6,13 +6,13 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 
 | Item | State |
 |---|---|
-| `walk.bin`, our own walking policy, also for rough ground with up to 4.5 kg | Tested in simulation, one fall per 3 to 4 minutes on rough ground with pushes ([numbers](../models/README.md)). **On the robot:** four short slow walks on a flat floor, 10 to 25 cm each, no fall and no fault, ended by the obstacle stop |
+| `walk.bin`, our own walking policy, also for rough ground with up to 4.5 kg | Tested in simulation, one fall per 3 to 4 minutes on rough ground with pushes ([numbers](../models/README.md)). **On the robot, before the soft steps:** 1 m trips at 0.25 m/s, and four short slow walks on a flat floor, 10 to 25 cm each, no fall and no fault, ended by the obstacle stop |
 | `jump.bin`, our own jumping policy: 6-20 cm high, up to 0.6 m long | Tested in simulation through `go1-core`: 6 jumps, all landed; also through `go1ctl`. **Not yet on the robot** |
 | `go1-watch`: battery, remote, joints | Reads all of them on the robot (2026-12-22): 57 %, 21.86 V, 2.52 A, 123 Hz. The remote was off |
 | Stop from the handheld remote (`L2 + B`) | Fault test in simulation. **Not yet on the robot** |
 | Control page and `make drive` | Tested in a browser with the simulated robot |
 | Delivery around a trench and a wall with 2 kg, seen by a simulated stereo camera ([missions](mission.md)) | 5 of 5 runs in simulation. The real cameras now send the same kind of points; not walked with them yet |
-| Go to a point and return; orders under 90 % packet loss; return after radio silence ([missions](mission.md)) | Tested in simulation through the whole chain. **Not yet on the robot** |
+| Go to a point and return; orders under 90 % packet loss; return after radio silence ([missions](mission.md)) | Tested in simulation through the whole chain. **On the robot:** 1 m to a point and back three times, last end 9 cm and 4 degrees from the start by its own estimate. Packet loss and radio silence not yet there |
 | Obstacle stop while driving by hand ([perception](perception.md)) | Simulation: stops before a trench and a wall at 0.5 and 1.0 m/s. **On the robot:** it stopped each slow walk, three times wrongly (a strip that no camera sees; corrected, not yet walked with it) and once for a real object at the side |
 | Driving with the handheld remote ([control](control.md#handheld-remote)) | Simulation, whole chain. **Not yet on the robot** |
 | Delivery of 2 kg over craters, blocks and a trench, 12 m and back ([mission](mission.md#delivery-over-broken-ground)) | Simulation, 8 of 8 layouts. **Not yet on the robot** |

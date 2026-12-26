@@ -4,26 +4,21 @@
 with `--task rough`: broken ground, and up to 4.5 kg on the back. Trot with speed, turn and body height. One step takes
 0.12 ms on the robot's Raspberry Pi.
 
-Measured with `sim/score.py` and `sim/score_rough.py` in the fast simulator, with random friction, mass, delay, noise and
-pushes. "Before" is the policy without rough training:
+Then it learned to step softly: the lift of the feet is an order (`GO1_LIFT`), and a hard landing costs. Same tests for both, in the
+fast simulator (`sim/score_soft.py` without disturbance; `sim/score_rough.py` with random friction, mass, delay, noise and pushes):
 
-| Command | Ground | Speed before | Speed | Falls per robot-minute before | Falls per robot-minute |
-|---|---|---:|---:|---:|---:|
-| 0.5 m/s | rough | 0.37 | 0.47 | 1.53 | 0.25 |
-| 0.8 m/s | rough | | 0.74 | 2.06 | 0.31 |
-| turn 0.8 rad/s | rough | | 0.76 | 1.36 | 0.28 |
-| 0.5 m/s | flat | 0.48 | 0.51 | 0 | 0 |
-| 1.0 m/s | flat | 0.99 | 1.02 | 0 | 0 |
-| 1.5 m/s | flat | 1.50 | 1.53 | 0 | 0 |
+| Test | Before | Soft steps |
+|---|---:|---:|
+| 0.25 m/s, flat: lift of the feet, ordered 40 mm | 73 mm | 21 mm |
+| 0.25 m/s, flat: speed of the foot at the ground | 1.34 m/s | 0.63 m/s |
+| 0.5 and 1.0 m/s, flat: falls | 0 | 0 |
+| 0.3 / 0.5 / 0.8 m/s, rough: falls per robot-minute | 0.22 / 0.30 / 0.33 | 0.12 / 0.28 / 0.34 |
+| 0.3 / 0.5 / 0.8 m/s, rough: robots under half speed | 3 / 2 / 3 % | 7 / 5 / 5 % |
 
-Weak points: without disturbance 1.5 m/s gives 1.59, and "8 cm lower" gives 4 to 5 cm. It has run on the
-robot only in the air, on a stand, with `tools/robot.py gentle` (0.5 rad/s, 5 N·m): 8 s of slow steps, no fault, joints within 0.07 rad
-in the standing pose, at most 1.2 N·m at a joint. On the floor it stood up and stood for 5 s: 4.4 degrees nose up, 5 and 9 N·m in the front and rear knees.
-The simulated robot does the same when it is 3 kg heavier than the model (12.7 kg). On the floor it took slow steps
-four times, 0.2 to 0.25 m/s ordered for 2.5 to 4 s: no fall, no fault, at most 5 degrees of tilt, and 10 to 25 cm of way. Three times
-the obstacle stop took a strip that no camera sees for a trench. The fourth time the robot slid to the right, 1.5 to 2 cm/s, towards
-a real object. `LineHold` in `go1-policy` now takes such a slide back: 20 cm became 4 cm in simulation with a heavy robot, late
-measurements and a wrong attitude sensor. Not yet on the robot. **Its walk at full speed on the floor is not yet tested.** `wtw.bin` has walked there.
+On rough ground use a lift of 0.08 m. With 0.04 m, 12 to 13 % of the robots are under half speed there.
+
+**On the robot, the policy before:** walks on a flat floor at 0.25 m/s, among them 1 m to a point and back, no fall, at most 5 degrees
+of tilt. It lifted the feet 75 to 112 mm and put them down at 1.4 to 1.5 m/s: rough to look at. The soft steps are not yet on the robot.
 
 `sim/check_real.py` runs the real `go1d`, `go1-policy` and `go1-core` against a simulated robot with faults: late measurements
 (16 ms), weak motors (80 %), stiff joints, smooth or rough floor, wrong sensors (2 degrees, 0.04 rad), noise, a shifted centre of
