@@ -38,6 +38,10 @@ const RATE: f64 = 25.0;
 const STAND_Z: f64 = 0.28;
 const GAIT_HZ: f64 = 2.5;
 const SWING: f64 = 0.08;
+/// Lift of the feet without an order (command 5), m: flat ground, broken ground.
+const LIFT: [f64; 2] = [0.04, 0.08];
+/// The joint speeds of the robot arrive about 9 ms late: steps of the simulator kept for that.
+const LATE: usize = 4;
 const EPISODE: u32 = 1000;
 /// Jump: crouch, push, flight, landing. The policy sees one turn of its clock in this time, s.
 pub const JUMP_TIME: f64 = 1.2;
@@ -113,6 +117,10 @@ struct Env {
     rise: bool,
     /// Two-leg task: command 3 above 0 means up on the hind legs, 0 means down on all four.
     two: bool,
+    /// Joint speeds of the last steps, newest first, and how old the ones are that the policy sees.
+    speeds: [[f64; 12]; LATE], late: usize,
+    /// Per foot: speed up in the last tick, m/s, and whether it was down. And the last vertical speed of the body.
+    foot_up: [f64; 4], was_down: [bool; 4], body_up: f64,
     /// Rough task: broken ground, and a load on the back.
     rough: bool, ground: Ground,
 }
@@ -146,7 +154,7 @@ impl Env {
         Env { m, d, v, rng: Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1), base, cmd: [0.; CMD], act: [0.; ACT], prev: [0.; ACT],
               prev2: [0.; ACT], dq: [0.; 12], target: DEFAULT_Q, goal: DEFAULT_Q, hist: [0.; OBS], phase: 0., t: 0, resample: 0, push: 0,
               strength: 1., kp: KP, kd: KD, delay: 0, mu: 0.8, mass: 0., feet: [[0.; 3]; 4],
-              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false, two: false, rough: false, ground: Ground::new() }
+              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false, two: false, speeds: [[0.; 12]; LATE], late: 0, foot_up: [0.; 4], was_down: [true; 4], body_up: 0., rough: false, ground: Ground::new() }
     }
     // MuJoCo owns this memory; it lives as long as the robot.
     unsafe fn q<'a>(&self) -> &'a mut [f64] { std::slice::from_raw_parts_mut(self.v.qpos, 19) }
@@ -199,7 +207,8 @@ impl Env {
             return;
         }
         self.resample = self.t + self.rng.range(150., 400.) as u32;
-        if c.fixed != 0 { self.cmd = c.cmd; return; }
+        if c.fixed != 0 { self.cmd = c.cmd; if self.cmd[5] == 0. { self.cmd[5] = LIFT[self.rough as usize]; } return; }
+        let flat = self.ground.flat;
         let r = &mut self.rng;
         let s = if self.rough { c.speed * 0.6 } else { c.speed };
         self.cmd = [r.range(-0.6 * s, s), r.range(-0.5, 0.5) * s.min(1.2), r.range(-1.2, 1.2), 0., 0., 0.];
@@ -208,7 +217,8 @@ impl Env {
             x if x < 0.35 => { self.cmd[1] = 0.; self.cmd[2] = 0.; }
             _ => {}
         }
-        if r.unit() < 0.4 { self.cmd[3] = r.range(-0.08, 0.03); self.cmd[4] = r.range(-0.25, 0.25); self.cmd[5] = r.range(-0.2, 0.2); }
+        if r.unit() < 0.4 { self.cmd[3] = r.range(-0.08, 0.03); self.cmd[4] = r.range(-0.25, 0.25); }
+        self.cmd[5] = if flat { r.range(0.03, 0.09) } else { r.range(0.06, 0.10) };
         if self.cmd[..3].iter().all(|x| x.abs() < 0.08) { self.cmd[..3].fill(0.); }
     }
     fn moving(&self) -> bool {
@@ -225,7 +235,7 @@ impl Env {
         // Twisting and rolling friction of the rubber feet, m. Rolling friction slows the robot at low speed.
         let (twist, roll) = (r.range(0.02 - 0.015 * k, 0.02 + 0.01 * k), r.range(0.01 - 0.009 * k, 0.01 + 0.004 * k));
         for f in self.v.foot { *self.v.friction.add(3 * f as usize + 1) = twist; *self.v.friction.add(3 * f as usize + 2) = roll; }
-        self.mass = if c.task == 3 { r.range(-0.5, 1.5 + 3. * k) } else { r.range(-1.0, 2.5) * k };
+        self.mass = if c.task == 3 { r.range(-0.5, 3. + 3. * k) } else { r.range(-1.0, 2.5) * k };
         let t = self.v.trunk as usize;
         *self.v.body_mass.add(t) = self.base.mass + self.mass;
         if c.task == 3 {
@@ -257,6 +267,8 @@ impl Env {
         self.kp = KP * r.range(1. - 0.12 * k, 1. + 0.12 * k);
         self.kd = KD * r.range(1. - 0.2 * k, 1. + 0.2 * k);
         self.delay = 1 + (r.range(0., 3.) * k) as usize;
+        self.late = (r.range(1., LATE as f64) * k.min(1.)) as usize;
+        (self.speeds, self.foot_up, self.was_down, self.body_up) = ([[0.; 12]; LATE], [0.; 4], [true; 4], 0.);
         self.phase = if k > 0. { r.unit() } else { 0. };
         let yaw = r.range(-3.14, 3.14) * k;
         let mut joints: [f64; 12] = std::array::from_fn(|i| DEFAULT_Q[i] + r.range(-0.15, 0.15) * k);
@@ -320,10 +332,10 @@ impl Env {
             o[i] = (u[3 + i] + r.range(-0.2, 0.2) * k) * 0.25;
             o[3 + i] = g[i] + r.range(-0.04, 0.04) * k;
         }
-        if !self.jump || moving { for i in 0..CMD { o[6 + i] = self.cmd[i] * [1., 1., 1., 5., 2., 2.][i]; } }
+        if !self.jump || moving { for i in 0..CMD { o[6 + i] = self.cmd[i] * [1., 1., 1., 5., 2., 10.][i]; } }
         for i in 0..12 {
             o[12 + i] = q[7 + i] - DEFAULT_Q[i] + r.range(-0.015, 0.015) * k;
-            o[24 + i] = (u[6 + i] + r.range(-1.2, 1.2) * k) * 0.05;
+            o[24 + i] = (self.speeds[self.late][i] + r.range(-1.2, 1.2) * k) * 0.05;
             o[36 + i] = self.act[i];
         }
         if self.moving() {
@@ -353,6 +365,9 @@ impl Env {
                 power += (t * u[6 + i]).max(0.) / SUB as f64;
             }
             gs_step(self.m, self.d);
+            self.speeds.copy_within(0..LATE - 1, 1);
+            let u = self.u();
+            self.speeds[0].copy_from_slice(&u[6..]);
         }
         self.goal = next;
         self.t += 1;
@@ -373,21 +388,22 @@ impl Env {
         for (m, e) in self.drift.iter_mut().zip([v[0] - self.cmd[0], v[1] - self.cmd[1], u[5] - self.cmd[2]]) { *m += (e - *m) * TICK * GAIT_HZ; }
         // The wide reward above hardly sees a steady error of 0.05 m/s. This one does.
         let exact = (-(sq(self.drift[0]) + sq(self.drift[1]) + 0.3 * sq(self.drift[2])) / 0.004).exp();
-        let (pitch, roll) = (self.cmd[4], self.cmd[5]);
-        let tilt = sq(g[0] - pitch.sin()) + sq(g[1] + roll.sin() * pitch.cos());
+        let tilt = sq(g[0] - self.cmd[4].sin()) + sq(g[1]);
         let height = sq(q[2] - floor - STAND_Z - self.cmd[3]).min(if self.ground.flat { 1. } else { 0.01 });
-        // Trot clock: FR and RL together, FL and RR half a period later. Lift is a half sine in swing.
-        let (mut gait, mut slip) = (0., 0.);
+        // Trot clock: FR and RL together, FL and RR half a period later. A foot goes up and comes down without speed at the ground.
+        let (mut gait, mut slip, mut hit) = (0., 0., 0.);
+        let swing = if self.cmd[5] > 0. { self.cmd[5] } else { SWING };
         for i in 0..4 {
             let f = self.foot(i);
             let speed = (sq(f[0] - self.feet[i][0]) + sq(f[1] - self.feet[i][1])).sqrt() / TICK;
+            let (up, down) = ((f[2] - self.feet[i][2]) / TICK, bits >> i & 1 == 1);
             self.feet[i] = f;
-            let down = bits >> i & 1 == 1;
+            if down && !self.was_down[i] { hit += sq(up.min(self.foot_up[i]).clamp(-2., 0.)); }
+            (self.foot_up[i], self.was_down[i]) = (up, down);
             let p = (self.phase + if i == 0 || i == 3 { 0. } else { 0.5 }) % 1.;
-            let want = if self.moving() && p > 0.5 { SWING * ((p - 0.5) * std::f64::consts::TAU).sin() } else { 0. };
-            // Linear in height, so more lift always pays. A foot that stays down in swing gets little.
+            let want = if self.moving() && p > 0.5 { swing * sq(((p - 0.5) * std::f64::consts::TAU).sin()) } else { 0. };
             let lift = (f[2] - 0.023 - if self.ground.flat { 0. } else { self.ground.top(f[0], f[1], 0.06) }).max(0.);
-            gait += (if self.moving() && p > 0.5 { (1. - 1.5 * (lift - want).abs() / SWING).max(-0.5) } else if down { 1. } else { 0. }) / 4.;
+            gait += (if self.moving() && p > 0.5 { (1. - 1.5 * (lift - want).abs() / swing).max(-0.5) } else if down { 1. } else { 0. }) / 4.;
             if down { slip += speed.min(3.); }
         }
         let (mut rate, mut jerk, mut acc, mut pose) = (0., 0., 0., 0.);
@@ -398,9 +414,11 @@ impl Env {
             pose += sq(q[7 + i] - DEFAULT_Q[i]) * if i % 3 == 0 { 1. } else { 0.1 };
             self.dq[i] = u[6 + i];
         }
+        let bump = sq(((u[2] - self.body_up) / TICK).clamp(-15., 15.));
+        self.body_up = u[2];
         let still = if self.moving() { 0. } else { u[6..].iter().map(|x| x.abs()).sum::<f64>() * 0.02 };
         let cost = 1.0 * sq(v[2]) + 0.05 * (sq(u[3]) + sq(u[4])) + if self.ground.flat { 4. } else { 1.5 } * tilt + 90. * height + 1.5e-4 * tau2 + 5e-4 * power
-            + 0.012 * rate + 0.006 * jerk + 1e-7 * acc + 0.25 * pose + 0.08 * slip + still + if bits & 16 != 0 { 1. } else { 0. };
+            + 0.02 * rate + 0.01 * jerk + 1e-7 * acc + 1.5 * hit + 0.01 * bump + 0.25 * pose + 0.08 * slip + still + if bits & 16 != 0 { 1. } else { 0. };
         let mut rew = 1.5 * track + 1.0 * turn + 1.0 * exact + 1.5 * gait - cost.min(4.);
         let mut out = [track, turn, gait, -cost.min(4.), power, (v[0] - self.cmd[0]).abs()];
         if self.jump {
