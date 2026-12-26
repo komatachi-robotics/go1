@@ -22,6 +22,8 @@ pub enum Action {
     Jump = 4,
     /// After a tilt stop: one try to get up. Send another action before the next try.
     GetUp = 5,
+    /// One of TRICKS, number `gait`, from standing. Send another action before the next one; it also ends a trick early.
+    Trick = 6,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -37,16 +39,31 @@ pub enum Phase {
     Stopped = 5,
     Jumping = 6,
     GettingUp = 7,
+    Trick = 8,
 }
 
 impl Phase {
     pub fn from_u8(v: u8) -> Phase {
-        match v { 1 => Phase::StandingUp, 2 => Phase::Standing, 3 => Phase::Walking, 4 => Phase::LyingDown, 5 => Phase::Stopped, 6 => Phase::Jumping, 7 => Phase::GettingUp, _ => Phase::Passive }
+        match v { 1 => Phase::StandingUp, 2 => Phase::Standing, 3 => Phase::Walking, 4 => Phase::LyingDown, 5 => Phase::Stopped, 6 => Phase::Jumping, 7 => Phase::GettingUp, 8 => Phase::Trick, _ => Phase::Passive }
     }
     pub fn name(self) -> &'static str {
-        ["passive", "standing_up", "standing", "walking", "lying_down", "stopped", "jumping", "getting_up"][self as usize]
+        ["passive", "standing_up", "standing", "walking", "lying_down", "stopped", "jumping", "getting_up", "trick"][self as usize]
     }
 }
+
+/// Body against the standing pose, feet planted: forward, left, up, m, then roll, pitch (positive is nose down) and turn, rad.
+pub type Pose = [f32; 6];
+/// Name, and the poses with the time to reach each, s. The last pose is standing.
+pub const TRICKS: [(&str, &[(Pose, f32)]); 5] = [
+    ("bow", &[([0., 0., -0.03, 0., 0.32, 0.], 1.2), ([0., 0., -0.03, 0., 0.32, 0.], 0.8), ([0.; 6], 1.2)]),
+    ("sit", &[([0., 0., -0.06, 0., -0.42, 0.], 1.6), ([0., 0., -0.06, 0., -0.42, 0.], 2.0), ([0.; 6], 1.6)]),
+    ("wiggle", &[([0., 0., 0., 0., 0., 0.18], 0.4), ([0., 0., 0., 0., 0., -0.18], 0.6), ([0., 0., 0., 0., 0., 0.18], 0.6),
+        ([0., 0., 0., 0., 0., -0.18], 0.6), ([0., 0., 0., 0., 0., 0.18], 0.6), ([0.; 6], 0.5)]),
+    ("look_around", &[([0., 0., 0., 0., -0.2, 0.25], 1.0), ([0., 0., 0., 0., -0.2, 0.25], 0.5), ([0., 0., 0., 0., -0.2, -0.25], 1.4),
+        ([0., 0., 0., 0., -0.2, -0.25], 0.5), ([0.; 6], 1.0)]),
+    ("dance", &[([0., 0.03, -0.04, 0.12, 0., 0.], 0.5), ([0., -0.03, 0., -0.12, 0., 0.], 0.6), ([0., 0.03, -0.04, 0.12, 0., 0.], 0.6), ([0., -0.03, 0., -0.12, 0., 0.], 0.6),
+        ([0., 0., -0.07, 0., 0., 0.15], 0.6), ([0., 0., 0., 0., 0., -0.15], 0.6), ([0., 0., -0.07, 0., 0., 0.15], 0.6), ([0.; 6], 0.7)]),
+];
 
 /// Gait index: 0 trot, 1 pronk (hop), 2 pace, 3 bound.
 pub const GAIT_NAMES: [&str; 4] = ["trot", "pronk", "pace", "bound"];
@@ -80,12 +97,13 @@ impl PolicyCmd {
     }
     pub fn decode(b: &[u8]) -> Option<PolicyCmd> {
         if b.len() != CMD_LEN || b[..4] != CMD_MAGIC { return None; }
-        let action = match b[8] { 0 => Action::Passive, 1 => Action::Stand, 2 => Action::Walk, 3 => Action::LieDown, 4 => Action::Jump, 5 => Action::GetUp, _ => return None };
+        let action = match b[8] { 0 => Action::Passive, 1 => Action::Stand, 2 => Action::Walk, 3 => Action::LieDown, 4 => Action::Jump, 5 => Action::GetUp, 6 => Action::Trick, _ => return None };
         let c = PolicyCmd {
             seq: u32::from_le_bytes(b[4..8].try_into().unwrap()), action, gait: b[9],
             vx: f(b, 12), vy: f(b, 16), yaw: f(b, 20), freq: f(b, 24), foot: f(b, 28), height: f(b, 32),
         };
-        if c.gait > 3 || ![c.vx, c.vy, c.yaw, c.freq, c.foot, c.height].iter().all(|v| v.is_finite()) { return None; }
+        let known = if action == Action::Trick { TRICKS.len() } else { GAIT_NAMES.len() };
+        if c.gait as usize >= known || ![c.vx, c.vy, c.yaw, c.freq, c.foot, c.height].iter().all(|v| v.is_finite()) { return None; }
         Some(c)
     }
 }
@@ -167,5 +185,9 @@ mod tests {
         let (c, s) = (PolicyCmd { action: Action::Jump, ..c }, PolicyStatus { phase: Phase::Jumping, ..s });
         assert_eq!((PolicyCmd::decode(&c.encode()), PolicyStatus::decode(&s.encode())), (Some(c), Some(s)));
         assert_eq!(s.phase.name(), "jumping");
+        for gait in 0..TRICKS.len() as u8 { let t = PolicyCmd { action: Action::Trick, gait, ..c }; assert_eq!(PolicyCmd::decode(&t.encode()), Some(t)); }
+        assert_eq!(PolicyCmd::decode(&PolicyCmd { action: Action::Trick, gait: TRICKS.len() as u8, ..c }.encode()), None);
+        let s = PolicyStatus { phase: Phase::Trick, ..s };
+        assert_eq!(PolicyStatus::decode(&s.encode()).unwrap().phase.name(), "trick");
     }
 }

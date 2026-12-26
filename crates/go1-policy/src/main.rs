@@ -361,6 +361,7 @@ fn serve() {
     let mut blend: Option<Blend> = None;
     let mut lying: Option<Instant> = None;
     let mut slowing: Option<Instant> = None;
+    let (mut trick, mut trick_ready) = (Instant::now(), true);
     let (mut hold, mut line, mut ramp) = (HeadingHold::default(), LineHold::default(), Ramp::default());
     let (mut seq, mut tick, mut sub_tick) = (0u32, 0u64, 0u64);
     let t0 = Instant::now();
@@ -414,6 +415,7 @@ fn serve() {
             cmd.action
         };
         if action != Action::Jump { jump_ready = true; }
+        if action != Action::Trick { trick_ready = true; }
         if action != Action::GetUp { rise_ready = true; }
         // Transitions.
         let q_now = st.q;
@@ -436,8 +438,12 @@ fn serve() {
                 j.start_jump(JUMP_WAIT);
                 (phase, jump_ready) = (Phase::Jumping, false);
             },
+            (Phase::Standing, Action::Trick) if trick_ready => { trick = Instant::now(); (phase, trick_ready) = (Phase::Trick, false); }
+            // Ended early: from the pose it has now.
+            (Phase::Trick, Action::Stand | Action::Walk | Action::Jump) => { blend = Some(Blend::new(q_now, DEFAULT_Q, 0.8)); phase = Phase::StandingUp; }
+            (Phase::Trick, Action::LieDown) => { blend = Some(Blend::new(q_now, LIE_Q, 3.0)); phase = Phase::LyingDown; }
             (Phase::Walking, Action::Walk) => slowing = None,
-            (Phase::Walking, Action::Stand | Action::LieDown | Action::Jump) => {
+            (Phase::Walking, Action::Stand | Action::LieDown | Action::Jump | Action::Trick) => {
                 let started = slowing.get_or_insert_with(Instant::now);
                 if started.elapsed().as_secs_f32() >= DECEL {
                     slowing = None;
@@ -461,6 +467,7 @@ fn serve() {
                 Some(q)
             }
             Phase::Standing => Some(DEFAULT_Q),
+            Phase::Trick => Some(go1_policy::pose::trick(cmd.gait as usize, trick.elapsed().as_secs_f32()).unwrap_or_else(|| { phase = Phase::Standing; DEFAULT_Q })),
             Phase::Walking => {
                 let mut c = Command {
                     vx: cmd.vx.clamp(-MAX_VX, MAX_VX), vy: cmd.vy.clamp(-MAX_VY, MAX_VY), yaw: cmd.yaw.clamp(-MAX_YAW, MAX_YAW),

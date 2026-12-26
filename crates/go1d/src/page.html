@@ -58,7 +58,7 @@ input{accent-color:var(--green);width:100%}output{text-align:right;font-variant-
 <label>Jump length<input id="jl" type="range" step=".05" value="0"><output></output></label>
 <script>
 const $ = id => document.getElementById(id), keys = new Set, pads = {left: [0, 0], right: [0, 0]}
-const NAMES = {passive: 'Motors off', standing_up: 'Standing up', standing: 'Standing', walking: 'Walking', lying_down: 'Lying down', stopped: 'Stopped', jumping: 'Jumping', getting_up: 'Getting up'}
+const NAMES = {passive: 'Motors off', standing_up: 'Standing up', standing: 'Standing', walking: 'Walking', lying_down: 'Lying down', stopped: 'Stopped', jumping: 'Jumping', getting_up: 'Getting up', trick: 'Trick'}
 let limits = null, phase = '', busy = false, driving = false
 
 const post = (path, body = {}) => fetch(path, {method: 'POST', body: JSON.stringify(body)}).then(async r => {

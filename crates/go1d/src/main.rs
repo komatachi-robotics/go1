@@ -12,7 +12,7 @@
 use go1_nav::dock::{self, Dock};
 use go1_nav::plan::{Planner, View, Way};
 use go1_nav::route::{Point, Route, Step, Trail};
-use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
+use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES, TRICKS};
 use go1_proto::{HighCmd, HighState, Mode};
 use serde_json::{json, Value};
 mod hand;
@@ -54,6 +54,7 @@ enum Goal {
     Stand,                      // stand up and hold
     /// `careful`: with the obstacle stop.
     Move { cmd: HighCmd, until: Instant, careful: bool },
+    Trick { which: u8, until: Instant }, // policy backend: one of go1_proto::policy::TRICKS
     Jump { height: f32, length: f32, until: Instant }, // policy backend: asked for until `until`, then stand
     Mission,                    // policy backend: follow Shared::route
     GetUp { until: Instant }, // policy backend, after a fall: asked for until `until`, then stand
@@ -115,7 +116,7 @@ fn service() -> bool { std::env::var_os("GO1_SERVICE").is_some() }
 fn locked(mode: Option<&str>) -> bool { mode == Some("watch") }
 fn motors_locked() -> bool { locked(std::env::var("GO1_MODE").ok().as_deref()) }
 const LOCKED: &str = "the motors are locked: this robot runs without motor permission. The owner gives it at the computer, not by voice";
-fn needs_motors(url: &str) -> bool { matches!(url, "/stand" | "/lie_down" | "/move" | "/jump" | "/get_up" | "/goto" | "/return") }
+fn needs_motors(url: &str) -> bool { matches!(url, "/stand" | "/lie_down" | "/move" | "/jump" | "/trick" | "/get_up" | "/goto" | "/return") }
 
 fn restart(why: &str) -> ! {
     eprintln!("go1d: start again: {why}");
@@ -326,7 +327,7 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String, limits: [f32; 3]) {
     loop {
         let cmd = {
             let mut s = shared.lock().unwrap();
-            if let Goal::Move { until, .. } | Goal::Jump { until, .. } | Goal::GetUp { until } = s.goal {
+            if let Goal::Move { until, .. } | Goal::Jump { until, .. } | Goal::Trick { until, .. } | Goal::GetUp { until } = s.goal {
                 if Instant::now() >= until { s.goal = Goal::Stand; }
             }
             seq += 1;
@@ -340,6 +341,7 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String, limits: [f32; 3]) {
                 Goal::Passive => PolicyCmd { seq, action: Action::Passive, ..Default::default() },
                 Goal::Stand => PolicyCmd { seq, action: Action::Stand, ..Default::default() },
                 Goal::Jump { height, length, .. } => PolicyCmd { seq, action: Action::Jump, vx: length, height, ..Default::default() },
+                Goal::Trick { which, .. } => PolicyCmd { seq, action: Action::Trick, gait: which, ..Default::default() },
                 Goal::Mission => match mission {
                     Some([vx, vy, yaw]) => PolicyCmd { seq, action: Action::Walk, vx, vy, yaw, ..Default::default() },
                     None => PolicyCmd { seq, action: Action::Stand, ..Default::default() },
@@ -393,7 +395,7 @@ fn control_loop(shared: Arc<Mutex<Shared>>, robot: String) {
                 // Zero-velocity walk mode: the robot stands still and is ready to walk.
                 Goal::Stand if s.state.as_ref().map_or(false, |st| st.mode == Mode::VelWalk as u8 || st.mode == Mode::StandUp as u8 || st.mode == Mode::ForceStand as u8) =>
                     HighCmd { mode: Mode::VelWalk, gait: 1, ..HighCmd::IDLE },
-                Goal::Stand | Goal::Jump { .. } | Goal::GetUp { .. } | Goal::Mission => HighCmd { mode: Mode::StandUp, gait: 1, ..HighCmd::IDLE },
+                Goal::Stand | Goal::Jump { .. } | Goal::Trick { .. } | Goal::GetUp { .. } | Goal::Mission => HighCmd { mode: Mode::StandUp, gait: 1, ..HighCmd::IDLE },
                 Goal::Move { cmd, .. } => cmd,
                 Goal::LieDown { since } if now.duration_since(since) < Duration::from_secs(3) =>
                     HighCmd { mode: Mode::StandDown, gait: 0, ..HighCmd::IDLE },
@@ -434,7 +436,7 @@ fn sim_loop(shared: Arc<Mutex<Shared>>) {
             }
             let (mode, vx, vy, yaw) = match s.goal {
                 Goal::Passive => (st.mode, 0.0, 0.0, 0.0),
-                Goal::Stand | Goal::Jump { .. } | Goal::GetUp { .. } | Goal::Mission => (Mode::VelWalk as u8, 0.0, 0.0, 0.0),
+                Goal::Stand | Goal::Jump { .. } | Goal::Trick { .. } | Goal::GetUp { .. } | Goal::Mission => (Mode::VelWalk as u8, 0.0, 0.0, 0.0),
                 Goal::Move { cmd, .. } => (Mode::VelWalk as u8, cmd.vx, cmd.vy, cmd.yaw_speed),
                 Goal::LieDown { since } if now.duration_since(since) < Duration::from_secs(3) => (Mode::StandDown as u8, 0.0, 0.0, 0.0),
                 Goal::LieDown { .. } => (Mode::Damping as u8, 0.0, 0.0, 0.0),
@@ -468,6 +470,7 @@ fn state_json(s: &Shared) -> Value {
         Goal::Stand => "stand",
         Goal::Move { .. } => "move",
         Goal::Jump { .. } => "jump",
+        Goal::Trick { .. } => "trick",
         Goal::GetUp { .. } => "get_up",
         Goal::Mission => "mission",
         Goal::LieDown { .. } => "lie_down",
@@ -706,7 +709,7 @@ fn main() {
                     let _ = req.respond(tiny_http::Response::from_string(PAGE).with_header(h));
                 }
                 (false, "/" | "/info") => respond(req, 200, json!({
-                    "endpoints": ["GET /", "GET /info", "GET /state", "GET /camera/{name}.jpg", "GET /map", "POST /light", "POST /sound", "POST /move", "POST /jump", "POST /get_up", "POST /goto", "POST /return", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
+                    "endpoints": ["GET /", "GET /info", "GET /state", "GET /camera/{name}.jpg", "GET /map", "POST /light", "POST /sound", "POST /move", "POST /jump", "POST /trick", "POST /get_up", "POST /goto", "POST /return", "POST /stop", "POST /stand", "POST /lie_down", "POST /passive"],
                     "cameras": if sim_image.is_empty() { cameras.iter().map(|c| c.0.clone()).collect::<Vec<_>>() } else { vec!["sim".into()] }, "limits": limits, "face": face.is_some() })),
                 (false, "/state") => {
                     let v = state_json(&shared.lock().unwrap());
@@ -793,6 +796,17 @@ fn main() {
                     drop(s);
                     if fallen { respond(req, 202, json!({ "ok": true })) } else { respond(req, 409, json!({ "error": "the robot has not fallen" })) }
                 }
+                (true, "/trick") => {
+                    let which = TRICKS.iter().position(|t| body.get("name").and_then(Value::as_str) == Some(t.0));
+                    let Some(which) = which.filter(|_| policy) else { respond(req, 400, json!({ "error": "unknown trick", "names": TRICKS.map(|t| t.0) })); continue; };
+                    let secs: f32 = TRICKS[which].1.iter().map(|k| k.1).sum();
+                    let mut s = shared.lock().unwrap();
+                    let ready = matches!(s.goal, Goal::Stand) && s.policy.is_some_and(|p| p.phase == Phase::Standing);
+                    if ready { s.goal = Goal::Trick { which: which as u8, until: Instant::now() + Duration::from_secs_f32(secs + 0.2) }; }
+                    drop(s);
+                    if ready { respond(req, 202, json!({ "ok": true, "seconds": secs })) }
+                    else { respond(req, 409, json!({ "error": "the robot must stand still; POST /stand and wait until state.phase is standing" })) }
+                }
                 (true, "/jump") => {
                     let (h, l) = match (num(&body, "height", 0.1), num(&body, "length", 0.0)) {
                         (Ok(h), Ok(l)) => (h, l),
@@ -862,7 +876,7 @@ mod tests {
     #[test]
     fn locked_motors_get_no_orders_but_stop_works() {
         assert!(locked(Some("watch")) && !locked(Some("drive")) && !locked(None));
-        for u in ["/stand", "/lie_down", "/move", "/jump", "/get_up", "/goto", "/return"] { assert!(needs_motors(u), "{u}"); }
+        for u in ["/stand", "/lie_down", "/move", "/jump", "/trick", "/get_up", "/goto", "/return"] { assert!(needs_motors(u), "{u}"); }
         for u in ["/stop", "/passive", "/restart", "/light"] { assert!(!needs_motors(u), "{u}"); }
     }
 }
