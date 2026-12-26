@@ -85,7 +85,7 @@ impl Route {
 
     /// `via`: a point on the planned way around obstacles. None: straight to the next point.
     pub fn step(&mut self, p: Point, yaw: f32, via: Option<Point>, dt: f32) -> Step {
-        if let (true, Some(face)) = (self.there, self.face) { return self.turn_to(wrap(face - yaw), dt); }
+        if let (true, Some(face)) = (self.there, self.face) { return self.turn_to(p, yaw, face, dt); }
         let last = self.points.len() - 1;
         if self.trail {
             // The nearest of the next points counts, so a detour does not lead back to a missed one.
@@ -99,7 +99,7 @@ impl Route {
         if self.next == last && away < ARRIVE {
             let Some(face) = self.face else { return Step::Arrived };
             (self.there, self.slow, self.turn) = (true, 0., 0.);
-            return self.turn_to(wrap(face - yaw), dt);
+            return self.turn_to(p, yaw, face, dt);
         }
         if self.next == last && away < NEAR && dist(to, self.points[last]) < 0.1 {
             self.slow += dt;
@@ -121,14 +121,19 @@ impl Route {
         Step::Go([if turn.abs() > 0.8 { 0. } else { speed * ahead }, 0., (1.5 * turn).clamp(-self.max_yaw, self.max_yaw)])
     }
 
-    /// On the spot. Below 0.3 rad/s the gait does not turn well.
-    fn turn_to(&mut self, mut turn: f32, dt: f32) -> Step {
+    /// On the spot: turning slides the robot 0.1 m away, so it also steps back to the point.
+    /// Below 0.3 rad/s the gait does not turn well.
+    fn turn_to(&mut self, p: Point, yaw: f32, face: f32, dt: f32) -> Step {
+        let mut turn = wrap(face - yaw);
         if turn.abs() < FACING { return Step::Arrived; }
         if turn.abs() > 2.0 && turn * self.turn < 0. { turn += self.turn.signum() * std::f32::consts::TAU; }
         self.turn = turn;
         self.slow += dt;
         if self.slow > 2. * STUCK_S { return Step::Stuck; }
-        Step::Go([0., 0., turn.signum() * (1.5 * turn.abs()).max(0.3).min(self.max_yaw)])
+        let (to, (s, c)) = (self.points[self.points.len() - 1], yaw.sin_cos());
+        let (x, y) = (to[0] - p[0], to[1] - p[1]);
+        let back = 1.5 * (0.2 / (1.5 * x.hypot(y)).max(0.2));
+        Step::Go([back * (c * x + s * y), back * (c * y - s * x), turn.signum() * (1.5 * turn.abs()).max(0.3).min(self.max_yaw)])
     }
 }
 

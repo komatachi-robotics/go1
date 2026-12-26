@@ -213,6 +213,9 @@ impl Planner {
 
         // A*. A goal outside the map: leave it at the border cell with the shortest way in total.
         let left = |i: i32| { let p = xy(i); (p[0] - goal[0]).hypot(p[1] - goal[1]) };
+        // An object on the goal: say so. The search would lead out over the border of the map, away from the goal.
+        let inside = (goal[0] - at[0]).abs().max((goal[1] - at[1]).abs()) < (n / 2 - 2) as f32 * c;
+        if inside && (0..cells as i32).filter(|i| left(*i) <= near.max(c)).all(|i| self.cost[i as usize].is_infinite()) { self.last.clear(); return Way::None; }
         let least = |i: i32| KEEP * left(i); // never more than the real price
         self.best.clear();
         self.best.resize(cells, f32::INFINITY);
@@ -452,6 +455,18 @@ mod tests {
         let (ok, way) = walk(world, [4., 0.]);
         assert!(ok, "{way:?}");
         assert!(way.iter().any(|p| p[1] > 1.) != way.iter().any(|p| p[1] < -1.), "went to both sides");
+    }
+
+    /// On the real robot a cable hung beside the goal: it turned around to walk away.
+    #[test]
+    fn object_on_the_goal_is_reported() {
+        for (y, blocked) in [(0.2, true), (0.6, false)] {
+            let ground = |a: f32, b: f32| Some((if (0.95..1.1).contains(&a) && (b - y).abs() < 0.06 { 0.5 } else { 0. }, 1e-4));
+            let map = View { side: 240, cell: 0.05, ground: &ground };
+            let mut p = Planner::new(0.08);
+            p.survey(&map, [0.; 2], 0.);
+            assert_eq!(p.plan(&map, [0.; 2], [1., 0.], 0.1) == Way::None, blocked);
+        }
     }
 
     #[test]
