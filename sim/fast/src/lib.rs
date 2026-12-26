@@ -48,6 +48,9 @@ const G: f64 = 9.81;
 /// Get up: ticks per episode, and seconds the robot falls and lies with braked joints before it starts.
 const RISE_EPISODE: u32 = 300;
 const RISE_FALL: f64 = 1.0;
+/// Two legs: body height when upright, and the pose of the legs there. The hind legs point along the body, the front legs are tucked.
+const TWO_Z: f64 = 0.50;
+const TWO_Q: [f64; 12] = [0., 1.4, -2.0, 0., 1.4, -2.0, 0., 2.2, -1.4, 0., 2.2, -1.4];
 /// Joint damping of go1-core after a fault.
 const KD_BRAKE: f64 = 3.0;
 
@@ -108,6 +111,8 @@ struct Env {
     drift: [f64; 3],
     /// Get-up task.
     rise: bool,
+    /// Two-leg task: command 3 above 0 means up on the hind legs, 0 means down on all four.
+    two: bool,
     /// Rough task: broken ground, and a load on the back.
     rough: bool, ground: Ground,
 }
@@ -124,7 +129,7 @@ fn rotate_inv(q: &[f64], v: [f64; 3]) -> [f64; 3] {
 }
 fn sq(x: f64) -> f64 { x * x }
 
-/// Settings from the trainer. `task`: 0 walk, 1 jump (command 0 = length, command 3 = height, m), 2 get up, 3 walk on broken ground with a load. `random` scales every disturbance: 0 none, 1 full.
+/// Settings from the trainer. `task`: 0 walk, 1 jump (command 0 = length, command 3 = height, m), 2 get up, 3 walk on broken ground with a load, 4 walk on two legs. `random` scales every disturbance: 0 none, 1 full.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Config { pub random: f64, pub speed: f64, pub fixed: c_int, pub cmd: [f64; CMD], pub task: c_int }
@@ -141,7 +146,7 @@ impl Env {
         Env { m, d, v, rng: Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1), base, cmd: [0.; CMD], act: [0.; ACT], prev: [0.; ACT],
               prev2: [0.; ACT], dq: [0.; 12], target: DEFAULT_Q, goal: DEFAULT_Q, hist: [0.; OBS], phase: 0., t: 0, resample: 0, push: 0,
               strength: 1., kp: KP, kd: KD, delay: 0, mu: 0.8, mass: 0., feet: [[0.; 3]; 4],
-              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false, rough: false, ground: Ground::new() }
+              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false, two: false, rough: false, ground: Ground::new() }
     }
     // MuJoCo owns this memory; it lives as long as the robot.
     unsafe fn q<'a>(&self) -> &'a mut [f64] { std::slice::from_raw_parts_mut(self.v.qpos, 19) }
@@ -174,6 +179,15 @@ impl Env {
     }
     unsafe fn command(&mut self, c: &Config) {
         self.jump = c.task == 1;
+        self.two = c.task == 4;
+        if self.two {
+            let r = &mut self.rng;
+            self.resample = self.t + r.range(150., 400.) as u32;
+            if c.fixed != 0 { self.cmd = c.cmd; return; }
+            self.cmd = [r.range(-0.2, 0.4) * c.speed.min(1.), 0., r.range(-0.6, 0.6) * c.speed.min(1.), 0.2, 0., 0.];
+            match r.unit() { x if x < 0.2 => self.cmd = [0.; CMD], x if x < 0.45 => self.cmd[..3].fill(0.), _ => {} }
+            return;
+        }
         if self.rise { self.cmd = [0.; CMD]; self.resample = u32::MAX; return; }
         if self.jump {
             let r = &mut self.rng;
@@ -197,7 +211,10 @@ impl Env {
         if r.unit() < 0.4 { self.cmd[3] = r.range(-0.08, 0.03); self.cmd[4] = r.range(-0.25, 0.25); self.cmd[5] = r.range(-0.2, 0.2); }
         if self.cmd[..3].iter().all(|x| x.abs() < 0.08) { self.cmd[..3].fill(0.); }
     }
-    fn moving(&self) -> bool { if self.jump { return self.clock >= 0. && self.clock < JUMP_TIME; } self.cmd[..3].iter().any(|x| *x != 0.) }
+    fn moving(&self) -> bool {
+        // Two feet have no area to stand on: it always steps.
+        if self.two { return self.cmd[3] > 0.; }
+        if self.jump { return self.clock >= 0. && self.clock < JUMP_TIME; } self.cmd[..3].iter().any(|x| *x != 0.) }
 
     unsafe fn reset(&mut self, c: &Config) {
         let k = c.random;
@@ -271,6 +288,15 @@ impl Env {
             }
             joints = std::array::from_fn(|i| q[7 + i]);
         }
+        if c.task == 4 && self.rng.unit() < 0.4 {
+            // Often begin near the goal: a robot on four legs alone rarely finds it.
+            let r = &mut self.rng;
+            let a = (yaw / 2., -r.range(0.9, 1.6) / 2.);
+            let (sy, cy, sp, cp) = (a.0.sin(), a.0.cos(), a.1.sin(), a.1.cos());
+            joints = std::array::from_fn(|i| TWO_Q[i] + r.range(-0.15, 0.15));
+            q[..7].copy_from_slice(&[0., 0., TWO_Z + 0.03, cy * cp, -sy * sp, cy * sp, sy * cp]);
+            q[7..].copy_from_slice(&joints);
+        }
         gs_forward(self.m, self.d);
         (self.act, self.prev, self.prev2, self.dq, self.drift) = ([0.; ACT], [0.; ACT], [0.; ACT], [0.; 12], [0.; 3]);
         (self.target, self.goal) = (joints, joints);
@@ -339,7 +365,8 @@ impl Env {
         let g = rotate_inv(&q[3..7], [0., 0., -1.]);
         let v = rotate_inv(&q[3..7], [u[0], u[1], u[2]]);
         let bits = gs_contacts(self.m, self.d, &self.v);
-        let fell = !finite || !self.rise && (g[2] > -0.6 || q[2] - floor < 0.13);
+        let fell = !finite || if self.two { bits & 16 != 0 || g[2] > 0.5 || g[0] > 0.5 || g[1].abs() > 0.6 || q[2] < 0.13 }
+            else { !self.rise && (g[2] > -0.6 || q[2] - floor < 0.13) };
 
         let track = (-(sq(self.cmd[0] - v[0]) + sq(self.cmd[1] - v[1])) / 0.2).exp();
         let turn = (-sq(self.cmd[2] - u[5]) / 0.15).exp();
@@ -407,6 +434,39 @@ impl Env {
             let cost = 3.0e-5 * tau2 + 0.003 * rate + 0.0015 * jerk + 1e-8 * acc + 0.01 * fast + calm + 0.3 * up * (bits >> 4 & 1) as f64;
             rew = 2.0 * turned + 1.5 * high + 2.0 * near + 0.5 * feet - cost.min(3.);
             out = [up, high, near, -cost.min(3.), power, (q[2] - STAND_Z).abs()];
+        }
+        if self.two {
+            // Heading from the left axis of the body: it stays level when the nose goes up.
+            let left = rotate_inv(&[q[3], -q[4], -q[5], -q[6]], [0., 1., 0.]);
+            let n = left[0].hypot(left[1]).max(1e-3);
+            let (ahead, side) = ((left[1] * u[0] - left[0] * u[1]) / n, (left[0] * u[0] + left[1] * u[1]) / n);
+            let spin = -(g[0] * u[3] + g[1] * u[4] + g[2] * u[5]);
+            let level = (-sq(g[1]) / 0.05).exp();
+            let base = 1.0e-4 * tau2 + 5e-4 * power + 0.012 * rate + 0.006 * jerk + 5e-8 * acc;
+            if self.cmd[3] > 0. {
+                let up = sq((1. - g[0]) / 2.);
+                let high = ((q[2] - STAND_Z) / (TWO_Z - STAND_Z)).clamp(0., 1.);
+                let free = up * (0..2).filter(|i| bits >> i & 1 == 0).count() as f64 / 2.;
+                let ready = if g[0] < -0.8 { 1. } else { 0. };
+                let track = ready * (-(sq(self.cmd[0] - ahead) + sq(side)) / 0.08).exp();
+                let turn = ready * (-sq(self.cmd[2] - spin) / 0.2).exp();
+                let step = ready * (2..4).map(|i| {
+                    let p = (self.phase + if i == 2 { 0. } else { 0.5 }) % 1.;
+                    let lift = (self.foot(i)[2] - 0.023).max(0.);
+                    if p > 0.55 { (lift / (0.6 * SWING)).min(1.) } else if bits >> i & 1 == 1 { 1. } else { 0. }
+                }).sum::<f64>() / 2.;
+                let tuck = (0..6).map(|i| sq(q[7 + i] - TWO_Q[i])).sum::<f64>() * 0.15 + (6..12).step_by(3).map(|i| sq(q[7 + i])).sum::<f64>();
+                let cost = base + 0.03 * (sq(u[3]) + sq(u[4])) + 0.3 * sq(u[2]) + 0.08 * slip + tuck * ready;
+                rew = 2.0 * up * level + 1.0 * high * up + 0.5 * free + 1.0 * track + 0.6 * turn + 0.8 * step - cost.min(3.);
+                out = [up * level, track, step, -cost.min(3.), power, (self.cmd[0] - ahead).abs()];
+            } else {
+                // Down again: softly onto the front feet, then still.
+                let flat = (-tilt / 0.3).exp();
+                let near = flat * (-(0..12).map(|i| sq(q[7 + i] - DEFAULT_Q[i])).sum::<f64>() / 1.5).exp();
+                let cost = base + 0.1 * sq(u[2]) + 0.03 * (sq(u[3]) + sq(u[4])) + 0.5 * sq((u[4].abs() - 2.5).max(0.)) + near * u[6..].iter().map(|x| x.abs()).sum::<f64>() * 0.02;
+                rew = 2.0 * flat + 2.0 * near + 1.0 * flat * (bits & 15).count_ones() as f64 / 4. - cost.min(3.);
+                out = [flat, near, 1., -cost.min(3.), power, 0.];
+            }
         }
         if !finite { rew = 0.; }
         if fell { rew -= 100.; }
