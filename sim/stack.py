@@ -29,7 +29,7 @@ class Stack:
         http = f"127.0.0.1:{http or port + 3}"
         self.env = env = dict(
             os.environ, GO1_SIM="1", GO1_CORE_RT="0", GO1_MCU=mcu, GO1_CORE_LISTEN=core, GO1_CORE=core,
-            GO1_POLICY=str(ROOT / "models/walk.bin"), GO1_JUMP_POLICY=str(ROOT / "models/jump.bin"), GO1_RISE_POLICY=str(ROOT / "models/rise.bin"),
+            GO1_POLICY=os.environ.get("GO1_POLICY") or str(ROOT / "models/walk.bin"), GO1_JUMP_POLICY=str(ROOT / "models/jump.bin"), GO1_RISE_POLICY=str(ROOT / "models/rise.bin"),
             GO1_POLICY_LISTEN=policy,
             GO1_POLICY_ADDR=policy, GO1_BACKEND="policy", GO1_LISTEN=http, GO1_API=http, SIM_PORT=str(port), SIM_LOG=str(self.log))
         if world:

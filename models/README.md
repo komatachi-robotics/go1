@@ -19,6 +19,17 @@ pushes. "Before" is the policy without rough training:
 Weak points: without disturbance 1.5 m/s gives 1.59, and "8 cm lower" gives 4 to 5 cm. **It has not walked on the
 robot.** `wtw.bin` has.
 
+`sim/check_real.py` runs the real `go1d`, `go1-policy` and `go1-core` against a simulated robot with faults: late measurements
+(16 ms), weak motors (80 %), stiff joints, smooth or rough floor, wrong sensors (2 degrees, 0.04 rad), noise, a shifted centre of
+mass, and several of them at once. Each run stands up, walks forward, back and left, turns and lies down. One run per case:
+
+| Policy | Cases without a fall | Largest tilt, perfect robot | Largest tilt, all cases |
+|---|---:|---:|---:|
+| `walk.bin` | 11 of 11 | 6 degrees | 9 degrees |
+| `wtw.bin` | 7 of 7 tried | 12 degrees | 16 degrees |
+
+At 0.2 m/s the way walked is wrong by up to 47 % with several faults at once: a slow robot needs its odometry, not the clock.
+
 
 `jump.bin`: our own jumping policy, trained in 20 minutes with `sim/train_walk.py --task jump`. It crouches,
 pushes, pulls the feet up, lands and stands. Rise is the body height above take-off (0.30 m). Measured in

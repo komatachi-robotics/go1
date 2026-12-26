@@ -8,8 +8,9 @@ Model: MuJoCo Menagerie unitree_go1 (position actuators replaced by torque motor
   then: GO1_MCU=127.0.0.1:8007 GO1_CORE_LISTEN=127.0.0.1:8010 GO1_CORE_RT=0 go1-core
         GO1_CORE=127.0.0.1:8010 go1-policy run ...
 Env: SIM_DAMPING (joint damping, default 0.1 N.m.s/rad), SIM_LOG (csv path), SIM_PORT (8007), SIM_VIEW (UDP ports of view.py, eyes.py and face.py), SIM_WORLD, SIM_LOAD (world.py).
+SIM_REAL: how the robot differs from the perfect model, "delay=15,strength=0.8,...", see REAL. Used by check_real.py.
 """
-import sys, os, socket, struct, time, math, queue, threading
+import collections, sys, os, socket, struct, time, math, queue, threading
 import numpy as np
 import mujoco
 
@@ -42,6 +43,24 @@ def crc32_words(b):
             if x ^ ((w >> (31 - i)) & 1): c ^= 0x04C11DB7
     return c
 
+# delay: age of the measurements, ms. strength: of the motors. loss, damping: friction in the joints, N.m and N.m.s/rad. floor:
+# friction of the ground. tilt: error of the attitude sensor in roll and pitch, degrees. zero: error of each joint angle, rad.
+# noise: 1 = as in training while the motors push. At rest as measured on the real robot: gyro 0.0065, joints 0.007 rad/s. shift: the centre of mass is further back, m.
+REAL = dict(delay=0, strength=1, loss=None, damping=None, floor=None, tilt=0, zero=0, noise=0, shift=0)
+for part in filter(None, os.environ.get("SIM_REAL", "").split(",")):
+    k, v = part.split("=")
+    if k not in REAL: raise SystemExit(f"SIM_REAL: no {k}")
+    REAL[k] = float(v)
+if REAL["loss"] is not None: m.dof_frictionloss[6:] = REAL["loss"]
+if REAL["damping"] is not None: m.dof_damping[6:] = REAL["damping"]
+if REAL["floor"] is not None: m.geom_friction[:, 0] = REAL["floor"]
+m.body("trunk").ipos[0] -= REAL["shift"]
+rng = np.random.default_rng(1)
+ZERO = REAL["zero"] * rng.choice([-1, 1], 12)
+half = math.radians(REAL["tilt"]) / 2
+WRONG = np.array([math.cos(half) ** 2, math.sin(half) * math.cos(half), math.sin(half) * math.cos(half), 0]); WRONG /= np.linalg.norm(WRONG)
+old = collections.deque()  # measurements on their way
+
 cmd_q = np.zeros(12); cmd_dq = np.zeros(12); cmd_tau = np.zeros(12); cmd_kp = np.zeros(12); cmd_kd = np.zeros(12)
 servo = np.zeros(12, bool)
 
@@ -72,19 +91,22 @@ def drop_load():  # the robot hands its load over: the trunk becomes that of a r
     for k in ("body_mass", "body_inertia", "body_ipos", "body_iquat"): getattr(m, k)[b] = getattr(light, k)[b]
     mujoco.mj_setConst(m, mujoco.MjData(m))
 def state():
+    noise = REAL["noise"] * (1 if cmd_kp.any() else .014)
     b = bytearray(820); b[0] = 0xFE; b[1] = 0xEF; b[2] = 0xFF
-    w, x, y, z = d.qpos[3:7]
+    quat = np.empty(4); mujoco.mju_mulQuat(quat, d.qpos[3:7], WRONG)
+    w, x, y, z = quat
     struct.pack_into("<4f", b, 22, w, x, y, z)
-    struct.pack_into("<3f", b, 38, *d.qvel[3:6])  # free joint angular velocity is in the body frame
-    R = np.empty(9); mujoco.mju_quat2Mat(R, d.qpos[3:7]); g = R.reshape(3, 3).T @ (d.qacc[:3] + np.array([0, 0, 9.81]))
+    struct.pack_into("<3f", b, 38, *(d.qvel[3:6] + max(noise, .065 * (noise > 0)) * rng.normal(0, .1, 3)))  # free joint angular velocity is in the body frame
+    R = np.empty(9); mujoco.mju_quat2Mat(R, quat); g = R.reshape(3, 3).T @ (d.qacc[:3] + np.array([0, 0, 9.81]))
     struct.pack_into("<3f", b, 50, *g)
     roll = math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)); pitch = math.asin(max(-1, min(1, 2 * (w * y - z * x))))
     yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
     struct.pack_into("<3f", b, 62, roll, pitch, yaw)
+    q, dq = d.qpos[7:] + ZERO + noise * rng.normal(0, .01, 12), d.qvel[6:] + noise * rng.normal(0, .5, 12)
     for i in range(12):
         o = 75 + i * 32
         b[o] = 0x0A
-        struct.pack_into("<ff", b, o + 1, d.qpos[7 + i], d.qvel[6 + i])
+        struct.pack_into("<ff", b, o + 1, q[i], dq[i])
         struct.pack_into("<h", b, o + 11, int(max(-32767, min(32767, round(d.ctrl[i] * 256)))))
         b[o + 23] = 35
     # Synthetic six-cell fixture for the controller's BMS output.
@@ -133,8 +155,8 @@ while sim_t < duration:
         reply = False; peer = None
     # catch physics up with the wall clock
     while sim_t < time.monotonic() - t0:
-        q, dq = d.qpos[7:], d.qvel[6:]
-        tau = np.where(servo, cmd_kp * (cmd_q - q) + cmd_kd * (cmd_dq - dq) + cmd_tau, 0.0)
+        q, dq = d.qpos[7:] + ZERO, d.qvel[6:]
+        tau = np.where(servo, cmd_kp * (cmd_q - q) + cmd_kd * (cmd_dq - dq) + cmd_tau, 0.0) * REAL["strength"]
         if sim_t - last_cmd > 0.05: tau[:] = 0.0  # the board stops driving when commands stop
         d.ctrl[:] = np.clip(tau, -TAU_MAX, TAU_MAX)
         mujoco.mj_step(m, d)
@@ -146,7 +168,10 @@ while sim_t < duration:
             if key not in touched and n_cmd:
                 touched.add(key); print("touch", *key, *(round(float(v), 2) for v in c.pos), file=sys.stderr, flush=True)
         sim_t += m.opt.timestep; tick += 2
-    if reply: sock.sendto(state(), peer)
+    if reply:
+        old.append((sim_t, state()))
+        while len(old) > 1 and old[1][0] <= sim_t - REAL["delay"] / 1000: old.popleft()
+        sock.sendto(old[0][1], peer)
     w, x, y, z = d.qpos[3:7]
     tilt = math.acos(max(-1, min(1, 1 - 2 * (x * x + y * y))))
     if log and int(sim_t * 50) != logged:
