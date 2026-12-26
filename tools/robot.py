@@ -4,13 +4,14 @@
   python tools/robot.py gentle             first tests, robot on a stand: 0.5 rad/s, 5 N.m
   python tools/robot.py full               all skills, robot on the floor, lying folded
 
-gentle and full ask for "go" on the keyboard. Then drive at http://127.0.0.1:8000 or with
-`go1ctl --robot ...` here. Enter or Ctrl-C stops: go1-core takes the permission back and brakes the joints.
+gentle and full ask for "go" on the keyboard. Then drive at the address that is shown (http://127.0.0.1:8000, or the next free
+port: a simulated robot may use 8000) or with `GO1_API=<address> go1ctl --robot ...` here. Enter or Ctrl-C stops: go1-core takes the permission back and brakes the joints.
 A lost SSH connection does the same. Each run is recorded in ~/go1/runs/robot (GO1_RECORDS). Build first: make arm. GO1_PI: address, default pi@192.168.1.182.
 """
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import threading
@@ -18,6 +19,17 @@ import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def free_port():
+    for port in range(8000, 8050):
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", port)):
+                return port
+    raise SystemExit("no free port from 8000 to 8049")
+
+
+PORT = free_port()
 ARM = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "aarch64-unknown-linux-gnu/release"
 PI = os.environ.get("GO1_PI", "pi@192.168.1.182")
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=1", "-o", "ServerAliveCountMax=2",
@@ -32,7 +44,7 @@ sudo -n -E chrt -f 50 taskset -c 2 ./go1-policy serve --robot & sleep .5; ./go1d
 
 def state():
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8000/state", timeout=1) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/state", timeout=1) as r:
             return json.load(r)
     except OSError as e:
         return {"error": str(e)}
@@ -54,8 +66,10 @@ def main():
         code = core.stdout.readline()
         if not code.startswith(b"ROBOT-"):
             raise SystemExit("go1-core did not start")
-        rest = subprocess.Popen([*SSH, "-L", "127.0.0.1:8000:127.0.0.1:8000", PI, REST], stdin=subprocess.PIPE)
+        rest = subprocess.Popen([*SSH, "-L", f"127.0.0.1:{PORT}:127.0.0.1:8000", PI, REST], stdin=subprocess.PIPE)
         time.sleep(3)
+        if rest.poll() is not None or not state().get("connected"):
+            raise SystemExit(f"no connection to the controller on the robot: {state()}")
         print(json.dumps(state()), flush=True)
         if mode == "look":
             end = time.monotonic() + float(sys.argv[2] if len(sys.argv) > 2 else 10)
@@ -66,7 +80,7 @@ def main():
         if input(f"{mode}: the motors get power. Hands and cables clear, someone at the power button? Type go: ").strip() != "go":
             return
         core.stdin.write(code); core.stdin.flush()
-        print("Permission given. Drive at http://127.0.0.1:8000. Enter stops.", flush=True)
+        print(f"Permission given. Drive at http://127.0.0.1:{PORT}. Enter stops.", flush=True)
         ended = threading.Thread(target=input, daemon=True)
         ended.start()
         while ended.is_alive() and core.poll() is None and rest.poll() is None:
