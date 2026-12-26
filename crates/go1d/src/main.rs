@@ -190,7 +190,7 @@ fn mission_step(s: &mut Shared) -> Option<[f32; 3]> {
     let fresh = s.last_rx.is_some_and(|t| t.elapsed() < Duration::from_millis(200));
     let Some(p) = s.policy.filter(|_| fresh) else { return Some([0.0; 3]) };
     let here = [p.position[0], p.position[1]];
-    if matches!(p.phase, Phase::Standing | Phase::Walking) { s.trail.add(here); }
+    if matches!(p.phase, Phase::Standing | Phase::Walking) { s.trail.add(here, p.rpy[2]); }
     if s.goal != Goal::Mission { return Some([0.0; 3]); }
     if matches!(p.phase, Phase::Standing | Phase::Walking | Phase::StandingUp) && s.dock.as_mut().is_some_and(|d| d.settling(0.02)) { return None; }
     // With cameras: only walk on a planned way. Wait while there is none; end the mission if that lasts.
@@ -568,7 +568,8 @@ fn num(body: &Value, key: &str, default: f32) -> Result<f32, String> {
     }
 }
 
-/// POST /goto {"x", "y"} or {"points": [[x, y], ...]}, and /return: back along the way the robot came.
+/// POST /goto {"x", "y"} or {"points": [[x, y], ...]}, and /return: back along the way the robot came,
+/// and turned as it was at the start.
 /// "marker": number of the marker near the last point. "search": true: look around there if it was not seen on the way.
 /// Metres in the frame of the start pose. The mission runs here on the robot: it does not need the caller any more.
 fn start_mission(s: &mut Shared, body: &Value, back: bool, max_vx: f32, max_yaw: f32) -> Result<f32, (u16, &'static str)> {
@@ -588,7 +589,8 @@ fn start_mission(s: &mut Shared, body: &Value, back: bool, max_vx: f32, max_yaw:
         vec![[num(body, "x", 0.0).map_err(bad)?, num(body, "y", 0.0).map_err(bad)?]]
     };
     let end = points.last().copied().unwrap_or(here);
-    let route = Route::new(points, back, speed, max_yaw).ok_or((400, "no way to go"))?;
+    let mut route = Route::new(points, back, speed, max_yaw).ok_or((400, "no way to go"))?;
+    if back { route.face(s.trail.yaw()); }
     let dock = match body.get("marker").filter(|_| !back) {
         None => None,
         Some(m) => {
