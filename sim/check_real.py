@@ -23,8 +23,9 @@ CASES = {
     "wrong sensors": "tilt=2,zero=0.04",
     "noise": "noise=1",
     "heavy at the back": "shift=0.03",
-    "all": "delay=10,strength=0.88,loss=0.4,damping=0.3,floor=0.6,tilt=1.5,zero=0.03,noise=1,shift=0.02",
-    "all, slippery": "delay=10,strength=0.88,loss=0.4,damping=0.3,floor=0.4,tilt=-1.5,zero=0.03,noise=1,shift=-0.02",
+    "heavy": "mass=3",  # as the torques of the standing robot say, 2026-12-26
+    "all": "mass=3,delay=10,strength=0.88,loss=0.4,damping=0.3,floor=0.6,tilt=1.5,zero=0.03,noise=1,shift=0.02",
+    "all, slippery": "mass=3,delay=10,strength=0.88,loss=0.4,damping=0.3,floor=0.4,tilt=-1.5,zero=0.03,noise=1,shift=-0.02",
 }
 # forward, left, turn, seconds
 STEPS = [(.2, 0, 0, 3), (-.2, 0, 0, 3), (0, .15, 0, 3), (0, 0, .4, 3), (.4, 0, 0, 3)]

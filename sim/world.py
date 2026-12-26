@@ -85,7 +85,8 @@ def load(scene):
     s.body("trunk").add_camera(name="face", pos=FACE, quat=[.5, .5, -.5, -.5], fovy=FACE_FOV)
     kg = float(os.environ.get("SIM_LOAD", "0"))
     if kg:
-        s.body("trunk").add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[.1, .06, .04], pos=[0, 0, .1], mass=kg, contype=0, conaffinity=0, group=2, rgba=[.2, .5, .3, 1], name="load")
+        # A body of its own: the trunk has a fixed mass in the model, and MuJoCo ignores the mass of geoms added to it.
+        s.body("trunk").add_body(name="load", pos=[0, 0, .1]).add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[.1, .06, .04], mass=kg, contype=0, conaffinity=0, group=2, rgba=[.2, .5, .3, 1], name="load")
     name = os.environ.get("SIM_WORLD", "")
     if name in ("field", "yard"):
         s.geom("floor").pos = [0, 0, -.6]

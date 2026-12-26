@@ -45,8 +45,9 @@ def crc32_words(b):
 
 # delay: age of the measurements, ms. strength: of the motors. loss, damping: friction in the joints, N.m and N.m.s/rad. floor:
 # friction of the ground. tilt: error of the attitude sensor in roll and pitch, degrees. zero: error of each joint angle, rad.
-# noise: 1 = as in training while the motors push. At rest as measured on the real robot: gyro 0.0065, joints 0.007 rad/s. shift: the centre of mass is further back, m.
-REAL = dict(delay=0, strength=1, loss=None, damping=None, floor=None, tilt=0, zero=0, noise=0, shift=0)
+# noise: 1 = as in training while the motors push. At rest as measured on the real robot: gyro 0.0065, joints 0.007 rad/s. shift: the centre of mass is further
+# back, m. mass: the trunk is heavier, kg.
+REAL = dict(delay=0, strength=1, loss=None, damping=None, floor=None, tilt=0, zero=0, noise=0, shift=0, mass=0)
 for part in filter(None, os.environ.get("SIM_REAL", "").split(",")):
     k, v = part.split("=")
     if k not in REAL: raise SystemExit(f"SIM_REAL: no {k}")
@@ -55,6 +56,7 @@ if REAL["loss"] is not None: m.dof_frictionloss[6:] = REAL["loss"]
 if REAL["damping"] is not None: m.dof_damping[6:] = REAL["damping"]
 if REAL["floor"] is not None: m.geom_friction[:, 0] = REAL["floor"]
 m.body("trunk").ipos[0] -= REAL["shift"]
+m.body("trunk").mass[0] += REAL["mass"]
 rng = np.random.default_rng(1)
 ZERO = REAL["zero"] * rng.choice([-1, 1], 12)
 half = math.radians(REAL["tilt"]) / 2
@@ -82,13 +84,11 @@ def at_foot(c):
     if c.geom1 in feet or c.geom2 in feet: return True
     return min(math.dist(c.pos, d.geom_xpos[f]) for f in feet) < .06
 hits = 0  # steps in which the robot touched the world with something else than a foot or the shin next to it
-light = None
-if carried := os.environ.pop("SIM_LOAD", None):  # built now: later it would hold the 500 Hz loop up for too long
-    light = world.load(xml)
+carried = float(os.environ.get("SIM_LOAD", "0"))
 def drop_load():  # the robot hands its load over: the trunk becomes that of a robot without it
-    if light is None: return
-    b = m.body("trunk").id; m.geom("load").rgba[3] = 0
-    for k in ("body_mass", "body_inertia", "body_ipos", "body_iquat"): getattr(m, k)[b] = getattr(light, k)[b]
+    if not carried: return
+    b = m.body("load").id; m.geom("load").rgba[3] = 0
+    m.body_mass[b] = 1e-6; m.body_inertia[b] = 1e-9
     mujoco.mj_setConst(m, mujoco.MjData(m))
 def state():
     noise = REAL["noise"] * (1 if cmd_kp.any() else .014)
