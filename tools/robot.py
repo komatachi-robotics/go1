@@ -91,7 +91,7 @@ def main():
     finally:
         # Closing the input takes the permission back: the joints brake at once. End the program after the fall is over.
         core.stdin.close()
-        time.sleep(2 if mode != "look" else 0)
+        time.sleep({"look": 0, "gentle": 6, "full": 2}[mode])  # in the air braked legs sink for some seconds
         if rest:
             rest.stdin.close()
             rest.wait(timeout=10)
