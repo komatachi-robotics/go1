@@ -77,9 +77,8 @@ Read [hardware](docs/hardware.md) first, then [control](docs/control.md#on-the-r
 | talk to it, connect an AI agent | [AI agent](docs/agent.md) | `crates/go1-voice`, `go1-body`, `go1-face`, `tools/wake` |
 | train walking and jumping | [Training](docs/training.md) | `sim/`, `models/` |
 | read the battery | [Battery](docs/battery.md) | `crates/go1-proto` |
-| know the network, packets and traps | [Hardware](docs/hardware.md) | `crates/go1-proto`, `go1-low` |
+| know the network, packets and traps | [Hardware](docs/hardware.md) | `crates/go1-proto` |
 | install, start at power-on, update | [Updates](docs/updates.md) | `deploy/`, `crates/go1-start` |
-| use ROS 2 | [ROS 2 image](ros2) | `ros2/`, `crates/go1-relay` |
 
 Tests are in `tests/` and `sim/check_*.py`.
 

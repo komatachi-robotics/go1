@@ -129,16 +129,6 @@ pub fn crc32_words_bitwise(data: &[u8]) -> u32 {
     crc
 }
 
-/// Replace the CRC of a 129-byte HighCmd with the encrypted form. Returns false for other packets.
-pub fn fix_high_cmd_crc(pkt: &mut [u8]) -> bool {
-    if pkt.len() != HIGH_CMD_LEN {
-        return false;
-    }
-    let crc = encrypt_crc(crc32_words(&pkt[..124]));
-    pkt[125..129].copy_from_slice(&crc);
-    true
-}
-
 /// The CRC form that Air/Pro firmware requires: XOR with a constant, then rotate the bytes.
 pub fn encrypt_crc(crc: u32) -> [u8; 4] {
     let d = (crc ^ 0xEDCA_B9DE).to_le_bytes();
@@ -267,15 +257,5 @@ mod tests {
         for len in 0..=data.len() {
             assert_eq!(crc32_words(&data[..len]), crc32_words_bitwise(&data[..len]), "len {len}");
         }
-    }
-
-    #[test]
-    fn fix_crc_only_touches_high_cmd() {
-        let mut c = HighCmd { mode: Mode::VelWalk, gait: 0, vx: 0.1, ..HighCmd::IDLE }.encode();
-        c[125..129].copy_from_slice(&[0; 4]);
-        assert!(fix_high_cmd_crc(&mut c));
-        assert_eq!(&c[125..129], &REFERENCE_CRC);
-        let mut other = [0u8; 64];
-        assert!(!fix_high_cmd_crc(&mut other));
     }
 }

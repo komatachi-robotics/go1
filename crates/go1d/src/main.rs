@@ -419,7 +419,7 @@ fn control_loop(shared: Arc<Mutex<Shared>>, robot: String) {
 }
 
 /// Simulation: no robot. The state follows the commands with simple kinematics.
-/// For tests of the API and of clients such as go1-agent.
+/// For tests of the API and of clients such as go1-body.
 fn sim_loop(shared: Arc<Mutex<Shared>>) {
     let dt = 1.0 / LOOP_HZ as f32;
     let mut st = HighState { soc: 100, mode: Mode::Damping as u8, body_height: 0.05, motors: vec![Default::default(); 12], ..Default::default() };

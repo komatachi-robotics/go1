@@ -47,10 +47,6 @@ Measured on the battery monitor, robot lying with motors off:
 
 Standing still draws 5 to 6 A.
 
-## Onboard ROS 2
-
-The onboard systems are too old for a native ROS 2 Humble. Docker works on the Nanos (Docker 19.03): run the image with `--network host --security-opt seccomp=unconfined`. The Nanos have no internet, so load the image with `docker save | ssh ... docker load`.
-
 ## Raspberry Pi Wi-Fi
 
 - `wlan1` is the hotspot. `wlan0` (the Pi's own radio) is free for client mode.
@@ -91,7 +87,7 @@ looks like hanging legs, but the reading is right: checked on 2026-12-22 after a
 On 2026-12-24 it was started on the stand. The front calves read -2.97 and -3.03 rad, beyond the mechanical limit of -2.82,
 while the chin camera showed them nearly straight. `go1-core` refuses such a start, also with `--gentle`.
 
-The joint sensors appear to know the angle only within one motor turn (gear 6.33, so 0.99 rad at the joint). If the legs are in a wrong position at power-on, a joint can report an angle that is wrong by 0.99 rad, with no error. We saw this: both front hips reported about 0.5 rad outward while the chin camera showed the feet together in the middle, and one motor turn explains the difference. A normal stand pose then drives the legs into each other. Before joint-level control, compare the reported pose with the cameras (`go1-low probe`, `go1-cam`).
+The joint sensors appear to know the angle only within one motor turn (gear 6.33, so 0.99 rad at the joint). If the legs are in a wrong position at power-on, a joint can report an angle that is wrong by 0.99 rad, with no error. We saw this: both front hips reported about 0.5 rad outward while the chin camera showed the feet together in the middle, and one motor turn explains the difference. A normal stand pose then drives the legs into each other. Before joint-level control, compare the reported pose with the cameras (`go1-watch`, `go1-cam`).
 
 ## CPU use of Unitree's software (10 s sample, Go1 Pro, 2026-12-20)
 
@@ -123,10 +119,10 @@ Unitree's depth nodes use about 5.5 of the 12 Nano cores. `deploy/nano/go1-trim.
 
 A Go1 Air or Pro answers state requests from the official SDK, so the link looks correct, but it **ignores motion commands** that have the normal CRC. It accepts them when the CRC has Unitree's "encrypted" form (XOR with a constant, then a byte rotation). An Edu robot accepts both.
 
-`go1d` always sends the encrypted form. For the ROS 2 driver, `go1-relay` rewrites the CRC between the driver and the robot.
+`go1d` always sends the encrypted form.
 
 ## Handling
 
-- Give the robot free floor. The ROS 2 driver stands the robot up when it starts and lies it down when it stops.
+- Give the robot free floor.
 - Test low-level control only with the robot hung up or lying down.
 - The default passwords of the robot are public. Do not put the robot on a network you do not trust.
