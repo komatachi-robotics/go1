@@ -14,7 +14,7 @@ heading of the IMU also drifts. Cameras must correct both on long ways: open wor
 ```sh
 go1ctl stand
 go1ctl goto 3 1            # metres from the start pose: x forward, y left
-go1ctl return              # back along the way it came, without loops
+go1ctl return              # back along the way it came, without loops, and turned as at the start
 go1ctl stop
 ```
 

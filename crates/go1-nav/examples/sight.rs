@@ -2,8 +2,8 @@
 //!   cargo run --release -p go1-nav --example sight -- points.bin robot.rec SHIFT
 //! points.bin: tools/points.py. robot.rec: GO1_RECORD of go1-policy. SHIFT: start of the recording on the clock of the points, s.
 //! Prints ten times per second: time, way walked, free way ahead, ground seen ahead, m, the allowed speed, m/s, and the nearest
-//! cell in the way (forward, left).
-use go1_nav::{odom::{Odometry, Sample}, plan::{free, safe_speed, seen, Planner, View}};
+//! cell in the way (forward, left). GOAL=1.0,0: also the point the planner steers to, and how far that is to the left, degrees.
+use go1_nav::{odom::{Odometry, Sample}, plan::{free, safe_speed, seen, Planner, View, Way}};
 use go1_proto::{core::{CoreState, STATE_LEN}, points};
 use go1_terrain::{ground::GroundMap, Pose};
 
@@ -31,6 +31,7 @@ fn main() {
         packets.push((t, [cloud[i + 8], cloud[i + 12], cloud[i + 13]], &cloud[i + 14..i + 14 + n]));
         i += 14 + n;
     }
+    let goal = std::env::var("GOAL").ok().map(|g| { let v: Vec<f32> = g.split(',').map(|v| v.parse().unwrap()).collect(); [v[0], v[1]] });
     let first = packets[0].0;
     let (mut map, mut planner) = (GroundMap::new(240, 0.05), Planner::new(0.08));
     let (mut k, mut drift, mut stood) = (0, 0f32, false);
@@ -52,6 +53,10 @@ fn main() {
         for q in pictures.iter().filter(|q| !q.1.is_empty()) { map.insert(&q.1, &pose(drift)); }
         let (here, yaw) = ([p.0[0], p.0[1]], p.1[2]);
         let walls = planner.survey(&View { side: 240, cell: 0.05, ground: &|x, y| map.at(x, y) }, here, yaw);
+        let steer = goal.map_or(String::new(), |g| match planner.plan(&View { side: 240, cell: 0.05, ground: &|x, y| map.at(x, y) }, here, g, 0.1) {
+            Way::To(t) => format!(" at {:.2} {:.2} yaw {:.0} steers to {:.2} {:.2}, {:.0}", here[0], here[1], yaw.to_degrees(), t[0], t[1], go1_nav::wrap((t[1] - here[1]).atan2(t[0] - here[0]) - yaw).to_degrees()),
+            _ => " no way".into(),
+        });
         let (s, c) = yaw.sin_cos();
         let way = free(&walls, here, yaw, [0.2, 0.]);
         let sees = seen(&|x, y| map.at(x, y).is_some(), here, yaw);
@@ -70,6 +75,6 @@ fn main() {
                 println!("{:>5.2} {}", i as f32 * 0.05, row.join(""));
             }
         }
-        println!("{now:.1} walked {:.2} free {way:.2} seen {sees:.2} speed {:.2} nearest {}", p.0[0], safe_speed(way.min(sees)).min(0.2), near.map_or("-".into(), |w| format!("{:.2} {:.2}", w[0], w[1])));
+        println!("{now:.1} walked {:.2} free {way:.2} seen {sees:.2} speed {:.2} nearest {}{steer}", p.0[0], safe_speed(way.min(sees)).min(0.2), near.map_or("-".into(), |w| format!("{:.2} {:.2}", w[0], w[1])));
     }
 }

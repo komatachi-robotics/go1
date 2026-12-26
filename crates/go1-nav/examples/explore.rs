@@ -114,7 +114,7 @@ fn deliver(g: &Ground, seed: u32) -> (String, f32) {
             at = [at[0] + dx, at[1] + dy];
             est = [est[0] + LONG * dx, est[1] + LONG * dy];
             length += v * 0.02;
-            trail.add(est);
+            trail.add(est, yaw);
             t += 0.02;
             if let Some(why) = g.bad(at[0], at[1], yaw) { return (name(why), length); }
             if t > 240. { return (name("too long"), length); }
