@@ -142,8 +142,10 @@ impl Planner {
                 let (a, b) = ((x - dx, y - dy), (x + dx, y + dy));
                 if a.0 < 0 || a.1 < 0 || b.0 >= n || b.1 >= n { return 0.; }
                 let (a, b) = ((a.1 * n + a.0) as usize, (b.1 * n + b.0) as usize);
-                let d = (self.height[b] - self.height[a]).abs() - 2. * (self.doubt[a] + self.doubt[b]).sqrt();
-                if d > 0. { d / (2 * SPAN) as f32 / c } else { 0. }
+                let all = (self.height[b] - self.height[a]).abs();
+                let d = all - 2. * (self.doubt[a] + self.doubt[b]).sqrt();
+                // On a slope this cell is halfway up. Flat ground beside a tall thing is not: there `rise` finds the edge.
+                if d > 0. && (h - (self.height[a] + self.height[b]) / 2.).abs() < 0.3 * all { d / (2 * SPAN) as f32 / c } else { 0. }
             };
             let steep = slope(SPAN, 0).hypot(slope(0, SPAN)) / STEEP;
             if rise > self.step || steep > 1. { walls.push(i as i32); } else { self.cost[i] = 1. + 3. * (rise / self.step).powi(2) + 4. * steep.powi(2); }
@@ -336,6 +338,24 @@ mod tests {
         near(seen(&|x, _| x < 0.6, [0., 0.], 0.), 0.6 - 0.42); // the edge is nearer than the start of the search
         assert_eq!(seen(&|_, _| false, [0., 0.], 0.), 0.);
         near(seen(&|_, y| y > -1.4, [0., 0.], -std::f32::consts::FRAC_PI_2), 1.4 - 0.42);
+    }
+
+    /// A foam roller 0.4 m to the left kept the real robot from its first step.
+    #[test]
+    fn tall_thing_beside_the_way() {
+        let mut planner = Planner::new(0.08);
+        let mut look = |left: f32| {
+            let ground = |x: f32, y: f32| Some((if (0.2..0.4).contains(&x) && (left..left + 0.15).contains(&y) { 0.05 } else { -0.28 }, 1e-4));
+            let walls = planner.survey(&View { side: 240, cell: 0.05, ground: &ground }, [0., 0.], 0.);
+            free(&walls, [0., 0.], 0., [0.2, 0.])
+        };
+        assert_eq!(look(0.36), f32::INFINITY);
+        assert_eq!(look(0.21), 0.); // this one it would touch
+        // A steep ramp is still no way.
+        let ramp = |x: f32, _: f32| Some((-0.28 + 0.6 * (x - 1.).max(0.), 1e-4));
+        let walls = planner.survey(&View { side: 240, cell: 0.05, ground: &ramp }, [0., 0.], 0.);
+        let way = free(&walls, [0., 0.], 0., [0.2, 0.]);
+        assert!((0.4..0.85).contains(&way), "{way}");
     }
 
     /// The real robot stands nose up, and no camera sees the ground from 0.55 to 0.70 m ahead. It stopped for that.
