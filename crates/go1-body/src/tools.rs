@@ -2,8 +2,11 @@
 
 use crate::{movement, number, target, text, Answer, Body, FAR, SIDEWAYS, SPEED, TURN_RATE, WAIT_S};
 use base64::Engine;
-use go1_proto::policy::TRICKS;
+use go1_proto::policy::{BALANCES, TRICKS};
 use serde_json::{json, Value};
+
+/// Not the ones on two legs: a person orders those, next to the robot.
+fn safe_tricks() -> Vec<&'static str> { TRICKS.iter().map(|t| t.0).filter(|n| !BALANCES.iter().any(|b| b.0 == *n)).collect() }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -78,9 +81,10 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "get_up", kind: Move, inputs: none.clone(), need: &[],
             about: "After a fall: one try to get back on your feet.",
             run: |b, _, mine| { b.post("/get_up", json!({}))?; b.watch(mine, standing) } },
-        Tool { name: "trick", kind: Move, inputs: json!({ "name": { "type": "string", "enum": TRICKS.map(|t| t.0) } }), need: &["name"],
+        Tool { name: "trick", kind: Move, inputs: json!({ "name": { "type": "string", "enum": safe_tricks() } }), need: &["name"],
             about: "Do a trick on the spot, all feet on the ground. You must stand.",
             run: |b, args, mine| {
+                if !safe_tricks().iter().any(|n| args["name"] == *n) { return Err("unknown trick".into()); }
                 b.post("/trick", json!({ "name": args["name"] }))?;
                 b.watch(mine, |s| (s["goal"] == "stand" && s["phase"] == "standing").then_some("done"))
             } },
