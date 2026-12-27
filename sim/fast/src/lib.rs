@@ -46,7 +46,7 @@ const EPISODE: u32 = 1000;
 /// Jump: crouch, push, flight, landing. The policy sees one turn of its clock in this time, s.
 pub const JUMP_TIME: f64 = 1.2;
 const CROUCH_TIME: f64 = 0.3;
-const CROUCH_Z: f64 = 0.19;
+const CROUCH_Z: f64 = 0.17;
 const TAKEOFF_Z: f64 = 0.30;
 const G: f64 = 9.81;
 /// Get up: ticks per episode, and seconds the robot falls and lies with braked joints before it starts.
@@ -201,7 +201,7 @@ impl Env {
             let r = &mut self.rng;
             self.clock = -r.range(0.2, 0.8);
             self.resample = self.t + ((JUMP_TIME + 0.8 + r.range(0., 1.)) / TICK) as u32;
-            self.cmd = if c.fixed != 0 { c.cmd } else { [r.range(0., 0.3 * c.speed), 0., 0., r.range(0.06, 0.08 + 0.06 * c.speed), 0., 0.] };
+            self.cmd = if c.fixed != 0 { c.cmd } else { [r.range(0., 0.3 * c.speed.min(3.)), 0., 0., r.range(0.06, 0.08 + 0.06 * c.speed), 0., 0.] };
             if c.fixed == 0 && r.unit() < 0.2 { self.cmd[0] = 0.; }
             self.from = [self.q()[0], self.q()[1], self.heading()];
             return;
@@ -235,7 +235,8 @@ impl Env {
         // Twisting and rolling friction of the rubber feet, m. Rolling friction slows the robot at low speed.
         let (twist, roll) = (r.range(0.02 - 0.015 * k, 0.02 + 0.01 * k), r.range(0.01 - 0.009 * k, 0.01 + 0.004 * k));
         for f in self.v.foot { *self.v.friction.add(3 * f as usize + 1) = twist; *self.v.friction.add(3 * f as usize + 2) = roll; }
-        self.mass = if c.task == 3 { r.range(-0.5, 3. + 3. * k) } else { r.range(-1.0, 2.5) * k };
+        // The robot is about 3 kg heavier than its model, and pushes weaker than ordered: this counts most in a jump.
+        self.mass = if c.task == 3 { r.range(-0.5, 3. + 3. * k) } else if self.jump { r.range(0.5, 4.) * k } else { r.range(-1.0, 2.5) * k };
         let t = self.v.trunk as usize;
         *self.v.body_mass.add(t) = self.base.mass + self.mass;
         if c.task == 3 {
@@ -263,7 +264,7 @@ impl Env {
         }
         let (damp, loss) = (0.1 + r.range(0., 0.4) * k, 0.2 + r.range(-0.1, 0.3) * k);
         for i in 6..18 { *self.v.damping.add(i) = damp; *self.v.frictionloss.add(i) = loss; }
-        self.strength = r.range(1. - 0.12 * k, 1. + 0.08 * k);
+        self.strength = if self.jump { r.range(1. - 0.25 * k, 1.) } else { r.range(1. - 0.12 * k, 1. + 0.08 * k) };
         self.kp = KP * r.range(1. - 0.12 * k, 1. + 0.12 * k);
         self.kd = KD * r.range(1. - 0.2 * k, 1. + 0.2 * k);
         self.delay = 1 + (r.range(0., 3.) * k) as usize;
@@ -425,7 +426,9 @@ impl Env {
             let (z, _, air) = jump_path(self.clock, self.cmd[3], self.cmd[0]);
             let e = self.jump_error();
             let rise = (-sq(q[2] - z) / 0.004).exp();
-            let place = (-(sq(e[0]) + sq(e[1])) / 0.02 - sq(e[2]) / 0.1).exp();
+            // Two widths: the narrow one alone pays nothing for coming closer to a far goal, and the robot then jumps on the spot.
+            let off = sq(e[0]) + sq(e[1]);
+            let place = (0.5 * (-off / 0.02).exp() + 0.5 * (-off / 0.25).exp()) * (-sq(e[2]) / 0.1).exp();
             // Feet follow the plan: all down, or all up and pulled in under the body.
             let feet = (0..4).map(|i| {
                 let down = bits >> i & 1 == 1;
@@ -436,7 +439,7 @@ impl Env {
             let still = if rest { u[6..].iter().map(|x| x.abs()).sum::<f64>() * 0.02 + 2. * (sq(v[0]) + sq(v[1])) } else { 0. };
             let cost = 0.05 * (sq(u[3]) + sq(u[4])) + 5. * tilt + 1.0e-4 * tau2 + 0.01 * rate + 0.005 * jerk + 5e-8 * acc
                 + if rest { 0.8 } else { 0.1 } * pose + 0.08 * slip + still + if bits & 16 != 0 { 1. } else { 0. };
-            rew = 2.0 * rise + 1.0 * place + 1.5 * feet - cost.min(4.);
+            rew = 2.0 * rise + 2.0 * place + 1.5 * feet - cost.min(4.);
             out = [rise, place, feet, -cost.min(4.), power, e[0].abs()];
         }
         if self.rise {

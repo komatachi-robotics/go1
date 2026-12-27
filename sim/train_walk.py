@@ -72,6 +72,7 @@ def main():
     a.add_argument("--max-gb", type=float, default=3)
     a.add_argument("--resume", action="store_true")
     a.add_argument("--start", type=Path, help="begin with the network of another run")
+    a.add_argument("--top", type=float, default=2., help="highest speed in training, m/s")
     a = a.parse_args()
     os.nice(10)
     torch.set_num_threads(4)
@@ -92,7 +93,7 @@ def main():
         net.load_state_dict(torch.load(a.start, weights_only=True)["net"])
         nn.init.constant_(net.log_std, -.9)
     # `level` 0..1 raises speed and disturbances while the robots follow the command well.
-    env.set(.3 + .7 * level, .6 + 1.4 * level)
+    env.set(.3 + .7 * level, .6 + (a.top - .6) * level)
     O, P = env.reset()
     f = lambda *s: torch.zeros(T, N, *s)
     obs, priv, act, logp, val, rew, dead = f(env.obs_n), f(env.priv_n), f(env.act_n), f(), f(), f(), f()
@@ -161,7 +162,7 @@ def main():
             need = dict(walk=(.75, .65, .8), jump=(.9, .5, .94), rise=(.7, .65, .5), rough=(.65, .55, .55), two=(.8, .5, .7))[a.task]
             if all(x > y for x, y in zip(m, need)) and fpm < 1.5: level = min(1., level + .02)
             elif fpm > 6 and level > 0: level = max(0., level - .02)
-            env.set(.3 + .7 * level, .6 + 1.4 * level)
+            env.set(.3 + .7 * level, .6 + (a.top - .6) * level)
             log.write(f"{it},{(time.time()-start)/60:.2f},{10*N*T/(time.time()-tick):.0f},{level:.2f}," + ",".join(f"{x:.3f}" for x in m)
                       + f",{fpm:.2f},{net.log_std.exp().mean().item():.3f},{lr:.1e}\n")
             mean, falls, ends, tick = np.zeros(env.terms_n), 0, 0, time.time()

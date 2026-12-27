@@ -6,7 +6,7 @@
 
 gentle and full ask for "go" on the keyboard. Then drive at the address that is shown (http://127.0.0.1:8000, or the next free
 port: a simulated robot may use 8000) or with `GO1_API=<address> go1ctl --robot ...` here. Enter or Ctrl-C stops: go1-core takes the permission back and brakes the joints.
-A lost SSH connection does the same. Each run is recorded in ~/go1/runs/robot (GO1_RECORDS). Build first: make arm. GO1_PI: address, default pi@192.168.1.182.
+When the connection is silent for 1.5 s, the robot stops, lies down softly by itself and gets no more orders (GO1_LEASH). Each run is recorded in ~/go1/runs/robot (GO1_RECORDS). Build first: make arm. GO1_PI: address, default pi@192.168.1.182.
 """
 import json
 import os
@@ -32,13 +32,13 @@ def free_port():
 PORT = free_port()
 ARM = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "aarch64-unknown-linux-gnu/release"
 PI = os.environ.get("GO1_PI", "pi@192.168.1.182")
-SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=1", "-o", "ServerAliveCountMax=2",
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=1", "-o", "ServerAliveCountMax=10",
        "-o", "ExitOnForwardFailure=yes", "-o", "LogLevel=ERROR", "-o", "StrictHostKeyChecking=accept-new"]
 DIR = "/home/pi/go1/live"
 FILES = [ARM / n for n in ("go1-core", "go1-policy", "go1d")] + [ROOT / "models" / n for n in ("walk.bin", "jump.bin", "rise.bin")] + [ROOT / "deploy/pi/go1.env"]
 # The controller has CPU 3 for itself and the policy CPU 2: the kernel keeps both free of other work.
 CORE = f"cd {DIR} && exec sudo -n env $(grep -h ^GO1_CORE go1.env) GO1_CORE_ARM_S=600 ./go1-core --robot"
-REST = f"""cd {DIR}; set -a; . ./go1.env; set +a; export GO1_RECORD=/dev/shm/go1.rec
+REST = f"""cd {DIR}; set -a; . ./go1.env; set +a; export GO1_RECORD=/dev/shm/go1.rec GO1_LEASH=1.5
 sudo -n -E chrt -f 50 taskset -c 2 ./go1-policy serve --robot & sleep .5; ./go1d --robot & cat > /dev/null; sudo -n pkill -x go1-policy; pkill -x go1d"""
 
 
@@ -84,6 +84,7 @@ def main():
         ended = threading.Thread(target=input, daemon=True)
         ended.start()
         while ended.is_alive() and core.poll() is None and rest.poll() is None:
+            state()  # the robot hears that this computer is still there
             time.sleep(.2)
         print(json.dumps(state()), flush=True)
     except KeyboardInterrupt:
