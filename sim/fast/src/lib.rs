@@ -46,7 +46,7 @@ const EPISODE: u32 = 1000;
 /// Jump: crouch, push, flight, landing. The policy sees one turn of its clock in this time, s.
 pub const JUMP_TIME: f64 = 1.2;
 const CROUCH_TIME: f64 = 0.3;
-const CROUCH_Z: f64 = 0.19;
+const CROUCH_Z: f64 = 0.17;
 const TAKEOFF_Z: f64 = 0.30;
 const G: f64 = 9.81;
 /// Get up: ticks per episode, and seconds the robot falls and lies with braked joints before it starts.
@@ -59,6 +59,9 @@ const REAR_TIME: f64 = 0.5;
 /// Bend of the hip and knee that lifts a hind foot, rad.
 const TWO_BEND: [f64; 2] = [0.45, -1.0];
 const LOW_TIME: f64 = 2.;
+/// Joint stiffness and damping on two legs: one leg carries the whole robot, and with KP it sags 0.6 rad.
+pub const TWO_KP: f64 = 45.;
+pub const TWO_KD: f64 = 1.;
 const TWO_Q: [f64; 12] = [0., 1.4, -2.0, 0., 1.4, -2.0, 0., 2.2, -1.4, 0., 2.2, -1.4];
 /// Joint damping of go1-core after a fault.
 const KD_BRAKE: f64 = 3.0;
@@ -126,6 +129,8 @@ struct Env {
     rear: f64,
     /// Time ordered up but not tall, s.
     low: f64,
+    /// This robot's part of the help, and the highest lift of each hind foot in its last swing and in this one, m.
+    hand: f64, help: f64, peak: [f64; 2], lift: [f64; 2],
     /// Joint speeds of the last steps, newest first, and how old the ones are that the policy sees.
     speeds: [[f64; 12]; LATE], late: usize,
     /// Per foot: speed up in the last tick, m/s, and whether it was down. And the last vertical speed of the body.
@@ -163,7 +168,7 @@ impl Env {
         Env { m, d, v, rng: Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1), base, cmd: [0.; CMD], act: [0.; ACT], prev: [0.; ACT],
               prev2: [0.; ACT], dq: [0.; 12], target: DEFAULT_Q, goal: DEFAULT_Q, hist: [0.; OBS], phase: 0., t: 0, resample: 0, push: 0,
               strength: 1., kp: KP, kd: KD, delay: 0, mu: 0.8, mass: 0., feet: [[0.; 3]; 4],
-              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false, two: false, rear: 0., low: 0., speeds: [[0.; 12]; LATE], late: 0, foot_up: [0.; 4], was_down: [true; 4], body_up: 0., rough: false, ground: Ground::new() }
+              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false, two: false, rear: 0., low: 0., hand: 1., help: 0., peak: [0.; 2], lift: [0.; 2], speeds: [[0.; 12]; LATE], late: 0, foot_up: [0.; 4], was_down: [true; 4], body_up: 0., rough: false, ground: Ground::new() }
     }
     // MuJoCo owns this memory; it lives as long as the robot.
     unsafe fn q<'a>(&self) -> &'a mut [f64] { std::slice::from_raw_parts_mut(self.v.qpos, 19) }
@@ -210,7 +215,7 @@ impl Env {
             let r = &mut self.rng;
             self.clock = -r.range(0.2, 0.8);
             self.resample = self.t + ((JUMP_TIME + 0.8 + r.range(0., 1.)) / TICK) as u32;
-            self.cmd = if c.fixed != 0 { c.cmd } else { [r.range(0., 0.3 * c.speed), 0., 0., r.range(0.06, 0.08 + 0.06 * c.speed), 0., 0.] };
+            self.cmd = if c.fixed != 0 { c.cmd } else { [r.range(0., 0.3 * c.speed.min(3.)), 0., 0., r.range(0.06, 0.08 + 0.06 * c.speed), 0., 0.] };
             if c.fixed == 0 && r.unit() < 0.2 { self.cmd[0] = 0.; }
             self.from = [self.q()[0], self.q()[1], self.heading()];
             return;
@@ -244,7 +249,8 @@ impl Env {
         // Twisting and rolling friction of the rubber feet, m. Rolling friction slows the robot at low speed.
         let (twist, roll) = (r.range(0.02 - 0.015 * k, 0.02 + 0.01 * k), r.range(0.01 - 0.009 * k, 0.01 + 0.004 * k));
         for f in self.v.foot { *self.v.friction.add(3 * f as usize + 1) = twist; *self.v.friction.add(3 * f as usize + 2) = roll; }
-        self.mass = if c.task == 3 { r.range(-0.5, 3. + 3. * k) } else { r.range(-1.0, 2.5) * k };
+        // The robot is about 3 kg heavier than its model, and pushes weaker than ordered: this counts most in a jump.
+        self.mass = if c.task == 3 { r.range(-0.5, 3. + 3. * k) } else if self.jump { r.range(0.5, 4.) * k } else { r.range(-1.0, 2.5) * k };
         let t = self.v.trunk as usize;
         *self.v.body_mass.add(t) = self.base.mass + self.mass;
         if c.task == 3 {
@@ -272,9 +278,10 @@ impl Env {
         }
         let (damp, loss) = (0.1 + r.range(0., 0.4) * k, 0.2 + r.range(-0.1, 0.3) * k);
         for i in 6..18 { *self.v.damping.add(i) = damp; *self.v.frictionloss.add(i) = loss; }
-        self.strength = r.range(1. - 0.12 * k, 1. + 0.08 * k);
-        self.kp = KP * r.range(1. - 0.12 * k, 1. + 0.12 * k);
-        self.kd = KD * r.range(1. - 0.2 * k, 1. + 0.2 * k);
+        self.strength = if self.jump { r.range(1. - 0.25 * k, 1.) } else { r.range(1. - 0.12 * k, 1. + 0.08 * k) };
+        let (kp, kd) = if c.task == 4 { (TWO_KP, TWO_KD) } else { (KP, KD) };
+        self.kp = kp * r.range(1. - 0.12 * k, 1. + 0.12 * k);
+        self.kd = kd * r.range(1. - 0.2 * k, 1. + 0.2 * k);
         self.delay = 1 + (r.range(0., 3.) * k) as usize;
         self.late = (r.range(1., LATE as f64) * k.min(1.)) as usize;
         (self.speeds, self.foot_up, self.was_down, self.body_up) = ([[0.; 12]; LATE], [0.; 4], [true; 4], 0.);
@@ -309,7 +316,9 @@ impl Env {
             }
             joints = std::array::from_fn(|i| q[7 + i]);
         }
-        (self.rear, self.low) = (0., 0.);
+        (self.rear, self.low, self.peak, self.lift) = (0., 0., [0.; 2], [0.; 2]);
+        // Some robots always practise with little help, so the policy never depends on it.
+        if c.task == 4 { self.hand = self.rng.unit().sqrt(); }
         if c.task == 4 && self.rng.unit() < 0.6 {
             self.rear = 1.;
             // Often begin near the goal: a robot on four legs alone rarely finds it.
@@ -358,6 +367,7 @@ impl Env {
     }
 
     unsafe fn step(&mut self, a: &[f32], c: &Config, terms: &mut [f32]) -> (f32, u8) {
+        self.help = c.help;
         self.prev2 = self.prev;
         self.prev = self.act;
         for i in 0..ACT { self.act[i] = if a[i].is_finite() { (a[i] as f64).clamp(-6., 6.) } else { 0. }; }
@@ -387,7 +397,7 @@ impl Env {
             if self.rear > 0. && c.help > 0. {
                 // A hand that turns the body upright. Training takes it away step by step.
                 let g = rotate_inv(&self.q()[3..7], [0., 0., -1.]);
-                let k = c.help * self.rear * DT;
+                let k = c.help * self.hand * self.rear * DT;
                 let u = self.u();
                 u[4] += k * (60. * g[2] - 12. * u[4]);
                 u[5] += k * (-60. * g[1] - 12. * u[5]);
@@ -455,7 +465,9 @@ impl Env {
             let (z, _, air) = jump_path(self.clock, self.cmd[3], self.cmd[0]);
             let e = self.jump_error();
             let rise = (-sq(q[2] - z) / 0.004).exp();
-            let place = (-(sq(e[0]) + sq(e[1])) / 0.02 - sq(e[2]) / 0.1).exp();
+            // Two widths: the narrow one alone pays nothing for coming closer to a far goal, and the robot then jumps on the spot.
+            let off = sq(e[0]) + sq(e[1]);
+            let place = (0.5 * (-off / 0.02).exp() + 0.5 * (-off / 0.25).exp()) * (-sq(e[2]) / 0.1).exp();
             // Feet follow the plan: all down, or all up and pulled in under the body.
             let feet = (0..4).map(|i| {
                 let down = bits >> i & 1 == 1;
@@ -466,7 +478,7 @@ impl Env {
             let still = if rest { u[6..].iter().map(|x| x.abs()).sum::<f64>() * 0.02 + 2. * (sq(v[0]) + sq(v[1])) } else { 0. };
             let cost = 0.05 * (sq(u[3]) + sq(u[4])) + 5. * tilt + 1.0e-4 * tau2 + 0.01 * rate + 0.005 * jerk + 5e-8 * acc
                 + if rest { 0.8 } else { 0.1 } * pose + 0.08 * slip + still + if bits & 16 != 0 { 1. } else { 0. };
-            rew = 2.0 * rise + 1.0 * place + 1.5 * feet - cost.min(4.);
+            rew = 2.0 * rise + 2.0 * place + 1.5 * feet - cost.min(4.);
             out = [rise, place, feet, -cost.min(4.), power, e[0].abs()];
         }
         if self.rise {
@@ -500,12 +512,20 @@ impl Env {
                 let ready = if g[0] < -0.8 && high > 0.5 && free > 0. { 1. } else { 0. };
                 let track = ready * (-(sq(self.cmd[0] - ahead) + sq(side)) / 0.03).exp();
                 let turn = ready * (-sq(self.cmd[2] - spin) / 0.1).exp();
-                // A robot that keeps both feet down gets 0.55 of this sum: that must not pay.
-                let step = ready * (((2..4).map(|i| {
-                    let p = (self.phase + if i == 2 { 0. } else { 0.5 }) % 1.;
-                    let lift = (self.foot(i)[2] - 0.023).max(0.);
-                    if p > 0.55 { (lift / (0.6 * SWING)).min(1.) } else if bits >> i & 1 == 1 { 1. } else { 0. }
-                }).sum::<f64>() / 2. - 0.55) / 0.45).max(0.);
+                // Each foot is paid for its own swing, and the worse foot sets most of the pay: a limp must not pay.
+                let mut now = 0.;
+                for i in 0..2 {
+                    let p = (self.phase + 0.5 * i as f64) % 1.;
+                    let lift = (self.foot(2 + i)[2] - 0.023).max(0.);
+                    let down = bits >> (2 + i) & 1 == 1;
+                    if p > 0.55 { self.lift[i] = self.lift[i].max(lift); now += (lift / (0.6 * SWING)).min(1.); }
+                    else {
+                        if self.lift[i] > 0. || p < GAIT_HZ * TICK { self.peak[i] = self.lift[i]; self.lift[i] = 0.; }
+                        if !down { now -= 0.5; }
+                    }
+                }
+                let worse = (self.peak[0].min(self.peak[1]) / (0.6 * SWING)).min(1.);
+                let step = ready * (0.3 * now.max(-1.) + 0.7 * worse);
                 let tuck = (0..6).map(|i| sq(q[7 + i] - TWO_Q[i])).sum::<f64>() * 0.15 + (6..12).step_by(3).map(|i| sq(q[7 + i])).sum::<f64>();
                 let cost = base + 0.03 * (sq(u[3]) + sq(u[4])) + 0.3 * sq(u[2]) + 0.08 * slip + tuck * ready;
                 rew = 0.5 * up * level + 0.5 * high * up + 3.0 * tall + 1.0 * track + 0.6 * turn + 3.0 * step - cost.min(3.);
@@ -547,8 +567,9 @@ impl Env {
         p[..3].copy_from_slice(&v);
         p[3] = (q[2] - self.floor() - STAND_Z) * 5.;
         for i in 0..4 { let f = self.foot(i); p[4 + i] = (bits >> i & 1) as f64; p[13 + i] = (f[2] - 0.023 - self.ground.at(f[0], f[1])) * 10.; }
-        p[8..13].copy_from_slice(&[self.mu - 0.8, self.mass * 0.3, (self.strength - 1.) * 5., self.delay as f64 - 2., (self.kp / KP - 1.) * 5.]);
+        p[8..13].copy_from_slice(&[self.mu - 0.8, self.mass * 0.3, (self.strength - 1.) * 5., self.delay as f64 - 2., (self.kp / if self.two { TWO_KP } else { KP } - 1.) * 5.]);
         if self.jump { let e = self.jump_error(); for i in 0..3 { p[17 + i] = e[i] * 5.; } }
+        else if self.two { p[17..].copy_from_slice(&[self.help * self.hand * 3., self.rear, self.peak[0].min(self.peak[1]) * 20.]); }
         else if !self.rise { for i in 0..3 { p[17 + i] = self.drift[i] * 5.; } }
         for (o, x) in o.iter_mut().zip(p) { *o = if x.is_finite() { x.clamp(-20., 20.) as f32 } else { 0. }; }
     }

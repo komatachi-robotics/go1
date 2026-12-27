@@ -45,8 +45,8 @@ const LOOP_HZ: u64 = 200;
 const PAGE: &str = include_str!("page.html");
 
 /// Trained range of the jump policy, m. Equal to JUMP_HEIGHT and JUMP_LENGTH in go1-policy.
-const JUMP_HEIGHT: (f32, f32) = (0.06, 0.20);
-const JUMP_LENGTH: (f32, f32) = (0.0, 0.60);
+const JUMP_HEIGHT: (f32, f32) = (0.06, 0.30);
+const JUMP_LENGTH: (f32, f32) = (0.0, 0.90);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Goal {
@@ -75,6 +75,8 @@ struct Shared {
     sight: Sight,
     /// A camera looks for markers.
     marker_eye: bool,
+    /// Last request of the driver.
+    heard: Instant,
 }
 
 /// What the cameras say about the way. `at` None: no camera points ever came.
@@ -161,6 +163,26 @@ fn hand_step(s: &mut Shared, hand: &mut Hand, limits: [f32; 3]) {
         Order::Return => { let _ = start_mission(s, &json!({}), true, limits[0], limits[2]); return; }
         Order::GetUp | Order::Jump | Order::Restart => return,
     };
+}
+
+/// GO1_LEASH, s: the driver is far away and must be heard this often. Silent: stop walking, 1.5 s later lie down softly.
+/// A driver asks for the state many times per second, so nothing more is needed on the other side.
+fn leash_step(s: &mut Shared, leash: Duration) {
+    let (quiet, Some(p)) = (s.heard.elapsed(), s.policy) else { return };
+    if quiet < leash { return; }
+    match p.phase {
+        Phase::Walking if s.goal != Goal::Stand => {
+            if s.goal == Goal::Mission { (s.route, s.mission) = (None, "driver lost"); }
+            s.goal = Goal::Stand;
+            eprintln!("go1d: driver lost, stop");
+        }
+        Phase::Standing if s.goal == Goal::Mission => (s.route, s.mission, s.goal) = (None, "driver lost", Goal::Stand),
+        Phase::Standing if s.goal == Goal::Stand && quiet > leash + Duration::from_millis(1500) => {
+            s.goal = Goal::LieDown { since: Instant::now() };
+            eprintln!("go1d: driver lost, lie down");
+        }
+        _ => {}
+    }
 }
 
 /// The obstacle stop for driving by hand: slower near an obstacle, stop before it. Also when the driver still pushes.
@@ -319,6 +341,8 @@ fn sight_loop(shared: Arc<Mutex<Shared>>, listen: String, step: f32, delay: Dura
 fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String, limits: [f32; 3]) {
     // Lift of the feet, m. 0.04 steps softly on a floor; broken ground needs 0.08.
     let lift = env("GO1_LIFT", "0.08").parse::<f32>().ok().filter(|v| (0.03..=0.1).contains(v)).expect("GO1_LIFT must be 0.03 to 0.1");
+    let leash = Some(env("GO1_LEASH", "0").parse::<f32>().ok().filter(|v| *v == 0. || (0.5..=60.).contains(v)).expect("GO1_LEASH must be 0 (off) or 0.5 to 60 s"))
+        .filter(|v| *v > 0.).map(Duration::from_secs_f32);
     let (mut hand, mut again) = (Hand::default(), Restart::default());
     let sock = UdpSocket::bind("0.0.0.0:0").expect("bind UDP");
     sock.connect(&addr).expect("connect policy server");
@@ -334,6 +358,7 @@ fn policy_loop(shared: Arc<Mutex<Shared>>, addr: String, limits: [f32; 3]) {
             }
             seq += 1;
             hand_step(&mut s, &mut hand, limits);
+            if let Some(t) = leash { leash_step(&mut s, t); }
             if service() && s.policy.is_some_and(|p| again.due(p.phase, p.soc, Instant::now())) { restart("stopped before it stood up"); }
             let mission = mission_step(&mut s);
             s.sight.brake = 1.;
@@ -626,7 +651,7 @@ fn main() {
         .collect();
     if !on_robot && !cameras.iter().all(|c| c.1.starts_with("http://127.0.0.1:")) { panic!("Go1 hardware locked out: simulation images only"); }
 
-    let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, policy: None, last_rx: None, route: None, trail: Trail::default(), dock: None, mission: "none", sight: Sight::default(), marker_eye: false }));
+    let shared = Arc::new(Mutex::new(Shared { goal: Goal::Passive, state: None, policy: None, last_rx: None, route: None, trail: Trail::default(), dock: None, mission: "none", sight: Sight::default(), marker_eye: false, heard: Instant::now() }));
     let backend = env("GO1_BACKEND", "sport");
     let policy = backend == "policy";
     // On the robot only our own controller: the sport backend would start Unitree's.
@@ -699,6 +724,7 @@ fn main() {
                 }
             }
             let url = req.url().split('?').next().unwrap_or("").to_string();
+            shared.lock().unwrap().heard = Instant::now();
             let post = *req.method() == tiny_http::Method::Post;
             let mut raw = String::new();
             let _ = req.as_reader().take(4096).read_to_string(&mut raw);

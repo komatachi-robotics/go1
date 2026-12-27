@@ -7,7 +7,8 @@ On a Go1 Pro, firmware 0.1.9 / 0.1.39:
 | Item | State |
 |---|---|
 | `walk.bin`, our own walking policy, also for rough ground with up to 4.5 kg | Tested in simulation, one fall per 3 to 4 minutes on rough ground with pushes ([numbers](../models/README.md)). **On the robot, before the soft steps:** 1 m trips at 0.25 m/s, and four short slow walks on a flat floor, 10 to 25 cm each, no fall and no fault, ended by the obstacle stop |
-| `jump.bin`, our own jumping policy: 6-20 cm high, up to 0.6 m long | Tested in simulation through `go1-core`: 6 jumps, all landed; also through `go1ctl`. **Not yet on the robot** |
+| `jump.bin`, our own jumping policy: up to 30 cm high and 0.9 m long | Tested in simulation with a robot that is 3 kg heavier and late: 6 jumps, all landed, 0.75 m far. **On the robot, the policy before:** 5 jumps, all landed; the largest about 9 cm high and 0.33 m far. **The new one (2026-12-27):** three shows with three jumps each on a loose cloth, all landed; 7 to 9 cm high in the show that was measured. Its long jumps are not yet tested there |
+| Tricks from standing: bow, sit, wiggle, look_around, dance, pushups, twist, roll, party, wave ([control](control.md)) | Tested in simulation. **On the robot (2026-12-27):** all of them, no fault. `wave` stands on three legs, tilt up to 6 degrees |
 | `go1-watch`: battery, remote, joints | Reads all of them on the robot (2026-12-22): 57 %, 21.86 V, 2.52 A, 123 Hz. The remote was off |
 | Stop from the handheld remote (`L2 + B`) | Fault test in simulation. **Not yet on the robot** |
 | Control page and `make drive` | Tested in a browser with the simulated robot |

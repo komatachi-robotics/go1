@@ -51,7 +51,9 @@ Standing still draws 5 to 6 A.
 
 - `wlan1` is the hotspot. `wlan0` (the Pi's own radio) is free for client mode.
 - Unitree's `configNetwork.sh` turns `wlan0` off at every boot. `deploy/pi/go1-wifi.sh` turns it on again after that script.
-- The Pi's radio did not hold a connection to a WPA2/WPA3 mixed 5 GHz network. A plain WPA2 2.4 GHz network works.
+- The chip of the Pi's radio checks passwords itself and refused the right one of a phone hotspot (`ASSOC-REJECT status_code=16`,
+  the same as for a wrong password). With `deploy/pi/go1-wifi.conf` in `/etc/modprobe.d/`, `wpa_supplicant` checks it: a WPA2
+  hotspot at 5 GHz works, 4.8 MB/s down, 2.4 MB/s up. Networks with mixed WPA2/WPA3 have not been tried with it.
 
 ## Camera frames without stopping obstacle detection
 

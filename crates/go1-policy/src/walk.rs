@@ -15,8 +15,8 @@ const CMD_SCALE: [f32; 6] = [1.0, 1.0, 1.0, 5.0, 2.0, 10.0];
 /// One jump on the policy's clock, s. Equal to JUMP_TIME in the simulator.
 pub const JUMP_TIME: f32 = 1.2;
 /// Trained range of the jump command, m.
-pub const JUMP_HEIGHT: (f32, f32) = (0.06, 0.20);
-pub const JUMP_LENGTH: (f32, f32) = (0.0, 0.60);
+pub const JUMP_HEIGHT: (f32, f32) = (0.06, 0.30);
+pub const JUMP_LENGTH: (f32, f32) = (0.0, 0.90);
 
 struct Layer { i: usize, w: Vec<f32>, b: Vec<f32> }
 

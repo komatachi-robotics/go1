@@ -32,21 +32,22 @@ mass, and several of them at once. Each run stands up, walks forward, back and l
 At 0.2 m/s the way walked is wrong by up to 47 % with several faults at once: a slow robot needs its odometry, not the clock.
 
 
-`jump.bin`: our own jumping policy, trained in 20 minutes with `sim/train_walk.py --task jump`. It crouches,
-pushes, pulls the feet up, lands and stands. Rise is the body height above take-off (0.30 m). Measured in
-simulation through the real `go1-core`, one run each, all landed:
+`jump.bin`: our own jumping policy, trained with `sim/train_walk.py --task jump --top 4`. It crouches, pushes, pulls the feet
+up, lands and stands. The robot jumped lower than the policy before promised: it is about 3 kg heavier than its model and
+pushes weaker. This one was trained with that. Rise is the body height above take-off (0.30 m). `sim/score_jump.py`, 64 robots with
+random mass, strength, friction, delay, noise and pushes:
 
-| Command | Rise | Length |
-|---|---:|---:|
-| 8 cm, in place | 8.3 cm | 0.03 m |
-| 15 cm, in place | 16.0 cm | 0.00 m |
-| 20 cm, in place | 21.1 cm | 0.02 m |
-| 10 cm, 0.3 m | 10.0 cm | 0.31 m |
-| 15 cm, 0.6 m | 13.5 cm | 0.51 m |
-| 20 cm, 0.6 m | 18.1 cm | 0.53 m |
+| Command | Rise | Length | Landed |
+|---|---:|---:|---:|
+| 12 cm, in place | 11 cm | 0.04 m | 100 % |
+| 20 cm, in place | 19 cm | 0.00 m | 100 % |
+| 30 cm, in place | 27 cm | 0.03 m | 100 % |
+| 20 cm, 0.6 m | 19 cm | 0.55 m | 100 % |
+| 25 cm, 0.9 m | 20 cm | 0.73 m | 100 % |
 
-With random mass, friction, delay, noise and pushes in the fast simulator, 98 to 100 % of 64 robots land and
-stand for each command in its scoreboard. Flat ground only. **It has not run on the robot.**
+Through the real `go1-core` with a robot that is 3 kg heavier and 15 ms late: 6 jumps, all landed, up to 0.75 m long.
+Flat ground only. **On the robot, the policy before:** 5 jumps, all landed, at most 7 degrees of tilt; the largest about
+9 cm high (from the time in free fall) and 0.33 m long. This one is not yet on the robot.
 
 `rise.bin`: our own get-up policy, trained in 25 minutes with `sim/train_walk.py --task rise`. Scoreboard
 (`sim/score_rise.py`, 512 robots dropped at random attitudes, up to 6 s to stand):
