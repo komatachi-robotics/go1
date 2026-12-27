@@ -35,6 +35,7 @@ bench: build
 	$(PY) -B sim/check_api.py
 	$(PY) -B sim/check_mission.py
 	$(PY) -B sim/check_link.py
+	$(PY) -B sim/check_leash.py
 	$(PY) -B sim/check_field.py
 	$(PY) -B sim/delivery.py 1
 	$(PY) -B sim/check_remote.py

@@ -121,6 +121,8 @@ No radio is immune to jamming. `go1-link` makes the robot need very little of it
 - Each packet goes out on every path at once: Wi-Fi or cable (`udp:`) and serial radios (`serial:`). It is
   repeated until the robot confirms it.
 - Packets are encrypted and signed (ChaCha20-Poly1305, shared key). Changed, foreign and repeated packets are refused.
+- Driving over the internet from another computer: `GO1_LEASH=1.5` (s). When the driver is silent for that long, the robot stops
+  and lies down softly (`sim/check_leash.py`). `tools/robot.py` sets it. Without it a mission goes on alone.
 - The operator can set a silence time. If the robot hears nothing for that long, it comes back alone.
 
 ```sh
