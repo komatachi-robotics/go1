@@ -54,6 +54,11 @@ const RISE_EPISODE: u32 = 300;
 const RISE_FALL: f64 = 1.0;
 /// Two legs: body height when upright, and the pose of the legs there. The hind legs point along the body, the front legs are tucked.
 const TWO_Z: f64 = 0.50;
+/// Time in which the pose under the actions goes from four legs to two, s.
+const REAR_TIME: f64 = 0.5;
+/// Bend of the hip and knee that lifts a hind foot, rad.
+const TWO_BEND: [f64; 2] = [0.45, -1.0];
+const LOW_TIME: f64 = 2.;
 const TWO_Q: [f64; 12] = [0., 1.4, -2.0, 0., 1.4, -2.0, 0., 2.2, -1.4, 0., 2.2, -1.4];
 /// Joint damping of go1-core after a fault.
 const KD_BRAKE: f64 = 3.0;
@@ -117,6 +122,10 @@ struct Env {
     rise: bool,
     /// Two-leg task: command 3 above 0 means up on the hind legs, 0 means down on all four.
     two: bool,
+    /// 0 to 1: how far the pose that actions are counted from has moved from DEFAULT_Q to TWO_Q.
+    rear: f64,
+    /// Time ordered up but not tall, s.
+    low: f64,
     /// Joint speeds of the last steps, newest first, and how old the ones are that the policy sees.
     speeds: [[f64; 12]; LATE], late: usize,
     /// Per foot: speed up in the last tick, m/s, and whether it was down. And the last vertical speed of the body.
@@ -140,7 +149,7 @@ fn sq(x: f64) -> f64 { x * x }
 /// Settings from the trainer. `task`: 0 walk, 1 jump (command 0 = length, command 3 = height, m), 2 get up, 3 walk on broken ground with a load, 4 walk on two legs. `random` scales every disturbance: 0 none, 1 full.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Config { pub random: f64, pub speed: f64, pub fixed: c_int, pub cmd: [f64; CMD], pub task: c_int }
+pub struct Config { pub random: f64, pub speed: f64, pub fixed: c_int, pub cmd: [f64; CMD], pub task: c_int, pub help: f64 }
 
 impl Env {
     unsafe fn new(master: *const c_void, seed: u64) -> Env {
@@ -154,7 +163,7 @@ impl Env {
         Env { m, d, v, rng: Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1), base, cmd: [0.; CMD], act: [0.; ACT], prev: [0.; ACT],
               prev2: [0.; ACT], dq: [0.; 12], target: DEFAULT_Q, goal: DEFAULT_Q, hist: [0.; OBS], phase: 0., t: 0, resample: 0, push: 0,
               strength: 1., kp: KP, kd: KD, delay: 0, mu: 0.8, mass: 0., feet: [[0.; 3]; 4],
-              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false, two: false, speeds: [[0.; 12]; LATE], late: 0, foot_up: [0.; 4], was_down: [true; 4], body_up: 0., rough: false, ground: Ground::new() }
+              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false, two: false, rear: 0., low: 0., speeds: [[0.; 12]; LATE], late: 0, foot_up: [0.; 4], was_down: [true; 4], body_up: 0., rough: false, ground: Ground::new() }
     }
     // MuJoCo owns this memory; it lives as long as the robot.
     unsafe fn q<'a>(&self) -> &'a mut [f64] { std::slice::from_raw_parts_mut(self.v.qpos, 19) }
@@ -193,7 +202,7 @@ impl Env {
             self.resample = self.t + r.range(150., 400.) as u32;
             if c.fixed != 0 { self.cmd = c.cmd; return; }
             self.cmd = [r.range(-0.2, 0.4) * c.speed.min(1.), 0., r.range(-0.6, 0.6) * c.speed.min(1.), 0.2, 0., 0.];
-            match r.unit() { x if x < 0.2 => self.cmd = [0.; CMD], x if x < 0.45 => self.cmd[..3].fill(0.), _ => {} }
+            match r.unit() { x if x < 0.1 => self.cmd = [0.; CMD], x if x < 0.3 => self.cmd[..3].fill(0.), _ => {} }
             return;
         }
         if self.rise { self.cmd = [0.; CMD]; self.resample = u32::MAX; return; }
@@ -300,10 +309,12 @@ impl Env {
             }
             joints = std::array::from_fn(|i| q[7 + i]);
         }
-        if c.task == 4 && self.rng.unit() < 0.4 {
+        (self.rear, self.low) = (0., 0.);
+        if c.task == 4 && self.rng.unit() < 0.6 {
+            self.rear = 1.;
             // Often begin near the goal: a robot on four legs alone rarely finds it.
             let r = &mut self.rng;
-            let a = (yaw / 2., -r.range(0.9, 1.6) / 2.);
+            let a = (yaw / 2., -r.range(1.4, 1.6) / 2.);
             let (sy, cy, sp, cp) = (a.0.sin(), a.0.cos(), a.1.sin(), a.1.cos());
             joints = std::array::from_fn(|i| TWO_Q[i] + r.range(-0.15, 0.15));
             q[..7].copy_from_slice(&[0., 0., TWO_Z + 0.03, cy * cp, -sy * sp, cy * sp, sy * cp]);
@@ -350,7 +361,16 @@ impl Env {
         self.prev2 = self.prev;
         self.prev = self.act;
         for i in 0..ACT { self.act[i] = if a[i].is_finite() { (a[i] as f64).clamp(-6., 6.) } else { 0. }; }
-        let next: [f64; 12] = std::array::from_fn(|i| (DEFAULT_Q[i] + SCALE[i % 3] * self.act[i]).clamp(Q_MIN[i % 3], Q_MAX[i % 3]));
+        let to = if self.two && self.moving() { 1. } else { 0. };
+        self.rear += (to - self.rear).clamp(-TICK / REAR_TIME, TICK / REAR_TIME);
+        // On two legs the hind legs lift in turn by themselves; the policy corrects. By chance alone it never finds a step.
+        let mut bend = [0.; 12];
+        for (leg, half) in [(2, 0.), (3, 0.5)] {
+            let p = (self.phase + half) % 1.;
+            let b = if p > 0.55 { sq(((p - 0.55) / 0.45 * std::f64::consts::PI).sin()) } else { 0. };
+            (bend[3 * leg + 1], bend[3 * leg + 2]) = (TWO_BEND[0] * b, TWO_BEND[1] * b);
+        }
+        let next: [f64; 12] = std::array::from_fn(|i| (DEFAULT_Q[i] + self.rear * (TWO_Q[i] - DEFAULT_Q[i] + bend[i]) + SCALE[i % 3] * self.act[i]).clamp(Q_MIN[i % 3], Q_MAX[i % 3]));
         let (mut tau2, mut power) = (0., 0.);
         for s in 0..SUB {
             if s == self.delay { self.goal = next; }
@@ -363,6 +383,14 @@ impl Env {
                 *self.v.ctrl.add(i) = t;
                 tau2 += t * t / SUB as f64;
                 power += (t * u[6 + i]).max(0.) / SUB as f64;
+            }
+            if self.rear > 0. && c.help > 0. {
+                // A hand that turns the body upright. Training takes it away step by step.
+                let g = rotate_inv(&self.q()[3..7], [0., 0., -1.]);
+                let k = c.help * self.rear * DT;
+                let u = self.u();
+                u[4] += k * (60. * g[2] - 12. * u[4]);
+                u[5] += k * (-60. * g[1] - 12. * u[5]);
             }
             gs_step(self.m, self.d);
             self.speeds.copy_within(0..LATE - 1, 1);
@@ -380,7 +408,9 @@ impl Env {
         let g = rotate_inv(&q[3..7], [0., 0., -1.]);
         let v = rotate_inv(&q[3..7], [u[0], u[1], u[2]]);
         let bits = gs_contacts(self.m, self.d, &self.v);
-        let fell = !finite || if self.two { bits & 16 != 0 || g[2] > 0.5 || g[0] > 0.5 || g[1].abs() > 0.6 || q[2] < 0.13 }
+        // Four legs are no place to hide from the order to stand on two.
+        self.low = if self.two && self.moving() && (q[2] < 0.38 || bits & 3 != 0) { self.low + TICK } else { 0. };
+        let fell = !finite || self.low > LOW_TIME || if self.two { bits & 16 != 0 || g[2] > 0.5 || g[0] > 0.5 || g[1].abs() > 0.6 || q[2] < 0.13 }
             else { !self.rise && (g[2] > -0.6 || q[2] - floor < 0.13) };
 
         let track = (-(sq(self.cmd[0] - v[0]) + sq(self.cmd[1] - v[1])) / 0.2).exp();
@@ -464,19 +494,22 @@ impl Env {
             if self.cmd[3] > 0. {
                 let up = sq((1. - g[0]) / 2.);
                 let high = ((q[2] - STAND_Z) / (TWO_Z - STAND_Z)).clamp(0., 1.);
-                let free = up * (0..2).filter(|i| bits >> i & 1 == 0).count() as f64 / 2.;
-                let ready = if g[0] < -0.8 { 1. } else { 0. };
-                let track = ready * (-(sq(self.cmd[0] - ahead) + sq(side)) / 0.08).exp();
-                let turn = ready * (-sq(self.cmd[2] - spin) / 0.2).exp();
-                let step = ready * (2..4).map(|i| {
+                let free = (0..2).filter(|i| bits >> i & 1 == 0).count() as f64 / 2.;
+                // Sitting with the nose up on four feet is not standing on two: only tall with the front feet in the air counts.
+                let tall = up * level * high * free;
+                let ready = if g[0] < -0.8 && high > 0.5 && free > 0. { 1. } else { 0. };
+                let track = ready * (-(sq(self.cmd[0] - ahead) + sq(side)) / 0.03).exp();
+                let turn = ready * (-sq(self.cmd[2] - spin) / 0.1).exp();
+                // A robot that keeps both feet down gets 0.55 of this sum: that must not pay.
+                let step = ready * (((2..4).map(|i| {
                     let p = (self.phase + if i == 2 { 0. } else { 0.5 }) % 1.;
                     let lift = (self.foot(i)[2] - 0.023).max(0.);
                     if p > 0.55 { (lift / (0.6 * SWING)).min(1.) } else if bits >> i & 1 == 1 { 1. } else { 0. }
-                }).sum::<f64>() / 2.;
+                }).sum::<f64>() / 2. - 0.55) / 0.45).max(0.);
                 let tuck = (0..6).map(|i| sq(q[7 + i] - TWO_Q[i])).sum::<f64>() * 0.15 + (6..12).step_by(3).map(|i| sq(q[7 + i])).sum::<f64>();
                 let cost = base + 0.03 * (sq(u[3]) + sq(u[4])) + 0.3 * sq(u[2]) + 0.08 * slip + tuck * ready;
-                rew = 2.0 * up * level + 1.0 * high * up + 0.5 * free + 1.0 * track + 0.6 * turn + 0.8 * step - cost.min(3.);
-                out = [up * level, track, step, -cost.min(3.), power, (self.cmd[0] - ahead).abs()];
+                rew = 0.5 * up * level + 0.5 * high * up + 3.0 * tall + 1.0 * track + 0.6 * turn + 3.0 * step - cost.min(3.);
+                out = [tall, track, step, -cost.min(3.), power, (self.cmd[0] - ahead).abs()];
             } else {
                 // Down again: softly onto the front feet, then still.
                 let flat = (-tilt / 0.3).exp();
@@ -487,7 +520,7 @@ impl Env {
             }
         }
         if !finite { rew = 0.; }
-        if fell { rew -= 100.; }
+        if fell { rew -= if self.two { 60. } else { 100. }; }
         for (o, x) in terms.iter_mut().zip(out) { *o = if x.is_finite() { x as f32 } else { 0. }; }
 
         let timeout = self.t >= if self.rise { RISE_EPISODE } else { EPISODE };

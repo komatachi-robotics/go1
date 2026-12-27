@@ -82,6 +82,8 @@ def main():
     net = Agent(env.obs_n, env.priv_n, env.act_n)
     if a.task == "rise":
         nn.init.constant_(net.log_std, .2)  # large first motions, or it never rolls over
+    if a.task == "two":
+        nn.init.constant_(net.log_std, -.9)  # nobody balances with large random motions
     opt = torch.optim.Adam(net.parameters(), 1e-3)
     it, lr, level, best = 0, 1e-3, 0., 0.
     if a.resume:
@@ -92,7 +94,7 @@ def main():
         net.load_state_dict(torch.load(a.start, weights_only=True)["net"])
         nn.init.constant_(net.log_std, -.9)
     # `level` 0..1 raises speed and disturbances while the robots follow the command well.
-    env.set(.3 + .7 * level, .6 + 1.4 * level)
+    env.set(.3 + .7 * level, .6 + 1.4 * level, help=1 - level)
     O, P = env.reset()
     f = lambda *s: torch.zeros(T, N, *s)
     obs, priv, act, logp, val, rew, dead = f(env.obs_n), f(env.priv_n), f(env.act_n), f(), f(), f(), f()
@@ -140,7 +142,7 @@ def main():
                 v = net.value(o, p)
                 clipped = v0 + (v - v0).clamp(-.2, .2)
                 loss = (-torch.min(ratio * ad, ratio.clamp(.8, 1.2) * ad).mean()
-                        + torch.max((v - rt) ** 2, (clipped - rt) ** 2).mean() - (.01 if a.task == "rise" else .004) * net.log_std.sum())
+                        + torch.max((v - rt) ** 2, (clipped - rt) ** 2).mean() - dict(rise=.01, two=.001).get(a.task, .004) * net.log_std.sum())
                 opt.zero_grad(); loss.backward()
                 nn.utils.clip_grad_norm_(net.parameters(), 1.)
                 with torch.no_grad():
@@ -158,10 +160,10 @@ def main():
             m = mean / ends
             fpm = falls / (ends * N * .02 / 60)
             # Robots that never leave the ground already get .88 for the feet of a jump: ask for more.
-            need = dict(walk=(.75, .65, .8), jump=(.9, .5, .94), rise=(.7, .65, .5), rough=(.65, .55, .55), two=(.8, .5, .7))[a.task]
-            if all(x > y for x, y in zip(m, need)) and fpm < 1.5: level = min(1., level + .02)
+            need = dict(walk=(.75, .65, .8), jump=(.9, .5, .94), rise=(.7, .65, .5), rough=(.65, .55, .55), two=(.75, .5, .45))[a.task]
+            if all(x > y for x, y in zip(m, need)) and fpm < (4 if a.task == "two" else 1.5): level = min(1., level + .02)
             elif fpm > 6 and level > 0: level = max(0., level - .02)
-            env.set(.3 + .7 * level, .6 + 1.4 * level)
+            env.set(.3 + .7 * level, .6 + 1.4 * level, help=1 - level)
             log.write(f"{it},{(time.time()-start)/60:.2f},{10*N*T/(time.time()-tick):.0f},{level:.2f}," + ",".join(f"{x:.3f}" for x in m)
                       + f",{fpm:.2f},{net.log_std.exp().mean().item():.3f},{lr:.1e}\n")
             mean, falls, ends, tick = np.zeros(env.terms_n), 0, 0, time.time()

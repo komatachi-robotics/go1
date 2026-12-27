@@ -10,7 +10,7 @@ CMD = 6
 
 
 class Config(C.Structure):
-    _fields_ = [("random", C.c_double), ("speed", C.c_double), ("fixed", C.c_int), ("cmd", C.c_double * CMD), ("task", C.c_int)]
+    _fields_ = [("random", C.c_double), ("speed", C.c_double), ("fixed", C.c_int), ("cmd", C.c_double * CMD), ("task", C.c_int), ("help", C.c_double)]
 
 
 class Go1:
@@ -40,11 +40,11 @@ class Go1:
         self.obs, self.priv, self.last, self.terms = f(self.obs_n), f(self.priv_n), f(self.priv_n), f(self.terms_n)
         self.rew, self.done = np.zeros(n, np.float32), np.zeros(n, np.uint8)
 
-    def config(self, random, speed, cmd=None):
-        return Config(random, speed, cmd is not None, (C.c_double * CMD)(*(cmd if cmd is not None else [0.] * CMD)), self.task)
+    def config(self, random, speed, cmd=None, help=0.):
+        return Config(random, speed, cmd is not None, (C.c_double * CMD)(*(cmd if cmd is not None else [0.] * CMD)), self.task, help)
 
-    def set(self, random, speed, cmd=None):
-        self.cfg = self.config(random, speed, cmd)
+    def set(self, random, speed, cmd=None, help=0.):
+        self.cfg = self.config(random, speed, cmd, help)
         self.lib.go1_config(self.h, C.byref(self.cfg))
 
     def reset(self):
