@@ -11,9 +11,11 @@ code you can read, change and test. Written in Rust, by Komatachi Robotics.
 
 | | In simulation | On a real Go1 Pro |
 |---|---|---|
-| Stand, walk, turn | yes | yes, with the earlier `wtw.bin` policy; our own `walk.bin` not yet |
-| Jump, get up after a fall | yes | not yet |
-| Go to a point around obstacles and return | yes | not yet |
+| Stand, walk, turn | yes | yes, with our own `walk.bin`: 1 m trips at 0.25 m/s |
+| Tricks: wave a paw, push-ups, twist, roll, party, bow and more | yes | yes |
+| Jump | yes, up to 30 cm high | yes, about 9 cm high |
+| Get up after a fall | yes | not yet |
+| Go to a point and return | yes, around obstacles | yes, 1 m on a flat floor |
 | Carry 2 kg over craters, blocks and a trench | yes | not yet |
 | Stop at a marker, 5 to 8 cm from the wanted place | yes | not yet |
 | Depth from all five cameras, live height map | yes | yes |
