@@ -345,15 +345,21 @@ impl Env {
         (self.rear, self.low, self.peak, self.lift) = (0., 0., [0.; 2], [0.; 2]);
         // Some robots always practise with little help, so the policy never depends on it.
         if c.task >= 4 { self.hand = self.rng.unit().sqrt(); }
-        if c.task == 4 && self.rng.unit() < 0.6 {
-            self.rear = 1.;
+        // A third begins upright, a third on the way up, the rest on four legs.
+        let begin = self.rng.unit();
+        if c.task == 4 && begin < 0.7 {
+            self.rear = if begin < 0.35 { 1. } else { self.rng.range(0.1, 1.) };
+            let part = self.rear;
             // Often begin near the goal: a robot on four legs alone rarely finds it.
             let r = &mut self.rng;
-            let a = (yaw / 2., -r.range(1.4, 1.6) / 2.);
+            let a = (yaw / 2., -r.range(1.4, 1.6) * part / 2.);
             let (sy, cy, sp, cp) = (a.0.sin(), a.0.cos(), a.1.sin(), a.1.cos());
-            joints = std::array::from_fn(|i| TWO_Q[i] + r.range(-0.15, 0.15));
+            joints = std::array::from_fn(|i| DEFAULT_Q[i] + part * (TWO_Q[i] - DEFAULT_Q[i]) + r.range(-0.15, 0.15));
             q[..7].copy_from_slice(&[0., 0., TWO_Z + 0.03, cy * cp, -sy * sp, cy * sp, sy * cp]);
             q[7..].copy_from_slice(&joints);
+            // The lowest foot just above the ground.
+            gs_forward(self.m, self.d);
+            q[2] += 0.03 - (0..4).map(|i| self.foot(i)[2]).fold(f64::MAX, f64::min);
         }
         if c.task == 5 {
             // The order first: the start pose depends on the pair.
@@ -575,7 +581,7 @@ impl Env {
                 let tuck = (0..6).map(|i| sq(q[7 + i] - TWO_Q[i])).sum::<f64>() * 0.15 + (6..12).step_by(3).map(|i| sq(q[7 + i])).sum::<f64>();
                 let cost = base + 0.03 * (sq(u[3]) + sq(u[4])) + 0.3 * sq(u[2]) + 0.08 * slip + tuck * ready;
                 rew = 0.5 * up * level + 0.5 * high * up + 3.0 * tall + 1.0 * track + 0.6 * turn + 3.0 * step - cost.min(3.);
-                out = [tall, track, step, -cost.min(3.), power, (self.cmd[0] - ahead).abs()];
+                out = [tall, track, step, -cost.min(3.), power, if self.low > 0. { 1. } else { 0. }];
             } else {
                 // Down again: softly onto the front feet, then still.
                 let flat = (-tilt / 0.3).exp();
