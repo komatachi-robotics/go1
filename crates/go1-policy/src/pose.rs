@@ -1,11 +1,14 @@
-//! Body poses with all four feet planted, for the tricks: where the body is, against the standing pose, gives the 12 joint angles.
+//! Body poses for the tricks, with all four feet planted or one lifted: where the body is, against the standing pose, gives the 12 joint angles.
 
 use crate::DEFAULT_Q;
 use go1_nav::odom::{foot, ABD, HIP, LINK};
-use go1_proto::policy::{Pose, TRICKS};
+use go1_proto::policy::{Pose, LIFTS, TRICKS};
 
 /// Joint angles for the body at `pose`: moved forward, left and up, m, then rolled, pitched (positive is nose down) and turned, rad.
-pub fn joints(pose: Pose) -> [f32; 12] {
+pub fn joints(pose: Pose) -> [f32; 12] { joints_lifted(pose, 0, [0.; 3]) }
+
+/// The same with the foot of `lifted` moved by `by`: forward, left and up, m.
+fn joints_lifted(pose: Pose, lifted: usize, by: [f32; 3]) -> [f32; 12] {
     let [x, y, z, roll, pitch, yaw] = pose;
     let ((sr, cr), (sp, cp), (sy, cy)) = (roll.sin_cos(), pitch.sin_cos(), yaw.sin_cos());
     // Columns: the axes of the body in the frame of the standing body.
@@ -13,7 +16,8 @@ pub fn joints(pose: Pose) -> [f32; 12] {
     let mut q = [0.; 12];
     for leg in 0..4 {
         let at = foot(leg, std::array::from_fn(|i| DEFAULT_Q[leg * 3 + i])).0;
-        let from = [at[0] - x, at[1] - y, at[2] - z];
+        let by = if leg == lifted { by } else { [0.; 3] };
+        let from = [at[0] + by[0] - x, at[1] + by[1] - y, at[2] + by[2] - z];
         let p: [f32; 3] = std::array::from_fn(|i| (0..3).map(|k| axes[i][k] * from[k]).sum());
         let (front, side) = (if leg < 2 { 1. } else { -1. }, if leg % 2 == 0 { -1. } else { 1. });
         let (u, v, w) = (p[0] - front * HIP[0], p[1] - side * HIP[1], p[2]);
@@ -26,17 +30,28 @@ pub fn joints(pose: Pose) -> [f32; 12] {
     q
 }
 
+/// How stiff the legs are `t` seconds into a trick: 0 as when standing, 1 on three legs. Soft legs give way there and it falls.
+pub fn stiff(which: usize, t: f32) -> f32 {
+    let Some((name, poses)) = TRICKS.get(which) else { return 0. };
+    if !LIFTS.iter().any(|l| l.0 == *name) { return 0.; }
+    let left = poses.iter().map(|p| p.1).sum::<f32>() - t;
+    (t.min(left) / 0.5).clamp(0., 1.)
+}
+
 /// Joint angles `t` seconds into a trick. None: it is over.
 pub fn trick(which: usize, t: f32) -> Option<[f32; 12]> {
-    let (mut from, mut start) = ([0.; 6], 0.);
-    for (to, secs) in TRICKS.get(which)?.1 {
+    let (name, poses) = TRICKS.get(which)?;
+    let (leg, places) = LIFTS.iter().find(|l| l.0 == *name).map_or((0, &[][..]), |l| l.1);
+    let (mut from, mut foot, mut start) = ([0.; 6], [0.; 3], 0.);
+    for (k, (to, secs)) in poses.iter().enumerate() {
+        let place = places.get(k).copied().unwrap_or([0.; 3]);
         if t < start + secs {
             let x = (t - start) / secs;
             // No jerk at the ends of a move: speed and acceleration are zero there.
             let s = x * x * x * (10. - 15. * x + 6. * x * x);
-            return Some(joints(std::array::from_fn(|i| from[i] + s * (to[i] - from[i]))));
+            return Some(joints_lifted(std::array::from_fn(|i| from[i] + s * (to[i] - from[i])), leg, std::array::from_fn(|i| foot[i] + s * (place[i] - foot[i]))));
         }
-        (from, start) = (*to, start + secs);
+        (from, foot, start) = (*to, place, start + secs);
     }
     None
 }

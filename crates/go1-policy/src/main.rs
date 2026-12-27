@@ -20,6 +20,9 @@ use go1_nav::odom::{Odometry, Sample};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
+/// Motor gains for a trick on three legs.
+const LIFT_KP: f32 = 45.0;
+const LIFT_KD: f32 = 1.0;
 const MAX_VX: f32 = 2.0;
 const MAX_VY: f32 = 0.6;
 // A moving robot needs active foot placement to shed momentum before
@@ -528,6 +531,8 @@ fn serve() {
             seq += 1;
             let mut tg = Targets { seq, ..Default::default() };
             let (kp, kd) = if matches!(phase, Phase::Jumping | Phase::GettingUp) { (walk::KP, walk::KD) } else { (kp, kd) };
+            let stiff = if phase == Phase::Trick { go1_policy::pose::stiff(cmd.gait as usize, trick.elapsed().as_secs_f32()) } else { 0.0 };
+            let (kp, kd) = (kp + stiff * (LIFT_KP - kp), kd + stiff * (LIFT_KD - kd));
             for i in 0..12 { tg.joints[i] = JointTarget { q: q[i], dq: 0.0, tau: 0.0, kp, kd }; }
             let _ = sock.send(&tg.encode());
         }
