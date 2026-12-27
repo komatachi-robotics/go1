@@ -145,6 +145,8 @@ struct Env {
     /// Time ordered up but not tall, s.
     low: f64,
     /// This robot's part of the help, and the highest lift of each hind foot in its last swing and in this one, m.
+    /// Two-leg tasks: errors of the joint angles, rad, and of the measured gravity direction. Constant for one episode.
+    zero: [f64; 12], lean: [f64; 2],
     hand: f64, help: f64, peak: [f64; 2], lift: [f64; 2],
     /// Joint speeds of the last steps, newest first, and how old the ones are that the policy sees.
     speeds: [[f64; 12]; LATE], late: usize,
@@ -183,7 +185,7 @@ impl Env {
         Env { m, d, v, rng: Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1), base, cmd: [0.; CMD], act: [0.; ACT], prev: [0.; ACT],
               prev2: [0.; ACT], dq: [0.; 12], target: DEFAULT_Q, goal: DEFAULT_Q, hist: [0.; OBS], phase: 0., t: 0, resample: 0, push: 0,
               strength: 1., kp: KP, kd: KD, delay: 0, mu: 0.8, mass: 0., feet: [[0.; 3]; 4],
-              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false, two: false, diag: false, rear: 0., low: 0., hand: 1., help: 0., peak: [0.; 2], lift: [0.; 2], speeds: [[0.; 12]; LATE], late: 0, foot_up: [0.; 4], was_down: [true; 4], body_up: 0., rough: false, ground: Ground::new() }
+              jump: false, clock: 0., from: [0.; 3], drift: [0.; 3], rise: false, two: false, diag: false, rear: 0., low: 0., zero: [0.; 12], lean: [0.; 2], hand: 1., help: 0., peak: [0.; 2], lift: [0.; 2], speeds: [[0.; 12]; LATE], late: 0, foot_up: [0.; 4], was_down: [true; 4], body_up: 0., rough: false, ground: Ground::new() }
     }
     // MuJoCo owns this memory; it lives as long as the robot.
     unsafe fn q<'a>(&self) -> &'a mut [f64] { std::slice::from_raw_parts_mut(self.v.qpos, 19) }
@@ -276,7 +278,7 @@ impl Env {
         let (twist, roll) = (r.range(0.02 - 0.015 * k, 0.02 + 0.01 * k), r.range(0.01 - 0.009 * k, 0.01 + 0.004 * k));
         for f in self.v.foot { *self.v.friction.add(3 * f as usize + 1) = twist; *self.v.friction.add(3 * f as usize + 2) = roll; }
         // The robot is about 3 kg heavier than its model, and pushes weaker than ordered: this counts most in a jump.
-        self.mass = if c.task == 3 { r.range(-0.5, 3. + 3. * k) } else if self.jump { r.range(0.5, 4.) * k } else { r.range(-1.0, 2.5) * k };
+        self.mass = if c.task == 3 { r.range(-0.5, 3. + 3. * k) } else if self.jump || c.task >= 4 { r.range(0.5, 4.) * k } else { r.range(-1.0, 2.5) * k };
         let t = self.v.trunk as usize;
         *self.v.body_mass.add(t) = self.base.mass + self.mass;
         if c.task == 3 {
@@ -289,6 +291,13 @@ impl Env {
                 let off = arm.iter().map(|a| a * a).sum::<f64>() - arm[i] * arm[i];
                 *self.v.body_inertia.add(3 * t + i) = self.base.inertia[i] + off * load * self.base.mass / all;
             }
+        }
+        if c.task >= 4 {
+            // On two legs small errors decide: the balance point, the joint zeros and the level of the IMU are never exact.
+            let off = [r.range(-0.03, 0.03), r.range(-0.012, 0.012), r.range(-0.02, 0.03)];
+            for i in 0..3 { *self.v.body_ipos.add(3 * t + i) = self.base.com[i] + off[i] * k; }
+            self.zero = std::array::from_fn(|_| r.range(-0.04, 0.04) * k);
+            self.lean = std::array::from_fn(|_| r.range(-0.035, 0.035) * k);
         }
         if (c.task == 3) != self.rough {
             self.rough = c.task == 3;
@@ -304,7 +313,7 @@ impl Env {
         }
         let (damp, loss) = (0.1 + r.range(0., 0.4) * k, 0.2 + r.range(-0.1, 0.3) * k);
         for i in 6..18 { *self.v.damping.add(i) = damp; *self.v.frictionloss.add(i) = loss; }
-        self.strength = if self.jump { r.range(1. - 0.25 * k, 1.) } else { r.range(1. - 0.12 * k, 1. + 0.08 * k) };
+        self.strength = if self.jump || c.task >= 4 { r.range(1. - 0.25 * k, 1.) } else { r.range(1. - 0.12 * k, 1. + 0.08 * k) };
         let (kp, kd) = if c.task >= 4 { (TWO_KP, TWO_KD) } else { (KP, KD) };
         self.kp = kp * r.range(1. - 0.12 * k, 1. + 0.12 * k);
         self.kd = kd * r.range(1. - 0.2 * k, 1. + 0.2 * k);
@@ -371,6 +380,17 @@ impl Env {
                 joints = std::array::from_fn(|i| to[i] + self.rng.range(-0.1, 0.1) * k);
                 q[2] = STAND_Z + 0.01;
                 q[7..].copy_from_slice(&joints);
+            } else {
+                // The heavy robot sags on its soft standing legs, more at the back.
+                let sag = (self.rng.range(0., 0.35) * k, self.rng.range(0., 0.6) * k);
+                for leg in 0..4 {
+                    let by = if leg < 2 { sag.0 } else { sag.1 };
+                    joints[3 * leg + 1] += 0.4 * by;
+                    joints[3 * leg + 2] -= by;
+                }
+                q[7..].copy_from_slice(&joints);
+                gs_forward(self.m, self.d);
+                q[2] += 0.025 - (0..4).map(|i| self.foot(i)[2]).fold(f64::MAX, f64::min);
             }
         }
         gs_forward(self.m, self.d);
@@ -394,11 +414,11 @@ impl Env {
         let r = &mut self.rng;
         for i in 0..3 {
             o[i] = (u[3 + i] + r.range(-0.2, 0.2) * k) * 0.25;
-            o[3 + i] = g[i] + r.range(-0.04, 0.04) * k;
+            o[3 + i] = g[i] + if i < 2 { self.lean[i] } else { 0. } + r.range(-0.04, 0.04) * k;
         }
         if !self.jump || moving { for i in 0..CMD { o[6 + i] = self.cmd[i] * [1., 1., 1., 5., 2., 10.][i]; } }
         for i in 0..12 {
-            o[12 + i] = q[7 + i] - DEFAULT_Q[i] + r.range(-0.015, 0.015) * k;
+            o[12 + i] = q[7 + i] + self.zero[i] - DEFAULT_Q[i] + r.range(-0.015, 0.015) * k;
             o[24 + i] = (self.speeds[self.late][i] + r.range(-1.2, 1.2) * k) * 0.05;
             o[36 + i] = self.act[i];
         }
@@ -434,7 +454,7 @@ impl Env {
             for i in 0..12 {
                 // The available torque falls near the top joint speed (about 30 rad/s; the calf has a lower gear).
                 let top = TAU[i % 3] * ((38. - u[6 + i].abs()) / 16.).clamp(0., 1.);
-                let t = (self.strength * (self.kp * (self.target[i] - q[7 + i]) - self.kd * u[6 + i])).clamp(-top, top);
+                let t = (self.strength * (self.kp * (self.target[i] - q[7 + i] - self.zero[i]) - self.kd * u[6 + i])).clamp(-top, top);
                 *self.v.ctrl.add(i) = t;
                 tau2 += t * t / SUB as f64;
                 power += (t * u[6 + i]).max(0.) / SUB as f64;

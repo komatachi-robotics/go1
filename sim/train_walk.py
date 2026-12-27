@@ -93,6 +93,7 @@ def main():
     a.add_argument("--resume", action="store_true")
     a.add_argument("--start", type=Path, help="begin with the network of another run")
     a.add_argument("--top", type=float, default=2., help="highest speed in training, m/s")
+    a.add_argument("--level", type=float, default=0., help="begin at this level")
     a = a.parse_args()
     os.nice(10)
     torch.set_num_threads(4)
@@ -108,7 +109,7 @@ def main():
         mo, mp, ma = mirror(env.obs_n, env.priv_n)
         nn.init.constant_(net.log_std, -.9)  # nobody balances with large random motions
     opt = torch.optim.Adam(net.parameters(), 1e-3)
-    it, lr, level, best = 0, 1e-3, 0., 0.
+    it, lr, level, best = 0, 1e-3, a.level, 0.
     if a.resume:
         s = torch.load(a.out / "last.pt", weights_only=True)
         net.load_state_dict(s["net"]); opt.load_state_dict(s["opt"])
