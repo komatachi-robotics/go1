@@ -1,6 +1,6 @@
 """Train the walking, jumping or get-up policy with PPO on this computer. Simulation only.
 
-  python sim/train_walk.py --out ~/go1/runs/walk --minutes 60 [--task jump|rise|rough|two] [--resume]
+  python sim/train_walk.py --out ~/go1/runs/walk --minutes 60 [--task jump|rise|rough|two|diag] [--resume]
 
 Writes last.pt every 50 iterations and one line per 10 iterations to log.csv. It stops itself when it
 uses more memory than --max-gb.
@@ -67,7 +67,7 @@ JOINTS = [-1., 1., 1.] * 4
 
 
 def mirror(obs, priv):
-    """Swaps for observations, privileged state (two-leg task only) and actions. The gait clock moves by half a turn."""
+    """Swaps for observations, privileged state (two-leg tasks only) and actions. The gait clock moves by half a turn."""
     fi, fs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [-1, 1, -1, 1, -1, 1, 1, -1, -1, 1, 1, 1]
     for k in range(3):
         fi, fs = fi + [12 + 12 * k + j for j in LEGS], fs + JOINTS
@@ -84,7 +84,7 @@ def mirror(obs, priv):
 def main():
     a = argparse.ArgumentParser(description=__doc__)
     a.add_argument("--out", type=Path, required=True)
-    a.add_argument("--task", choices=("walk", "jump", "rise", "rough", "two"), default="walk")
+    a.add_argument("--task", choices=("walk", "jump", "rise", "rough", "two", "diag"), default="walk")
     a.add_argument("--minutes", type=float, default=60)
     a.add_argument("--robots", type=int, default=1024)
     a.add_argument("--threads", type=int, default=6)
@@ -103,7 +103,7 @@ def main():
     net = Agent(env.obs_n, env.priv_n, env.act_n)
     if a.task == "rise":
         nn.init.constant_(net.log_std, .2)  # large first motions, or it never rolls over
-    two = a.task == "two"
+    two = a.task in ("two", "diag")
     if two:
         mo, mp, ma = mirror(env.obs_n, env.priv_n)
         nn.init.constant_(net.log_std, -.9)  # nobody balances with large random motions
@@ -175,7 +175,7 @@ def main():
                 v = net.value(o, p)
                 clipped = v0 + (v - v0).clamp(-.2, .2)
                 loss = (-torch.min(ratio * ad, ratio.clamp(.8, 1.2) * ad).mean()
-                        + torch.max((v - rt) ** 2, (clipped - rt) ** 2).mean() - dict(rise=.01, two=.001).get(a.task, .004) * net.log_std.sum())
+                        + torch.max((v - rt) ** 2, (clipped - rt) ** 2).mean() - dict(rise=.01, two=.001, diag=.001).get(a.task, .004) * net.log_std.sum())
                 opt.zero_grad(); loss.backward()
                 nn.utils.clip_grad_norm_(net.parameters(), 1.)
                 with torch.no_grad():
