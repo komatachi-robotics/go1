@@ -64,3 +64,7 @@ Flat ground only. **It has not run on the robot.**
 checkpoint `gait-conditioned-agility/pretrain-v0`, exported with `sim/export_wtw.py`.
 The export equals PyTorch on the original TorchScript files (difference 0.0).
 `go1-policy` loads it and runs it with half-float weights (median error 0.04 %).
+
+`balance.bin`: our own balance policy, trained with `sim/train_walk.py --task diag`. It holds one front leg and the opposite
+hind leg up and stands on the other two. In the training simulator with all disturbances, 94 to 100 % stay up for 12 s.
+Simulation only so far. `--task two` trains standing and walking on the two hind legs; there is no released policy for it yet.
