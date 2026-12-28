@@ -17,7 +17,7 @@ case $mode in
     if pi "grep -qE '^(sportMode|triggerSport)' ~/Unitree/autostart/.startlist.sh"; then echo "Unitree's controller starts at power-on: two controllers cannot run together"; exit 1; fi
     if [ "$mode" = update ] && ! pi "test -L $D/current"; then echo "nothing installed yet: $0 watch"; exit 1; fi
     new=$(mktemp -d); trap 'rm -rf "$new"' EXIT
-    cp "$bin"/go1-{start,core,policy} "$bin/go1d" models/{walk,jump,rise}.bin deploy/pi/go1.env deploy/pi/go1@.service deploy/pi/switch.py "$new/"
+    cp "$bin"/go1-{start,core,policy} "$bin/go1d" models/{walk,jump,rise,balance}.bin deploy/pi/go1.env deploy/pi/go1@.service deploy/pi/switch.py "$new/"
     (cd "$new" && shasum -a 256 -- * > ../sums.$$ && mv ../sums.$$ SHA256SUMS)
     name=$(git rev-parse --short HEAD)-$(shasum -a 256 "$new/SHA256SUMS" | cut -c1-8)
     pi "mkdir -p $D/versions/$name"

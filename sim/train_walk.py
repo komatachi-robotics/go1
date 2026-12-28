@@ -1,6 +1,6 @@
 """Train the walking, jumping or get-up policy with PPO on this computer. Simulation only.
 
-  python sim/train_walk.py --out ~/go1/runs/walk --minutes 60 [--task jump|rise|rough|two] [--resume]
+  python sim/train_walk.py --out ~/go1/runs/walk --minutes 60 [--task jump|rise|rough|two|diag] [--resume]
 
 Writes last.pt every 50 iterations and one line per 10 iterations to log.csv. It stops itself when it
 uses more memory than --max-gb.
@@ -61,10 +61,30 @@ class Agent(nn.Module):
         return self.critic(torch.cat([o, p], -1)).squeeze(-1)
 
 
+# Left and right of the robot swapped, as (index, sign). Joints: FR, FL, RR, RL x (hip, thigh, calf).
+LEGS = [3, 4, 5, 0, 1, 2, 9, 10, 11, 6, 7, 8]
+JOINTS = [-1., 1., 1.] * 4
+
+
+def mirror(obs, priv):
+    """Swaps for observations, privileged state (two-leg tasks only) and actions. The gait clock moves by half a turn."""
+    fi, fs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [-1, 1, -1, 1, -1, 1, 1, -1, -1, 1, 1, 1]
+    for k in range(3):
+        fi, fs = fi + [12 + 12 * k + j for j in LEGS], fs + JOINTS
+    fi, fs = fi + [48, 49], fs + [-1, -1]
+    n = len(fi)
+    oi, os_ = [h * n + j for h in range(obs // n) for j in fi], fs * (obs // n)
+    pi = [0, 1, 2, 3, 5, 4, 7, 6, 8, 9, 10, 11, 12, 14, 13, 16, 15, 17, 18, 19]
+    ps = [1, -1] + [1] * 18
+    assert len(oi) == obs and len(pi) == priv
+    make = lambda i, s: (lambda x, i=torch.tensor(i), s=torch.tensor(s, dtype=torch.float32): x[..., i] * s)
+    return make(oi, os_), make(pi, ps), make(LEGS, JOINTS)
+
+
 def main():
     a = argparse.ArgumentParser(description=__doc__)
     a.add_argument("--out", type=Path, required=True)
-    a.add_argument("--task", choices=("walk", "jump", "rise", "rough", "two"), default="walk")
+    a.add_argument("--task", choices=("walk", "jump", "rise", "rough", "two", "diag"), default="walk")
     a.add_argument("--minutes", type=float, default=60)
     a.add_argument("--robots", type=int, default=1024)
     a.add_argument("--threads", type=int, default=6)
@@ -73,6 +93,7 @@ def main():
     a.add_argument("--resume", action="store_true")
     a.add_argument("--start", type=Path, help="begin with the network of another run")
     a.add_argument("--top", type=float, default=2., help="highest speed in training, m/s")
+    a.add_argument("--level", type=float, default=0., help="begin at this level")
     a = a.parse_args()
     os.nice(10)
     torch.set_num_threads(4)
@@ -83,8 +104,12 @@ def main():
     net = Agent(env.obs_n, env.priv_n, env.act_n)
     if a.task == "rise":
         nn.init.constant_(net.log_std, .2)  # large first motions, or it never rolls over
+    two = a.task in ("two", "diag")
+    if two:
+        mo, mp, ma = mirror(env.obs_n, env.priv_n)
+        nn.init.constant_(net.log_std, -.9)  # nobody balances with large random motions
     opt = torch.optim.Adam(net.parameters(), 1e-3)
-    it, lr, level, best = 0, 1e-3, 0., 0.
+    it, lr, level, best = 0, 1e-3, a.level, 0.
     if a.resume:
         s = torch.load(a.out / "last.pt", weights_only=True)
         net.load_state_dict(s["net"]); opt.load_state_dict(s["opt"])
@@ -93,7 +118,11 @@ def main():
         net.load_state_dict(torch.load(a.start, weights_only=True)["net"])
         nn.init.constant_(net.log_std, -.9)
     # `level` 0..1 raises speed and disturbances while the robots follow the command well.
-    env.set(.3 + .7 * level, .6 + (a.top - .6) * level)
+    def difficulty():
+        # Two legs: first the help goes away, then come speed and disturbances.
+        if two: env.set(.1 + .9 * max(0., level - 1), .1 + .9 * max(0., level - 1), help=max(0., 1 - level))
+        else: env.set(.3 + .7 * level, .6 + (a.top - .6) * level)
+    difficulty()
     O, P = env.reset()
     f = lambda *s: torch.zeros(T, N, *s)
     obs, priv, act, logp, val, rew, dead = f(env.obs_n), f(env.priv_n), f(env.act_n), f(), f(), f(), f()
@@ -109,6 +138,7 @@ def main():
             for t in range(T):
                 o, p = torch.from_numpy(O), torch.from_numpy(P)
                 net.obs_norm.update(o); net.priv_norm.update(p)
+                if two: net.obs_norm.update(mo(o)); net.priv_norm.update(mp(p))
                 obs[t], priv[t] = net.obs_norm(o), net.priv_norm(p)
                 mu, std = net.actor(obs[t]), net.log_std.exp()
                 act[t] = mu + std * torch.randn_like(mu)
@@ -130,10 +160,15 @@ def main():
                 adv[t], nv = g, val[t]
             ret = (adv + val).flatten()
             flat = [x.flatten(0, 1) for x in (obs, priv, act, logp)] + [((adv - adv.mean()) / (adv.std() + 1e-8)).flatten(), ret, val.flatten()]
+            if two:
+                # Every experience also counts with left and right swapped, so both legs learn the same.
+                raw = lambda n, x: x * (n.var.sqrt() + 1e-2) + n.mean
+                flip = (net.obs_norm(mo(raw(net.obs_norm, flat[0]))), net.priv_norm(mp(raw(net.priv_norm, flat[1]))), ma(flat[2]))
+                flat = [torch.cat([x, y]) for x, y in zip(flat, (*flip, *flat[3:]))]
             mu_old = net.actor(flat[0]); std_old = net.log_std.exp().clone()
         kls = []
         for _ in range(4):
-            for b in torch.randperm(N * T).chunk(4):
+            for b in torch.randperm(len(flat[0])).chunk(4):
                 o, p, ac, lp, ad, rt, v0 = (x[b] for x in flat)
                 mu, std = net.actor(o), net.log_std.exp()
                 new = (-.5 * ((ac - mu) / std) ** 2 - net.log_std).sum(-1)
@@ -141,7 +176,7 @@ def main():
                 v = net.value(o, p)
                 clipped = v0 + (v - v0).clamp(-.2, .2)
                 loss = (-torch.min(ratio * ad, ratio.clamp(.8, 1.2) * ad).mean()
-                        + torch.max((v - rt) ** 2, (clipped - rt) ** 2).mean() - (.01 if a.task == "rise" else .004) * net.log_std.sum())
+                        + torch.max((v - rt) ** 2, (clipped - rt) ** 2).mean() - dict(rise=.01, two=.001, diag=.001).get(a.task, .004) * net.log_std.sum())
                 opt.zero_grad(); loss.backward()
                 nn.utils.clip_grad_norm_(net.parameters(), 1.)
                 with torch.no_grad():
@@ -158,11 +193,16 @@ def main():
         if it % 10 == 0:
             m = mean / ends
             fpm = falls / (ends * N * .02 / 60)
+            if two:
+                # Term 5 is the help the robots still need to get up from four legs. Each robot lowers its own.
+                if m[0] > .65 and m[2] > .4 and fpm < 6 and (a.task != "two" or m[5] < .30): level = min(2., level + .01)
+                elif fpm > 16 and level > 0: level = max(0., level - .01)
             # Robots that never leave the ground already get .88 for the feet of a jump: ask for more.
-            need = dict(walk=(.75, .65, .8), jump=(.9, .5, .94), rise=(.7, .65, .5), rough=(.65, .55, .55), two=(.8, .5, .7))[a.task]
-            if all(x > y for x, y in zip(m, need)) and fpm < 1.5: level = min(1., level + .02)
+            need = dict(walk=(.75, .65, .8), jump=(.9, .5, .94), rise=(.7, .65, .5), rough=(.65, .55, .55)).get(a.task)
+            if two: pass
+            elif all(x > y for x, y in zip(m, need)) and fpm < 1.5: level = min(1., level + .02)
             elif fpm > 6 and level > 0: level = max(0., level - .02)
-            env.set(.3 + .7 * level, .6 + (a.top - .6) * level)
+            difficulty()
             log.write(f"{it},{(time.time()-start)/60:.2f},{10*N*T/(time.time()-tick):.0f},{level:.2f}," + ",".join(f"{x:.3f}" for x in m)
                       + f",{fpm:.2f},{net.log_std.exp().mean().item():.3f},{lr:.1e}\n")
             mean, falls, ends, tick = np.zeros(env.terms_n), 0, 0, time.time()

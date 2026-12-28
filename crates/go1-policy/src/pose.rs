@@ -2,7 +2,7 @@
 
 use crate::DEFAULT_Q;
 use go1_nav::odom::{foot, ABD, HIP, LINK};
-use go1_proto::policy::{Pose, LIFTS, TRICKS};
+use go1_proto::policy::{Pose, BALANCES, LIFTS, TRICKS};
 
 /// Joint angles for the body at `pose`: moved forward, left and up, m, then rolled, pitched (positive is nose down) and turned, rad.
 pub fn joints(pose: Pose) -> [f32; 12] { joints_lifted(pose, 0, [0.; 3]) }
@@ -33,7 +33,7 @@ fn joints_lifted(pose: Pose, lifted: usize, by: [f32; 3]) -> [f32; 12] {
 /// How stiff the legs are `t` seconds into a trick: 0 as when standing, 1 on three legs. Soft legs give way there and it falls.
 pub fn stiff(which: usize, t: f32) -> f32 {
     let Some((name, poses)) = TRICKS.get(which) else { return 0. };
-    if !LIFTS.iter().any(|l| l.0 == *name) { return 0.; }
+    if !LIFTS.iter().any(|l| l.0 == *name) && !BALANCES.iter().any(|b| b.0 == *name) { return 0.; }
     let left = poses.iter().map(|p| p.1).sum::<f32>() - t;
     (t.min(left) / 0.5).clamp(0., 1.)
 }

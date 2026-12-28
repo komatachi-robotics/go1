@@ -18,6 +18,13 @@ pub const JUMP_TIME: f32 = 1.2;
 pub const JUMP_HEIGHT: (f32, f32) = (0.06, 0.30);
 pub const JUMP_LENGTH: (f32, f32) = (0.0, 0.90);
 
+/// Diagonal stand: the lifted front leg reaches forward, the lifted hind leg back. Equal to DIAG_* and REAR_TIME in the simulator.
+const DIAG_FRONT: [f32; 3] = [0.0, -0.4, -1.5];
+const DIAG_HIND: [f32; 3] = [0.0, 2.2, -1.1];
+const REAR_TIME: f32 = 0.5;
+/// Order for the body height that means: two feet up.
+pub const BALANCE_UP: f32 = 0.2;
+
 struct Layer { i: usize, w: Vec<f32>, b: Vec<f32> }
 
 pub struct Walk {
@@ -28,6 +35,8 @@ pub struct Walk {
     phase: f32,
     /// Jump policy: seconds since the jump began; negative while it waits. None: walking policy.
     jump: Option<f32>,
+    /// Balance policy: how far the pose that actions are counted from has moved to the diagonal stand, 0 to 1.
+    rear: Option<f32>,
     a: Vec<f32>,
     b: Vec<f32>,
 }
@@ -61,7 +70,7 @@ impl Walk {
         }
         if width != 12 || next().is_ok() { return Err("unexpected network shape".into()); }
         let widest = layers.iter().map(|l| l.b.len()).max().unwrap();
-        Ok(Walk { layers, hist: [0.0; INPUT], fresh: true, action: [0.0; 12], phase: 0.0, jump: None, a: Vec::with_capacity(widest), b: Vec::with_capacity(widest) })
+        Ok(Walk { layers, hist: [0.0; INPUT], fresh: true, action: [0.0; 12], phase: 0.0, jump: None, rear: None, a: Vec::with_capacity(widest), b: Vec::with_capacity(widest) })
     }
 
     pub fn reset(&mut self) {
@@ -70,8 +79,11 @@ impl Walk {
 
     /// Start one jump after `wait` seconds of standing. In a jump `vx` is the length and `height` the rise, in m.
     pub fn start_jump(&mut self, wait: f32) { self.reset(); self.jump = Some(-wait); }
+    /// Start the diagonal stand. In it `vy` above 0 lifts the right front and left hind foot, below 0 the others, and `height` = BALANCE_UP means up.
+    pub fn start_balance(&mut self) { self.reset(); self.rear = Some(0.0); }
     pub fn jump_clock(&self) -> Option<f32> { self.jump }
     fn moving(&self, c: &Command) -> bool {
+        if self.rear.is_some() { return false; }
         match self.jump { Some(t) => (0.0..JUMP_TIME).contains(&t), None => c.vx != 0.0 || c.vy != 0.0 || c.yaw != 0.0 }
     }
 
@@ -128,7 +140,15 @@ impl Walk {
         self.action = a.map(|v| v.clamp(-6.0, 6.0));
         if let Some(t) = &mut self.jump { *t += DT; }
         else if self.moving(c) { self.phase = (self.phase + GAIT_HZ * DT) % 1.0; }
-        Some(std::array::from_fn(|i| DEFAULT_Q[i] + SCALE[i % 3] * self.action[i]))
+        let mut base = DEFAULT_Q;
+        if let Some(rear) = &mut self.rear {
+            let to = if c.height > 0.0 { 1.0 } else { 0.0 };
+            *rear += (to - *rear).clamp(-DT / REAR_TIME, DT / REAR_TIME);
+            for (leg, q) in if c.vy > 0.0 { [(0, DIAG_FRONT), (3, DIAG_HIND)] } else { [(1, DIAG_FRONT), (2, DIAG_HIND)] } {
+                for i in 0..3 { base[leg * 3 + i] += *rear * (q[i] - base[leg * 3 + i]); }
+            }
+        }
+        Some(std::array::from_fn(|i| base[i] + SCALE[i % 3] * self.action[i]))
     }
 }
 
@@ -149,7 +169,8 @@ mod tests {
         let x: [f32; INPUT] = std::array::from_fn(|i| ((i as f64 * 0.37).sin() * 0.4) as f32);
         for (model, want) in [(&include_bytes!("../../../models/walk.bin")[..], include_str!("walk_ref.txt")),
                               (&include_bytes!("../../../models/jump.bin")[..], include_str!("jump_ref.txt")),
-                              (&include_bytes!("../../../models/rise.bin")[..], include_str!("rise_ref.txt"))] {
+                              (&include_bytes!("../../../models/rise.bin")[..], include_str!("rise_ref.txt")),
+                              (&include_bytes!("../../../models/balance.bin")[..], include_str!("balance_ref.txt"))] {
             let want: Vec<f32> = want.split_whitespace().map(|v| v.parse().unwrap()).collect();
             assert_eq!(want.len(), 12);
             for (a, b) in Walk::load(model).unwrap().infer(&x).iter().zip(&want) { assert!((a - b).abs() < 2e-3, "{a} {b}"); }
@@ -173,6 +194,22 @@ mod tests {
             on += seen as u32;
         }
         assert!((59..=61).contains(&on), "{on}");
+    }
+
+    /// The lifted legs move to their pose in half a second, and the network sees no gait clock.
+    #[test]
+    fn balance_moves_one_diagonal() {
+        let mut w = Walk::load(&file(&vec![0.0; 12 * (INPUT + 1)])).unwrap();
+        let s = Sensors { quat: [1.0, 0.0, 0.0, 0.0], gyro: [0.0; 3], q: DEFAULT_Q, dq: [0.0; 12] };
+        w.start_balance();
+        let c = Command { vy: 1.0, height: BALANCE_UP, foot_swing: 0.0, ..Default::default() };
+        let mut q = DEFAULT_Q;
+        for _ in 0..26 { q = w.try_step(&s, &c).unwrap(); }
+        for (leg, want) in [(0, DIAG_FRONT), (3, DIAG_HIND)] { for i in 0..3 { assert!((q[leg * 3 + i] - want[i]).abs() < 1e-4); } }
+        assert_eq!(q[3..9], DEFAULT_Q[3..9]);
+        assert_eq!((w.hist[48], w.hist[49], w.hist[9]), (0.0, 0.0, 1.0));
+        for _ in 0..26 { q = w.try_step(&s, &Command { height: 0.0, ..c }).unwrap(); }
+        for (a, b) in q.iter().zip(&DEFAULT_Q) { assert!((a - b).abs() < 1e-4); }
     }
 
     #[test]

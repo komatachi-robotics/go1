@@ -35,7 +35,7 @@ PI = os.environ.get("GO1_PI", "pi@192.168.1.182")
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=1", "-o", "ServerAliveCountMax=10",
        "-o", "ExitOnForwardFailure=yes", "-o", "LogLevel=ERROR", "-o", "StrictHostKeyChecking=accept-new"]
 DIR = "/home/pi/go1/live"
-FILES = [ARM / n for n in ("go1-core", "go1-policy", "go1d")] + [ROOT / "models" / n for n in ("walk.bin", "jump.bin", "rise.bin")] + [ROOT / "deploy/pi/go1.env"]
+FILES = [ARM / n for n in ("go1-core", "go1-policy", "go1d")] + [ROOT / "models" / n for n in ("walk.bin", "jump.bin", "rise.bin", "balance.bin")] + [ROOT / "deploy/pi/go1.env"]
 # The controller has CPU 3 for itself and the policy CPU 2: the kernel keeps both free of other work.
 CORE = f"cd {DIR} && exec sudo -n env $(grep -h ^GO1_CORE go1.env) GO1_CORE_ARM_S=600 ./go1-core --robot"
 REST = f"""cd {DIR}; set -a; . ./go1.env; set +a; export GO1_RECORD=/dev/shm/go1.rec GO1_LEASH=1.5

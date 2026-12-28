@@ -13,6 +13,7 @@ code you can read, change and test. Written in Rust, by Komatachi Robotics.
 |---|---|---|
 | Stand, walk, turn | yes | yes, with our own `walk.bin`: 1 m trips at 0.25 m/s |
 | Tricks: wave a paw, push-ups, twist, roll, party, bow and more | yes | yes |
+| Stand on two diagonal legs, the other two up | yes | not yet |
 | Jump | yes, up to 30 cm high | yes, about 9 cm high |
 | Get up after a fall | yes | not yet |
 | Go to a point and return | yes, around obstacles | yes, 1 m on a flat floor |

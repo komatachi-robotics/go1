@@ -10,10 +10,11 @@
 //! back to the start pose (3 s). Any fault or stale state stops sending, and go1-core brakes. go1-core also has the tilt limit.
 //! Env: GO1_CORE (default 192.168.123.161:8010), GO1_POLICY (default models/walk.bin),
 //!      GO1_JUMP_POLICY (default models/jump.bin), GO1_RISE_POLICY (get up after a fall; default models/rise.bin),
+//!      GO1_BALANCE_POLICY (stand on two diagonal legs; default models/balance.bin),
 //!      GO1_HEADING_HOLD (default 1: hold the commanded heading with the IMU; 0 = off),
 //!      GO1_POLICY_LISTEN (serve; default 127.0.0.1:8011).
 
-use go1_policy::walk::{self, Walk, JUMP_HEIGHT, JUMP_LENGTH, JUMP_TIME};
+use go1_policy::walk::{self, Walk, BALANCE_UP, JUMP_HEIGHT, JUMP_LENGTH, JUMP_TIME};
 use go1_policy::{gravity, yaw, MAX_YAW, Command, Gait, HeadingHold, LineHold, Policy, Ramp, Sensors, DEFAULT_Q, DT};
 use go1_proto::core::{charge_permits_motion, CoreMode, CoreState, JointTarget, Targets, RECOVER_MAGIC, RELEASE_MAGIC, STOP_MAGIC, SUBSCRIBE_MAGIC, TILT_FAULT};
 use go1_nav::odom::{Odometry, Sample};
@@ -44,6 +45,8 @@ fn controller() -> Policy {
 fn jump_path() -> String { std::env::var("GO1_JUMP_POLICY").unwrap_or_else(|_| "models/jump.bin".into()) }
 
 fn rise_path() -> String { std::env::var("GO1_RISE_POLICY").unwrap_or_else(|_| "models/rise.bin".into()) }
+
+fn balance_path() -> String { std::env::var("GO1_BALANCE_POLICY").unwrap_or_else(|_| "models/balance.bin".into()) }
 
 fn jumper() -> Walk { skill(&jump_path()) }
 
@@ -334,7 +337,7 @@ fn halt(phase: &mut go1_proto::policy::Phase, why: &str) {
 }
 
 fn serve() {
-    use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, GAIT_NAMES};
+    use go1_proto::policy::{Action, Phase, PolicyCmd, PolicyStatus, BALANCES, BALANCE_REST, BALANCE_STIFFEN, BALANCE_WAIT, GAIT_NAMES, TRICKS};
     let core = std::env::var("GO1_CORE").unwrap_or_else(|_| "127.0.0.1:8010".into());
     let listen = std::env::var("GO1_POLICY_LISTEN").unwrap_or_else(|_| "127.0.0.1:8011".into());
     go1_proto::lockout::local_or_robot(&[&core, &listen]);
@@ -342,6 +345,7 @@ fn serve() {
     // Walking works without the jump model; a jump command then does nothing.
     let mut jumper = std::path::Path::new(&jump_path()).exists().then(jumper);
     let mut riser = std::path::Path::new(&rise_path()).exists().then(|| skill(&rise_path()));
+    let mut balancer = std::path::Path::new(&balance_path()).exists().then(|| skill(&balance_path()));
     let (mut rise_ready, mut risen) = (true, 0.0f32);
     let (mut jump, mut jump_ready) = (Command::default(), true);
     let (kp, kd) = ctl.gains();
@@ -364,6 +368,7 @@ fn serve() {
     let mut blend: Option<Blend> = None;
     let mut lying: Option<Instant> = None;
     let mut slowing: Option<Instant> = None;
+    let mut balance = None;
     let (mut trick, mut trick_ready) = (Instant::now(), true);
     let (mut hold, mut line, mut ramp) = (HeadingHold::default(), LineHold::default(), Ramp::default());
     let (mut seq, mut tick, mut sub_tick) = (0u32, 0u64, 0u64);
@@ -441,7 +446,13 @@ fn serve() {
                 j.start_jump(JUMP_WAIT);
                 (phase, jump_ready) = (Phase::Jumping, false);
             },
-            (Phase::Standing, Action::Trick) if trick_ready => { trick = Instant::now(); (phase, trick_ready) = (Phase::Trick, false); }
+            (Phase::Standing, Action::Trick) if trick_ready => {
+                balance = BALANCES.iter().find(|b| b.0 == TRICKS[cmd.gait as usize].0);
+                (trick, trick_ready) = (Instant::now(), false);
+                // Without the network it cannot balance: it stays on four legs.
+                if balance.is_none() || balancer.is_some() { phase = Phase::Trick; }
+                if let Some(b) = &mut balancer { b.start_balance(); }
+            }
             // Ended early: from the pose it has now.
             (Phase::Trick, Action::Stand | Action::Walk | Action::Jump) => { blend = Some(Blend::new(q_now, DEFAULT_Q, 0.8)); phase = Phase::StandingUp; }
             (Phase::Trick, Action::LieDown) => { blend = Some(Blend::new(q_now, LIE_Q, 3.0)); phase = Phase::LyingDown; }
@@ -470,6 +481,23 @@ fn serve() {
                 Some(q)
             }
             Phase::Standing => Some(DEFAULT_Q),
+            // The balance network runs from start to end; two feet are up only in the middle.
+            Phase::Trick if balance.is_some() && trick.elapsed().as_secs_f32() < BALANCE_STIFFEN => Some(DEFAULT_Q),
+            Phase::Trick if balance.is_some() => {
+                let ((_, side, up), t) = (balance.unwrap(), trick.elapsed().as_secs_f32() - BALANCE_STIFFEN);
+                let height = if (BALANCE_WAIT..BALANCE_WAIT + up).contains(&t) { BALANCE_UP } else { 0.0 };
+                let order = Command { vy: *side, height, foot_swing: 0.0, ..Command::default() };
+                let action = balancer.as_mut().unwrap().try_step(&Sensors { quat: st.quat, gyro: st.gyro, q: st.q, dq: st.dq }, &order);
+                if t >= BALANCE_WAIT + up + BALANCE_REST {
+                    blend = action.map(|q| Blend::new(q, DEFAULT_Q, BLEND));
+                    phase = Phase::StandingUp;
+                }
+                if action.is_none() {
+                    halt(&mut phase, "invalid policy input or action");
+                    let _ = sock.send(&STOP_MAGIC);
+                }
+                action
+            }
             Phase::Trick => Some(go1_policy::pose::trick(cmd.gait as usize, trick.elapsed().as_secs_f32()).unwrap_or_else(|| { phase = Phase::Standing; DEFAULT_Q })),
             Phase::Walking => {
                 let mut c = Command {
