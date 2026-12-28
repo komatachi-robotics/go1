@@ -194,8 +194,8 @@ def main():
             m = mean / ends
             fpm = falls / (ends * N * .02 / 60)
             if two:
-                # Term 5 is the time ordered up but not up: without it, robots that never get up stay hidden behind those that begin upright.
-                if m[0] > .65 and m[2] > .4 and fpm < 6 and (a.task != "two" or m[5] < .10): level = min(2., level + .01)
+                # Term 5 is the help the robots still need to get up from four legs. Each robot lowers its own.
+                if m[0] > .65 and m[2] > .4 and fpm < 6 and (a.task != "two" or m[5] < .30): level = min(2., level + .01)
                 elif fpm > 16 and level > 0: level = max(0., level - .01)
             # Robots that never leave the ground already get .88 for the feet of a jump: ask for more.
             need = dict(walk=(.75, .65, .8), jump=(.9, .5, .94), rise=(.7, .65, .5), rough=(.65, .55, .55)).get(a.task)
